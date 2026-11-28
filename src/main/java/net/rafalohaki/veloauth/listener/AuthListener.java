@@ -978,7 +978,7 @@ public class AuthListener {
     private CompletableFuture<Void> selectInitialBackendAsync(
             ServerPreConnectEvent event, Player player, BooleanSupplier bypassStillAllowed,
             Marker marker, String bypassType, Operation operation) {
-        return connectionManager.findAvailableBackendServerForInitialConnectionAsync()
+        return connectionManager.findAvailableBackendServerForInitialConnectionAsync(player)
                 .handle((backend, throwable) -> {
                     boolean applied = connectionLifecycleRegistry.runIfCurrent(operation, () -> {
                         if (throwable != null) {

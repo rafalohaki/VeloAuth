@@ -139,6 +139,17 @@ public final class SettingsValidator {
         if (settings.getDatabaseConnectionPoolSize() <= 0) {
             throw new IllegalArgumentException("Connection pool size must be > 0");
         }
+
+        logBackendRoutingMode(settings);
+    }
+
+    private static void logBackendRoutingMode(Settings settings) {
+        if (!settings.isGlobalFallbackEnabled()) {
+            logger.info("Config 'connection.global-fallback=false' — VeloAuth only selects backends from the Velocity try list or the player's forced-host target; players wait on the auth server when none of them is reachable.");
+        }
+        if (settings.isStrictForcedHostsEnabled()) {
+            logger.info("Config 'connection.strict-forced-hosts=true' — players who joined through a Velocity forced host are only sent to that forced host's servers; they wait on the auth server while all of them are offline.");
+        }
     }
 
     static void validateAuthServer(Settings settings) {

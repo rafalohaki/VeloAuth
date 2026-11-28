@@ -5,9 +5,13 @@ import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
 import com.velocitypowered.api.proxy.server.ServerPing;
 import net.rafalohaki.veloauth.authserver.AuthServerProvider;
+import net.rafalohaki.veloauth.config.Settings;
 import org.slf4j.Logger;
 
+import java.net.InetSocketAddress;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -24,34 +28,52 @@ final class BackendSelector {
 
     private final ProxyServer proxyServer;
     private final AuthServerProvider authServerProvider;
+    private final Settings settings;
     private final Logger logger;
     private final ConnectionManager lifecycle;
-    private final AtomicLong backendFallbackWarnAfterNanos = new AtomicLong(System.nanoTime());
-    private final AtomicInteger suppressedBackendFallbackWarnings = new AtomicInteger();
+    private final ThrottledWarning backendFallbackWarning;
+    private final ThrottledWarning globalFallbackDisabledWarning;
+    private final ThrottledWarning strictForcedHostWarning;
 
     BackendSelector(
             ProxyServer proxyServer,
             AuthServerProvider authServerProvider,
+            Settings settings,
             Logger logger,
             ConnectionManager lifecycle) {
         this.proxyServer = proxyServer;
         this.authServerProvider = authServerProvider;
+        this.settings = settings;
         this.logger = logger;
         this.lifecycle = lifecycle;
+        this.backendFallbackWarning = new ThrottledWarning(logger,
+                "No reachable server from the Velocity try list; fallback check suppressed");
+        this.globalFallbackDisabledWarning = new ThrottledWarning(logger,
+                "No reachable server from the Velocity try list and global fallback is disabled;"
+                        + " warning suppressed");
+        this.strictForcedHostWarning = new ThrottledWarning(logger,
+                "No reachable server in a strict forced-host list; warning suppressed");
     }
 
     Optional<RegisteredServer> findAvailableBackendServer(PlayerTransferState state) {
-        return findAvailableBackendServerAsync(state).join();
+        return findAvailableBackendServerAsync(state.owner(), state).join();
     }
 
-    CompletableFuture<Optional<RegisteredServer>> findAvailableBackendServerForInitialConnectionAsync() {
-        return findAvailableBackendServerAsync(null);
+    CompletableFuture<Optional<RegisteredServer>> findAvailableBackendServerForInitialConnectionAsync(
+            Player player) {
+        return findAvailableBackendServerAsync(player, null);
     }
 
     private CompletableFuture<Optional<RegisteredServer>> findAvailableBackendServerAsync(
+            @javax.annotation.Nullable Player player,
             @javax.annotation.Nullable PlayerTransferState state) {
         if (lifecycle.isIoOwnerUnavailable(state)) {
             return CompletableFuture.completedFuture(Optional.empty());
+        }
+        Optional<StrictForcedHost> strictForcedHost = findStrictForcedHost(player);
+        if (strictForcedHost.isPresent()) {
+            return rejectUnavailableSelection(state,
+                    findAvailableStrictForcedHostServerAsync(player, state, strictForcedHost.get()));
         }
         String authServerName = authServerProvider.serverName();
         List<String> tryServers = proxyServer.getConfiguration().getAttemptConnectionOrder();
@@ -72,7 +94,16 @@ final class BackendSelector {
                     if (found.isPresent()) {
                         return CompletableFuture.completedFuture(found);
                     }
-                    logBackendFallbackWarning();
+                    if (!settings.isGlobalFallbackEnabled()) {
+                        globalFallbackDisabledWarning.warn(
+                                "No reachable server from the Velocity try list {}; global fallback is"
+                                        + " disabled (connection.global-fallback: false), so no other"
+                                        + " backend is selected",
+                                tryServers);
+                        return CompletableFuture.completedFuture(Optional.empty());
+                    }
+                    backendFallbackWarning.warn(
+                            "No reachable server from the Velocity try list; attempting fallback");
                     Set<String> alreadyChecked = tryCandidates.stream()
                             .map(server -> server.getServerInfo().getName())
                             .collect(java.util.stream.Collectors.toUnmodifiableSet());
@@ -92,26 +123,46 @@ final class BackendSelector {
                 lifecycle.isIoOwnerUnavailable(state) ? Optional.empty() : found);
     }
 
-    private void logBackendFallbackWarning() {
-        long now = System.nanoTime();
-        long warnAfter = backendFallbackWarnAfterNanos.get();
-        if (now >= warnAfter && backendFallbackWarnAfterNanos.compareAndSet(
-                warnAfter, now + BACKEND_FALLBACK_WARN_INTERVAL_NANOS)) {
-            int suppressed = suppressedBackendFallbackWarnings.getAndSet(0);
-            if (suppressed == 0) {
-                logger.warn("No reachable server from the Velocity try list; attempting fallback");
-            } else {
-                logger.warn(
-                        "No reachable server from the Velocity try list; attempting fallback"
-                                + " ({} repeated checks suppressed)",
-                        suppressed);
+    /**
+     * Returns the Velocity forced-host entry the player joined through when strict forced hosts
+     * are enabled. The lookup mirrors Velocity's own routing: the lower-cased virtual host string
+     * keyed into {@code [forced-hosts]}; an empty list counts as no match.
+     */
+    private Optional<StrictForcedHost> findStrictForcedHost(@javax.annotation.Nullable Player player) {
+        if (player == null || !settings.isStrictForcedHostsEnabled()) {
+            return Optional.empty();
+        }
+        String virtualHost = player.getVirtualHost()
+                .map(InetSocketAddress::getHostString)
+                .orElse("")
+                .toLowerCase(Locale.ROOT);
+        List<String> servers = proxyServer.getConfiguration().getForcedHosts().get(virtualHost);
+        if (servers == null || servers.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(new StrictForcedHost(virtualHost, List.copyOf(servers)));
+    }
+
+    private CompletableFuture<Optional<RegisteredServer>> findAvailableStrictForcedHostServerAsync(
+            Player player,
+            @javax.annotation.Nullable PlayerTransferState state,
+            StrictForcedHost forcedHost) {
+        String authServerName = authServerProvider.serverName();
+        List<RegisteredServer> candidates = forcedHost.servers().stream()
+                .filter(name -> !name.equals(authServerName))
+                .flatMap(name -> proxyServer.getServer(name).stream())
+                .filter(server -> !authServerProvider.isAuthServer(server))
+                .toList();
+        return pickFirstAvailable(candidates, state).thenApply(found -> {
+            if (found.isEmpty() && !lifecycle.isIoOwnerUnavailable(state)) {
+                strictForcedHostWarning.warn(
+                        "No reachable server in forced host '{}' {} for {}; strict forced hosts are"
+                                + " enabled (connection.strict-forced-hosts: true), so no other backend"
+                                + " is selected",
+                        forcedHost.host(), forcedHost.servers(), player.getUsername());
             }
-            return;
-        }
-        suppressedBackendFallbackWarnings.incrementAndGet();
-        if (logger.isDebugEnabled()) {
-            logger.debug("No reachable server from the Velocity try list; fallback check suppressed");
-        }
+            return found;
+        });
     }
 
     CompletableFuture<Optional<RegisteredServer>> findAvailableBackendServerForRetryAsync(
@@ -126,7 +177,7 @@ final class BackendSelector {
             if (forcedTarget.isPresent()) {
                 return CompletableFuture.completedFuture(forcedTarget);
             }
-            return findAvailableBackendServerAsync(state);
+            return findAvailableBackendServerAsync(player, state);
         });
     }
 
@@ -201,6 +252,11 @@ final class BackendSelector {
     private Optional<ForcedHostTarget> findStoredForcedHostTarget(
             Player player, PlayerTransferState state) {
         if (lifecycle.isStale(state)) {
+            return Optional.empty();
+        }
+        if (findStrictForcedHost(player).isPresent()) {
+            // Strict mode selects from the complete forced-host list, in Velocity's order,
+            // instead of only the single target Velocity resolved before the auth redirect.
             return Optional.empty();
         }
         String targetName = state.forcedHostTarget().get();
@@ -311,5 +367,44 @@ final class BackendSelector {
     }
 
     private record ForcedHostTarget(String name, RegisteredServer server) {
+    }
+
+    private record StrictForcedHost(String host, List<String> servers) {
+    }
+
+    /** Proxy-wide warning that logs at most once per interval and counts suppressed repeats. */
+    private static final class ThrottledWarning {
+        private final Logger logger;
+        private final String suppressedDebugMessage;
+        private final AtomicLong warnAfterNanos = new AtomicLong(System.nanoTime());
+        private final AtomicInteger suppressedWarnings = new AtomicInteger();
+
+        private ThrottledWarning(Logger logger, String suppressedDebugMessage) {
+            this.logger = logger;
+            this.suppressedDebugMessage = suppressedDebugMessage;
+        }
+
+        private void warn(String message, Object... arguments) {
+            long now = System.nanoTime();
+            long warnAfter = warnAfterNanos.get();
+            if (now >= warnAfter && warnAfterNanos.compareAndSet(
+                    warnAfter, now + BACKEND_FALLBACK_WARN_INTERVAL_NANOS)) {
+                int suppressed = suppressedWarnings.getAndSet(0);
+                if (suppressed == 0 && arguments.length == 0) {
+                    logger.warn(message);
+                } else if (suppressed == 0) {
+                    logger.warn(message, arguments);
+                } else {
+                    Object[] withSuppressed = Arrays.copyOf(arguments, arguments.length + 1);
+                    withSuppressed[arguments.length] = suppressed;
+                    logger.warn(message + " ({} repeated checks suppressed)", withSuppressed);
+                }
+                return;
+            }
+            suppressedWarnings.incrementAndGet();
+            if (logger.isDebugEnabled()) {
+                logger.debug(suppressedDebugMessage);
+            }
+        }
     }
 }

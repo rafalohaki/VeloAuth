@@ -191,6 +191,14 @@ public class Settings {
         return activeSnapshot().connection().autoTransferDelayMillis();
     }
 
+    public boolean isGlobalFallbackEnabled() {
+        return activeSnapshot().connection().globalFallback();
+    }
+
+    public boolean isStrictForcedHostsEnabled() {
+        return activeSnapshot().connection().strictForcedHosts();
+    }
+
     public String getDatabaseConnectionParameters() {
         return activeSnapshot().database().connectionParameters();
     }
@@ -682,7 +690,9 @@ public class Settings {
     public record ConnectionSettings(
             int timeoutSeconds,
             int pingTimeoutMillis,
-            int autoTransferDelayMillis) {
+            int autoTransferDelayMillis,
+            boolean globalFallback,
+            boolean strictForcedHosts) {
     }
 
     public record ReportSettings(boolean enabled, boolean includeLogs) {
@@ -768,7 +778,7 @@ public class Settings {
                     new AuthServerConfig(
                             AuthServerMode.EXTERNAL.getConfigValue(), "limbo", 300,
                             new EmbeddedAuthServerSettings()),
-                    new ConnectionSettings(30, 3000, 1500),
+                    new ConnectionSettings(30, 3000, 1500, true, false),
                     new PasswordSettings(10, 3, 8, 72, new PasswordPolicy()),
                     new BruteForceSettings(5, 5, 168),
                     new PremiumSettings(),

@@ -342,6 +342,53 @@ class SettingsValidationTest {
                 "Generated default config should document the safe auto-transfer delay");
     }
 
+    @Test
+    void shouldKeepLegacyBackendRoutingWhenRoutingKeysAreMissing() {
+        String legacyConfig = """
+                connection:
+                  timeout-seconds: 30
+                  ping-timeout-ms: 3000
+                """;
+
+        Path configFile = tempDir.resolve("config.yml");
+        writeConfigFile(configFile, legacyConfig);
+
+        assertTrue(settings.load(), "Configs without the routing keys should still load");
+        assertTrue(settings.isGlobalFallbackEnabled(),
+                "Missing connection.global-fallback should keep the legacy global fallback");
+        assertFalse(settings.isStrictForcedHostsEnabled(),
+                "Missing connection.strict-forced-hosts should keep the legacy forced-host fallback");
+    }
+
+    @Test
+    void shouldLoadCustomBackendRouting() {
+        String config = """
+                connection:
+                  global-fallback: false
+                  strict-forced-hosts: true
+                """;
+
+        Path configFile = tempDir.resolve("config.yml");
+        writeConfigFile(configFile, config);
+
+        assertTrue(settings.load(), "Should load custom backend routing keys");
+        assertFalse(settings.isGlobalFallbackEnabled());
+        assertTrue(settings.isStrictForcedHostsEnabled());
+    }
+
+    @Test
+    void generatedDefaultConfigShouldDocumentBackendRoutingDefaults() throws IOException {
+        settings.load();
+        String generatedConfig = Files.readString(tempDir.resolve("config.yml"));
+
+        assertTrue(generatedConfig.contains("global-fallback: true"),
+                "Generated default config should document the global-fallback default");
+        assertTrue(generatedConfig.contains("strict-forced-hosts: false"),
+                "Generated default config should document the strict-forced-hosts default");
+        assertTrue(settings.isGlobalFallbackEnabled());
+        assertFalse(settings.isStrictForcedHostsEnabled());
+    }
+
     private int autoTransferDelayMillis() {
         try {
             return (int) Settings.class.getMethod("getAutoTransferDelayMillis").invoke(settings);

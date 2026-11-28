@@ -4,6 +4,18 @@ All notable user-visible changes to VeloAuth are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `connection.strict-forced-hosts` (default `false`): players who joined through a Velocity forced
+  host are only sent to that host's servers, in the configured order. While all of them are offline
+  the player waits on the auth server instead of falling back to `try` or other servers. Applies to
+  post-login transfers, the backend wait loop and the premium/Floodgate auth-server bypass.
+- `connection.global-fallback` (default `true`): set it to `false` to stop VeloAuth from picking
+  servers outside the Velocity `try` list (or the forced-host target) when `try` is empty or
+  unreachable.
+- Rate-limited warnings when either option prevents a transfer. Existing configs keep the previous
+  routing until the keys are added. Both keys require a full proxy restart.
+
 ## [1.6.3] - 2026-11-28
 
 ### Added

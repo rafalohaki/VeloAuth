@@ -241,6 +241,39 @@ VeloAuth preserves a forced-host target across the auth flow. With premium passt
 Mojang-verified player keeps Velocity's original backend target; if Velocity initially selected an
 auth server, VeloAuth asynchronously selects the first reachable non-auth backend.
 
+#### Backend selection after authentication
+
+When VeloAuth moves a player off the auth server (after `/login` or `/register`, automatic
+transfer, the background wait loop, or the premium/Floodgate bypass when Velocity's initial target
+is the auth server), it picks the first reachable non-auth server in this order:
+
+1. The forced-host target Velocity chose for the player's hostname.
+2. The Velocity `try` list, in order.
+3. Global fallback: every other registered server, in Velocity's order.
+
+The auth server itself is never selected. If nothing is reachable, the player stays on the auth
+server, is told that no game server is available yet, and VeloAuth retries every 5 seconds for up to
+5 minutes. The premium/Floodgate bypass is the exception: when Velocity's initial target is the auth
+server and no allowed backend is reachable, that connection is denied, as before. Two restart-scoped options in `config.yml` make this stricter. Both are off by default,
+which keeps the behaviour above unchanged:
+
+```yaml
+connection:
+  # false = never use servers outside `try` (or the player's forced-host target).
+  # An empty or unreachable `try` list then means "wait on the auth server".
+  global-fallback: true
+  # true = players who joined through a [forced-hosts] hostname may only go to that host's
+  # servers, in order; no `try` list or global fallback for them. Other hostnames are unaffected.
+  strict-forced-hosts: false
+```
+
+For independent servers that must never receive each other's players (for example
+`"a.example.com" = ["a"]` and `"b.example.com" = ["b"]` with `try = []`), enable
+`strict-forced-hosts`. While `a` is offline, players joining through `a.example.com` then wait on
+the auth server instead of being sent to `b`. Set `global-fallback: false` as well if players on
+unmatched hostnames should not be spread across arbitrary servers either. When either option blocks
+a transfer, VeloAuth logs a warning that is rate-limited to one every 30 seconds.
+
 ### VeloAuth Config
 
 Minimal auth server configuration in `plugins/veloauth/config.yml`:
@@ -289,7 +322,8 @@ premium:
 ```
 
 Upgraded files are not rewritten to add `auto-transfer-delay-ms`; when it is absent, 1.5 still uses
-the new 1500 ms default. Connection tuning is restart-scoped, so changing it requires a full proxy
+the new 1500 ms default. The same applies to `connection.global-fallback` (default `true`) and
+`connection.strict-forced-hosts` (default `false`): without them, routing behaves as before. Connection tuning is restart-scoped, so changing it requires a full proxy
 restart rather than `/vauth reload`.
 
 Player-facing messages use the Minecraft client language when `detect-client-language` is
@@ -690,7 +724,7 @@ commit error is reported as an unknown outcome rather than a false success or a 
 5. Velocity completes the selected online/offline handshake; premium Java identity is trusted only when the final `Player#isOnlineMode()` is `true`
 6. By default **every Java player** is sent through the auth server. A confirmed Floodgate UUID can use its separate bypass; a Mojang-verified Java player can preserve the original forced-host/`try` target only with `premium.bypass-auth-server: true`
 7. Premium players on auth/limbo are transferred automatically; cracked players type **/login** or **/register**, are verified with BCrypt, and first registration ownership is committed atomically by the database
-8. **VeloAuth connects** the authorized player to the preserved forced-host target or first available non-auth backend from `try`
+8. **VeloAuth connects** the authorized player to the preserved forced-host target or first available non-auth backend from `try` (see [Backend selection after authentication](#backend-selection-after-authentication) for the fallback order and the `strict-forced-hosts` / `global-fallback` options)
 
 ### Premium Resolution (3 layers)
 ```
