@@ -166,7 +166,7 @@ final class BackendTransferCoordinator {
             logger.warn("Player {} exceeded transfer retry limit ({}) - aborting",
                     player.getUsername(), MAX_RETRY_ATTEMPTS);
             state.retryAttempts().set(0);
-            if (finishIfCurrent(state, false)) {
+            if (resetTasksIfCurrent(state, false)) {
                 sendErrorMessage(player);
             }
             return false;
@@ -236,9 +236,13 @@ final class BackendTransferCoordinator {
 
     private BackendTransferOutcome handleSuccessfulTransfer(
             Player player, PlayerTransferState state, String serverName) {
-        if (!finishIfCurrent(state, true)) {
+        // The state belongs to the live connection, not to one transfer attempt: a later
+        // /login after a session expiry must be able to reach a backend without reconnecting.
+        if (!resetTasksIfCurrent(state, true)) {
             return BackendTransferOutcome.REJECTED;
         }
+        // The next transfer cycle starts from a clean retry budget.
+        state.retryAttempts().set(0);
         if (logger.isDebugEnabled()) {
             logger.debug(messages.get(
                     "player.transfer.backend.success", player.getUsername(), serverName));
@@ -429,7 +433,9 @@ final class BackendTransferCoordinator {
                     player.getUsername(), targetName);
             sendIfNotEmptyIfCurrent(player, state, "connection.connecting", NamedTextColor.GREEN);
             VirtualThreadExecutorProvider.submitTask(() -> {
-                if (!isStale(state)) {
+                // The player may have been delivered by a newer transfer while this callback
+                // was queued; only a player still on the auth server may be sent to a backend.
+                if (!isStale(state) && player.isActive() && isPlayerOnAuthServer(player)) {
                     executeBackendTransfer(player, state, target, targetName);
                 }
             });
@@ -459,13 +465,16 @@ final class BackendTransferCoordinator {
             PlayerTransferState state,
             RegisteredServer targetServer,
             String serverName) {
-        if (isStale(state) || !claimBackendConnection(state)) {
+        if (isStale(state) || !player.isActive() || !isPlayerOnAuthServer(player)) {
+            return;
+        }
+        if (!claimBackendConnection(state)) {
             logger.debug("Backend transfer already active for {} - skipping limbo retry",
                     player.getUsername());
             return;
         }
         try {
-            if (isStale(state)) {
+            if (isStale(state) || !player.isActive() || !isPlayerOnAuthServer(player)) {
                 return;
             }
             CompletableFuture<ConnectionRequestBuilder.Result> connection =
@@ -606,7 +615,11 @@ final class BackendTransferCoordinator {
                         player.getUsername());
                 return;
             }
-            if (isStale(state)) {
+            if (isStale(state) || !player.isActive() || !isPlayerOnAuthServer(player)) {
+                if (!isStale(state)) {
+                    state.timeoutRetryActive().set(false);
+                }
+                releaseBackendConnection(state);
                 return;
             }
             CompletableFuture<ConnectionRequestBuilder.Result> connection =
@@ -721,7 +734,7 @@ final class BackendTransferCoordinator {
     }
 
     private void executeAutoTransfer(Player player, PlayerTransferState state) {
-        if (isStale(state)) {
+        if (isStale(state) || !player.isActive() || !isPlayerOnAuthServer(player)) {
             return;
         }
         BackendTransferOutcome outcome = transfer(player, state);

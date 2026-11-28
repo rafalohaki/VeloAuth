@@ -155,7 +155,102 @@ class ConnectionManagerLifecycleIntegrationTest {
         verify(pendingTransfer).cancel();
         verify(backendWaitTask).cancel();
         verify(timeoutRetryTask).cancel();
-        assertTrue(getMap("transferStates").isEmpty(), "Successful transfer should retire its owner generation");
+        assertSame(player, getStateOwner(playerUuid),
+                "Successful transfer must keep its owner generation for a later /login");
+    }
+
+    @Test
+    void transferToBackend_AfterSuccessfulTransfer_TransfersAgainOnSameConnection() throws Exception {
+        UUID playerUuid = UUID.randomUUID();
+        Player player = org.mockito.Mockito.mock(Player.class);
+        RegisteredServer backendServer = org.mockito.Mockito.mock(RegisteredServer.class);
+        ProxyConfig proxyConfig = org.mockito.Mockito.mock(ProxyConfig.class);
+        ConnectionRequestBuilder connectionRequestBuilder = org.mockito.Mockito.mock(ConnectionRequestBuilder.class);
+        ConnectionRequestBuilder.Result result = org.mockito.Mockito.mock(ConnectionRequestBuilder.Result.class);
+
+        when(player.getUniqueId()).thenReturn(playerUuid);
+        when(player.getUsername()).thenReturn("RepeatedBackendPlayer");
+        when(player.isActive()).thenReturn(true);
+        when(backendServer.getServerInfo()).thenReturn(
+                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
+        when(backendServer.ping()).thenReturn(CompletableFuture.completedFuture(
+                org.mockito.Mockito.mock(ServerPing.class)));
+        when(proxyServer.getConfiguration()).thenReturn(proxyConfig);
+        when(proxyConfig.getAttemptConnectionOrder()).thenReturn(List.of("backend"));
+        when(proxyServer.getServer("backend")).thenReturn(Optional.of(backendServer));
+        when(player.createConnectionRequest(backendServer)).thenReturn(connectionRequestBuilder);
+        when(connectionRequestBuilder.connect()).thenReturn(CompletableFuture.completedFuture(result));
+        when(result.isSuccessful()).thenReturn(true);
+
+        connectionManager.beginTransferSession(player);
+        connectionManager.setForcedHostTarget(player, "backend");
+
+        assertTrue(connectionManager.transferToBackend(player),
+                "The first login should reach the backend");
+        assertTrue(connectionManager.transferToBackend(player),
+                "A later login on the same connection should reach the backend again");
+        verify(connectionRequestBuilder, times(2)).connect();
+        assertSame(player, getStateOwner(playerUuid));
+    }
+
+    @Test
+    void transferToBackend_AfterRetryLimitExhausted_AllowsLaterTransfer() throws Exception {
+        UUID playerUuid = UUID.randomUUID();
+        Player player = org.mockito.Mockito.mock(Player.class);
+        RegisteredServer backendServer = org.mockito.Mockito.mock(RegisteredServer.class);
+        ConnectionRequestBuilder connectionRequestBuilder = org.mockito.Mockito.mock(ConnectionRequestBuilder.class);
+        ConnectionRequestBuilder.Result result = org.mockito.Mockito.mock(ConnectionRequestBuilder.Result.class);
+
+        when(player.getUniqueId()).thenReturn(playerUuid);
+        when(player.getUsername()).thenReturn("RetryLimitPlayer");
+        when(player.isActive()).thenReturn(true);
+        when(backendServer.getServerInfo()).thenReturn(
+                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
+        when(backendServer.ping()).thenReturn(CompletableFuture.completedFuture(
+                org.mockito.Mockito.mock(ServerPing.class)));
+        when(proxyServer.getServer("backend")).thenReturn(Optional.of(backendServer));
+        when(player.createConnectionRequest(backendServer)).thenReturn(connectionRequestBuilder);
+        when(connectionRequestBuilder.connect()).thenReturn(CompletableFuture.completedFuture(result));
+        when(result.isSuccessful()).thenReturn(true);
+
+        connectionManager.beginTransferSession(player);
+        connectionManager.setForcedHostTarget(player, "backend");
+        Object state = getMap("transferStates").get(playerUuid);
+        Field retryAttempts = state.getClass().getDeclaredField("retryAttempts");
+        retryAttempts.setAccessible(true);
+        ((java.util.concurrent.atomic.AtomicInteger) retryAttempts.get(state)).set(3);
+
+        assertFalse(connectionManager.transferToBackend(player),
+                "Retry exhaustion should abort the current transfer");
+        assertSame(player, getStateOwner(playerUuid),
+                "Retry exhaustion must keep the connection-owned state");
+
+        assertTrue(connectionManager.transferToBackend(player),
+                "A later login must reach the backend after retry exhaustion");
+        verify(connectionRequestBuilder, times(1)).connect();
+    }
+
+    @Test
+    void transferToBackend_ReplacedOrDisconnectedOwner_IsStillRejected() {
+        UUID replacedUuid = UUID.randomUUID();
+        Player replacedOwner = org.mockito.Mockito.mock(Player.class);
+        Player replacementOwner = org.mockito.Mockito.mock(Player.class);
+        when(replacedOwner.getUniqueId()).thenReturn(replacedUuid);
+        when(replacementOwner.getUniqueId()).thenReturn(replacedUuid);
+        connectionManager.beginTransferSession(replacedOwner);
+        connectionManager.beginTransferSession(replacementOwner);
+
+        assertFalse(connectionManager.transferToBackend(replacedOwner),
+                "A replaced owner must not reacquire the UUID generation");
+
+        UUID disconnectedUuid = UUID.randomUUID();
+        Player disconnectedOwner = org.mockito.Mockito.mock(Player.class);
+        when(disconnectedOwner.getUniqueId()).thenReturn(disconnectedUuid);
+        connectionManager.beginTransferSession(disconnectedOwner);
+        connectionManager.clearTransferState(disconnectedOwner);
+
+        assertFalse(connectionManager.transferToBackend(disconnectedOwner),
+                "A disconnected owner must not lazily resurrect its generation");
     }
 
     @Test
