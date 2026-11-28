@@ -20,6 +20,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Data Access Object dla operacji na tabeli PREMIUM_UUIDS.
@@ -32,15 +33,32 @@ public class PremiumUuidDao {
 
     private final Dao<PremiumUuid, String> dao;
     private final ConnectionSource connectionSource;
+    private final ReentrantLock transactionLock;
 
     /**
-     * Tworzy nowy PremiumUuidDao.
+     * Tworzy nowy PremiumUuidDao z własną blokadą transakcji.
      *
      * @param connectionSource Źródło połączenia z bazą danych
      * @throws SQLException Jeśli nie można utworzyć DAO
      */
     public PremiumUuidDao(ConnectionSource connectionSource) throws SQLException {
+        this(connectionSource, new ReentrantLock());
+    }
+
+    /**
+     * Tworzy PremiumUuidDao współdzielący blokadę transakcji z innymi użytkownikami tego samego
+     * źródła połączeń. Lokalne bazy (H2, SQLite) dają ORMLite jedno fizyczne połączenie JDBC, a
+     * {@link TransactionManager} prowadzi transakcję per wątek: dwie nakładające się transakcje
+     * na tym połączeniu komitują lub wycofują wzajemnie swoje instrukcje. Wspólna blokada
+     * ({@code ReentrantLock}, nie {@code synchronized} — wywołujące są wątkami wirtualnymi)
+     * serializuje je w obrębie procesu.
+     *
+     * @param transactionLock blokada współdzielona przez wszystkie transakcje tego źródła
+     * @throws SQLException Jeśli nie można utworzyć DAO
+     */
+    PremiumUuidDao(ConnectionSource connectionSource, ReentrantLock transactionLock) throws SQLException {
         this.connectionSource = connectionSource;
+        this.transactionLock = transactionLock;
         this.dao = DaoManager.createDao(connectionSource, PremiumUuid.class);
         logger.debug(DB_MARKER, "PremiumUuidDao zainicjalizowany");
     }
@@ -156,30 +174,35 @@ public class PremiumUuidDao {
         String validatedNickname = requireNickname(nickname);
         String normalizedNickname = normalizeNickname(validatedNickname);
 
-        return TransactionManager.callInTransaction(connectionSource, () -> {
-            Optional<PremiumUuid> existing = findByUuidStrict(uuid);
-            List<PremiumUuid> conflictingEntries = queryByNicknameIgnoreCase(normalizedNickname);
-            deleteNicknameConflicts(uuid, validatedNickname, conflictingEntries);
+        transactionLock.lock();
+        try {
+            return TransactionManager.callInTransaction(connectionSource, () -> {
+                Optional<PremiumUuid> existing = findByUuidStrict(uuid);
+                List<PremiumUuid> conflictingEntries = queryByNicknameIgnoreCase(normalizedNickname);
+                deleteNicknameConflicts(uuid, validatedNickname, conflictingEntries);
 
-            if (existing.isPresent()) {
-                PremiumUuid premiumUuid = existing.get();
-                if (!premiumUuid.getNickname().equals(validatedNickname)) {
-                    logger.info(DB_MARKER, "Aktualizacja nickname premium: {} -> {} (UUID: {})",
-                            premiumUuid.getNickname(), validatedNickname, uuid);
-                    premiumUuid.updateNickname(validatedNickname);
-                } else {
-                    premiumUuid.updateLastSeen();
-                    logger.debug(DB_MARKER, "Zaktualizowano last_seen dla {}: {}", validatedNickname, uuid);
+                if (existing.isPresent()) {
+                    PremiumUuid premiumUuid = existing.get();
+                    if (!premiumUuid.getNickname().equals(validatedNickname)) {
+                        logger.info(DB_MARKER, "Aktualizacja nickname premium: {} -> {} (UUID: {})",
+                                premiumUuid.getNickname(), validatedNickname, uuid);
+                        premiumUuid.updateNickname(validatedNickname);
+                    } else {
+                        premiumUuid.updateLastSeen();
+                        logger.debug(DB_MARKER, "Zaktualizowano last_seen dla {}: {}", validatedNickname, uuid);
+                    }
+                    dao.update(premiumUuid);
+                    return true;
                 }
-                dao.update(premiumUuid);
-                return true;
-            }
 
-            PremiumUuid premiumUuid = new PremiumUuid(uuid, validatedNickname);
-            dao.create(premiumUuid);
-            logger.info(DB_MARKER, "Zapisano nowy premium UUID: {} -> {}", validatedNickname, uuid);
-            return true;
-        });
+                PremiumUuid premiumUuid = new PremiumUuid(uuid, validatedNickname);
+                dao.create(premiumUuid);
+                logger.info(DB_MARKER, "Zapisano nowy premium UUID: {} -> {}", validatedNickname, uuid);
+                return true;
+            });
+        } finally {
+            transactionLock.unlock();
+        }
     }
 
     /**

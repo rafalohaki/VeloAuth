@@ -51,6 +51,7 @@ final class JdbcAuthDao {
     // SQL fragment constants
     private static final String WHERE_CLAUSE = " WHERE ";
     private static final String COMMA_SPACE_EQUALS_QUESTION = " = ?, ";
+    private static final String SPACE_EQUALS_QUESTION = " = ?";
     private static final String UNIQUE_VIOLATION_SQLSTATE = "23505";
     private static final String SERIALIZATION_FAILURE_SQLSTATE = "40001";
     private static final String POSTGRES_DEADLOCK_SQLSTATE = "40P01";
@@ -66,6 +67,7 @@ final class JdbcAuthDao {
     private String insertPlayerSql;
     private String updatePlayerSql;
     private String deletePlayerSql;
+    private String updateLoginDataSql;
 
     JdbcAuthDao(DatabaseConfig config) {
         this.config = Objects.requireNonNull(config, "config must not be null");
@@ -139,6 +141,11 @@ final class JdbcAuthDao {
                 column(COL_ORIGINAL_NICKNAME) + " = ?" + WHERE_CLAUSE + lowercaseNicknameColumn + " = ?";
 
         this.deletePlayerSql = "DELETE FROM " + authTable + WHERE_CLAUSE + lowercaseNicknameColumn + " = ?";
+
+        this.updateLoginDataSql = "UPDATE " + authTable + " SET "
+                + loginIpColumn + COMMA_SPACE_EQUALS_QUESTION
+                + loginDateColumn + SPACE_EQUALS_QUESTION + WHERE_CLAUSE + lowercaseNicknameColumn
+                + SPACE_EQUALS_QUESTION;
     }
 
     public RegisteredPlayer findPlayerByLowercaseNickname(String lowercaseNickname) throws SQLException {
@@ -290,6 +297,23 @@ final class JdbcAuthDao {
                 PreparedStatement statement = connection.prepareStatement(deletePlayerSql)) {
 
             statement.setString(1, lowercaseNickname);
+            return statement.executeUpdate() > 0;
+        }
+    }
+
+    /**
+     * Updates only LOGINIP/LOGINDATE for an existing row.
+     *
+     * @return {@code true} when a row was updated, {@code false} when the account no longer exists
+     */
+    public boolean updateLoginData(RegisteredPlayer player) throws SQLException {
+        Objects.requireNonNull(player, "player must not be null");
+        try (Connection connection = openConnection();
+                PreparedStatement statement = connection.prepareStatement(updateLoginDataSql)) {
+
+            statement.setString(1, player.getLoginIp());
+            statement.setLong(2, player.getLoginDate());
+            statement.setString(3, player.getLowercaseNickname());
             return statement.executeUpdate() > 0;
         }
     }

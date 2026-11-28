@@ -303,6 +303,39 @@ class CommandContext {
     }
 
     /**
+     * Records LOGINIP/LOGINDATE for a completed login with a targeted update, so the cached row
+     * can never overwrite a password or TOTP change made concurrently.
+     *
+     * @return {@code true} when the row still exists and was updated
+     */
+    boolean persistLoginData(AuthenticationContext authContext) {
+        Player player = authContext.player();
+        ConnectionLifecycleRegistry.Operation operation = authContext.connectionOperation();
+        authContext.registeredPlayer().updateLoginData(PlayerAddressUtils.getPlayerIp(player));
+        DatabaseManager.DbResult<Boolean> updateResult;
+        try {
+            updateResult = databaseManager.updateLoginData(authContext.registeredPlayer()).join();
+        } catch (CompletionException e) {
+            logger.error(DB_MARKER, "Failed to save login data for {}: {}", authContext.username(), e);
+            runIfConnectionCurrent(operation, () -> sendDatabaseErrorMessage(player));
+            return false;
+        }
+        if (!isConnectionCurrent(operation)) {
+            return false;
+        }
+        if (handleDatabaseError(updateResult, authContext.username(), player,
+                "Failed to save login data for", operation)) {
+            return false;
+        }
+        if (!Boolean.TRUE.equals(updateResult.getValue())) {
+            // The AUTH row vanished between lookup and login: the account no longer exists.
+            runIfConnectionCurrent(operation, () -> sendDatabaseErrorMessage(player));
+            return false;
+        }
+        return true;
+    }
+
+    /**
      * Executes a command asynchronously using the shared command helper.
      */
     void runAsyncCommand(CommandSource source, Runnable task, String errorKey) {

@@ -62,6 +62,14 @@ class TwoFactorCommandSecurityTest {
                         invocation.getArgument(2, NamedTextColor.class)));
         when(context.authCache()).thenReturn(authCache);
         ConnectionLifecycleRegistry.Operation operation = allowConnection(context, player);
+        org.mockito.Mockito.doAnswer(invocation -> {
+            invocation.getArgument(2, Runnable.class).run();
+            return null;
+        }).when(context).runAsyncCommand(
+                any(Player.class),
+                any(ConnectionLifecycleRegistry.Operation.class),
+                any(Runnable.class),
+                anyString());
         java.net.InetAddress playerAddress = player.getRemoteAddress().getAddress();
         when(context.validateAndAuthenticatePlayer(player, "2fa qr", operation))
                 .thenReturn(new AuthenticationContext(
@@ -113,6 +121,14 @@ class TwoFactorCommandSecurityTest {
         when(context.authCache()).thenReturn(authCache);
         when(context.totpService()).thenReturn(totpService);
         ConnectionLifecycleRegistry.Operation operation = allowConnection(context, player);
+        org.mockito.Mockito.doAnswer(invocation -> {
+            invocation.getArgument(2, Runnable.class).run();
+            return null;
+        }).when(context).runAsyncCommand(
+                any(Player.class),
+                any(ConnectionLifecycleRegistry.Operation.class),
+                any(Runnable.class),
+                anyString());
         when(context.validateAndAuthenticatePlayer(player, "2fa disable", operation))
                 .thenReturn(new AuthenticationContext(
                         player, nickname, remoteAddress.getAddress(), registeredPlayer, operation));

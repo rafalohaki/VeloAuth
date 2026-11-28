@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -88,6 +89,14 @@ public class DatabaseManager {
      *  field mid-{@code initializeDaos()} and cause an NPE inside ORMLite's {@code DaoManager}.
      *  Held only for the duration of those two methods — neither is on a hot path. */
     private final ReentrantLock lifecycleLock = new ReentrantLock();
+
+    /** Serializes the ORMLite transactions of this manager and of {@link PremiumUuidDao}. The local
+     *  backends (H2, SQLite) give ORMLite one physical JDBC connection, and {@link TransactionManager}
+     *  tracks a transaction per thread: two overlapping transactions on that connection commit or
+     *  roll back each other's statements. A lock and not {@code synchronized}, because the callers
+     *  are virtual threads, which pinning would stall. */
+    private final ReentrantLock ormTransactionLock = new ReentrantLock();
+    private final DatabaseFailureLogger failureLogger = new DatabaseFailureLogger(logger, DB_MARKER);
     /** Terminal state: once {@link #shutdown()} ran, {@link #initialize()} must not reopen
      *  connections. Guarded by {@link #lifecycleLock}. */
     private boolean closed;
@@ -259,7 +268,7 @@ public class DatabaseManager {
 
     private void initializeDaos() throws SQLException {
         playerDao = DaoManager.createDao(connectionSource, RegisteredPlayer.class);
-        premiumUuidDao = new PremiumUuidDao(connectionSource);
+        premiumUuidDao = new PremiumUuidDao(connectionSource, ormTransactionLock);
         schemaVersionDao = new SchemaVersionDao(connectionSource);
         auditLogDao = new AuditLogDao(connectionSource);
         jdbcAuthDao = new JdbcAuthDao(config);
@@ -396,7 +405,7 @@ public class DatabaseManager {
             logger.info(DB_MARKER, "[NICK CHANGE] Premium player {} changed nickname: {} → {}",
                     premiumUuid, oldNick, originalNickname);
 
-            TransactionManager.callInTransaction(connectionSource, () -> {
+            runInOrmTransaction(() -> {
                 // updateId() must be called BEFORE setNickname() — lowercaseNickname is the @id field,
                 // and update() cannot change the id (it uses id in WHERE). See ORMLite Dao.updateId().
                 playerDao.updateId(byUuid, normalizedNickname);
@@ -418,6 +427,20 @@ public class DatabaseManager {
                         premiumUuid, e);
             }
             return genericDatabaseErrorResult();
+        }
+    }
+
+
+    /**
+     * Runs {@code task} as one ORMLite transaction, exclusively against every other ORMLite
+     * transaction that shares this manager's connection (see {@link #ormTransactionLock}).
+     */
+    <T> T runInOrmTransaction(Callable<T> task) throws SQLException {
+        ormTransactionLock.lock();
+        try {
+            return TransactionManager.callInTransaction(connectionSource, task);
+        } finally {
+            ormTransactionLock.unlock();
         }
     }
 
@@ -506,7 +529,7 @@ public class DatabaseManager {
         }
 
         if (requiresSave) {
-            DbResult<Boolean> saveResult = executePlayerSave(player);
+            DbResult<Boolean> saveResult = executePlayerSave(player, true);
             if (saveResult.isDatabaseError() || !Boolean.TRUE.equals(saveResult.getValue())) {
                 return genericDatabaseErrorResult();
             }
@@ -703,40 +726,46 @@ public class DatabaseManager {
     }
 
     private void logDatabaseOperationFailure(String operation, String identifier, Throwable throwable) {
-        if (logger.isErrorEnabled()) {
-            logger.error(DB_MARKER, "Database operation '{}' failed for {}", operation, identifier);
-        }
-        if (logger.isDebugEnabled()) {
-            SQLException sqlException = findSqlException(throwable);
-            logger.debug(DB_MARKER,
-                    "Database operation '{}' failure type={} sqlState={} vendorCode={}",
-                    operation,
-                    throwable == null ? "unknown" : throwable.getClass().getSimpleName(),
-                    sqlException == null ? "n/a" : sqlException.getSQLState(),
-                    sqlException == null ? 0 : sqlException.getErrorCode());
-        }
-    }
-
-    private SQLException findSqlException(Throwable throwable) {
-        Throwable current = throwable;
-        while (current != null) {
-            if (current instanceof SQLException sqlException) {
-                return sqlException;
-            }
-            current = current.getCause();
-        }
-        return null;
+        failureLogger.log(operation, identifier, throwable);
     }
 
     /**
      * Zapisuje lub aktualizuje gracza w bazie danych z użyciem natywnego JDBC.
      */
     public CompletableFuture<DbResult<Boolean>> savePlayer(RegisteredPlayer player) {
+        return savePlayer(player, true);
+    }
+
+    /**
+     * Saves the player and optionally keeps the current authorization entry.
+     * <p>
+     * Writers that only touch fields not represented in {@link net.rafalohaki.veloauth.model.CachedAuthUser}
+     * (for example the TOTP token) pass {@code false}: dropping the authorized entry would force
+     * an already authenticated player back through {@code /login}. The player data cache is
+     * always refreshed.
+     */
+    public CompletableFuture<DbResult<Boolean>> savePlayer(
+            RegisteredPlayer player, boolean invalidateAuthorization) {
         if (player == null) {
             return CompletableFuture.completedFuture(DbResult.success(false));
         }
 
-        return submitConnectedTask(() -> executePlayerSave(player));
+        return submitConnectedTask(() -> executePlayerSave(player, invalidateAuthorization));
+    }
+
+    /**
+     * Persists only the login timestamp and IP of an existing row.
+     * <p>
+     * Used by the login flow instead of {@link #savePlayer(RegisteredPlayer)} so a stale cached
+     * row can neither overwrite a concurrently changed password/TOTP token nor re-insert an
+     * account deleted on another proxy. A {@code false} value means the row no longer exists.
+     */
+    public CompletableFuture<DbResult<Boolean>> updateLoginData(RegisteredPlayer player) {
+        if (player == null) {
+            return CompletableFuture.completedFuture(DbResult.success(false));
+        }
+
+        return submitConnectedTask(() -> executeLoginDataUpdate(player));
     }
 
     /**
@@ -789,7 +818,8 @@ public class DatabaseManager {
         return DbResult.success(null);
     }
 
-    private DbResult<Boolean> executePlayerSave(RegisteredPlayer player) {
+    private DbResult<Boolean> executePlayerSave(
+            RegisteredPlayer player, boolean invalidateAuthorization) {
         try {
             boolean success = jdbcAuthDao.upsertPlayer(player);
             if (success) {
@@ -797,12 +827,26 @@ public class DatabaseManager {
                 if (logger.isDebugEnabled()) {
                     logger.debug(DB_MARKER, "Saved player (upsert): {}", player.getNickname());
                 }
-                
-                notifyAuthCacheOfUpdate(player);
+
+                if (invalidateAuthorization) {
+                    notifyAuthCacheOfUpdate(player);
+                }
             }
             return DbResult.success(success);
         } catch (SQLException e) {
             logDatabaseOperationFailure("player save", player.getNickname(), e);
+            return genericDatabaseErrorResult();
+        }
+    }
+
+    private DbResult<Boolean> executeLoginDataUpdate(RegisteredPlayer player) {
+        try {
+            boolean updated = jdbcAuthDao.updateLoginData(player);
+            logger.debug(DB_MARKER, "Login data update for {}: rowUpdated={}",
+                    player.getNickname(), updated);
+            return DbResult.success(updated);
+        } catch (SQLException e) {
+            logDatabaseOperationFailure("login data update", player.getNickname(), e);
             return genericDatabaseErrorResult();
         }
     }

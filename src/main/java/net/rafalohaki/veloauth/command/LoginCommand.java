@@ -107,15 +107,27 @@ class LoginCommand implements SimpleCommand {
 
             BCrypt.Result result = BCrypt.verifyer().verify(password.toCharArray(), hash);
 
+            if (!result.verified) {
+                // Account the guess before the currency check: a client can close the socket
+                // while BCrypt runs, and skipping the counters here would grant it unlimited
+                // unthrottled guesses. Only the user-visible effects stay connection-bound.
+                boolean blocked = SecurityUtils.registerFailedLogin(
+                        authContext.playerAddress(), authContext.username(), ctx.authCache());
+                if (playerAddress != null) {
+                    ctx.ipRateLimiter().incrementAttempts(playerAddress);
+                }
+                if (!ctx.isConnectionCurrent(authContext.connectionOperation())) {
+                    return;
+                }
+                handleFailedLogin(authContext, blocked);
+                return;
+            }
+
             if (!ctx.isConnectionCurrent(authContext.connectionOperation())) {
                 return;
             }
 
-            if (result.verified) {
-                handleSuccessfulLogin(authContext);
-            } else {
-                handleFailedLogin(authContext);
-            }
+            handleSuccessfulLogin(authContext);
         } finally {
             ctx.releaseCommandLock(operation.playerId(), operation);
         }
@@ -123,23 +135,16 @@ class LoginCommand implements SimpleCommand {
 
     private void handleSuccessfulLogin(AuthenticationContext authContext) {
         try {
-            authContext.registeredPlayer().updateLoginData(PlayerAddressUtils.getPlayerIp(authContext.player()));
-            var saveResult = ctx.databaseManager().savePlayer(authContext.registeredPlayer()).join();
-
-            if (!ctx.isConnectionCurrent(authContext.connectionOperation())) {
-                return;
-            }
-
-            if (ctx.handleDatabaseError(saveResult, authContext.username(), authContext.player(),
-                    "Failed to save login data for", authContext.connectionOperation())) {
-                return;
-            }
-
             // 2FA gate — if the account has a TOTP token AND the feature is currently enabled,
             // park the player in a pending state instead of transferring to backend. The /2fa verify
-            // command completes the transfer once the player produces a valid code.
+            // command completes the transfer once the player produces a valid code. Password-only
+            // knowledge must not rewrite LOGINIP/LOGINDATE on a TOTP account.
             if (shouldRequireTotp(authContext.registeredPlayer())) {
                 parkForTotpVerify(authContext);
+                return;
+            }
+
+            if (!ctx.persistLoginData(authContext)) {
                 return;
             }
 
@@ -189,15 +194,8 @@ class LoginCommand implements SimpleCommand {
         });
     }
 
-    private void handleFailedLogin(AuthenticationContext authContext) {
+    private void handleFailedLogin(AuthenticationContext authContext, boolean blocked) {
         ctx.runIfConnectionCurrent(authContext.connectionOperation(), () -> {
-            boolean blocked = SecurityUtils.registerFailedLogin(
-                    authContext.playerAddress(), authContext.username(), ctx.authCache());
-            InetAddress playerAddress = authContext.playerAddress();
-            if (playerAddress != null) {
-                ctx.ipRateLimiter().incrementAttempts(playerAddress);
-            }
-
             if (blocked) {
                 authContext.player().sendMessage(ctx.playerComponent(
                         authContext.player(), "security.brute_force.blocked", NamedTextColor.RED));

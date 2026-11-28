@@ -1,7 +1,10 @@
 package net.rafalohaki.veloauth.database;
 
 import com.zaxxer.hikari.HikariDataSource;
+import net.rafalohaki.veloauth.cache.AuthCache;
+import net.rafalohaki.veloauth.config.Settings;
 import net.rafalohaki.veloauth.i18n.Messages;
+import net.rafalohaki.veloauth.model.CachedAuthUser;
 import net.rafalohaki.veloauth.model.RegisteredPlayer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -10,16 +13,23 @@ import org.junit.jupiter.api.Test;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.doAnswer;
@@ -70,6 +80,37 @@ class DatabaseManagerTest {
         assertEquals(5, manager.getTotalRegisteredAccounts().join());
         assertEquals(3, manager.getTotalPremiumAccounts().join());
         assertEquals(3, manager.getTotalNonPremiumAccounts().join());
+    }
+
+    @Test
+    void runInOrmTransaction_shouldSerializeConcurrentTransactionsOnTheSharedConnection() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        CountDownLatch firstTransactionStarted = new CountDownLatch(1);
+        CountDownLatch releaseFirstTransaction = new CountDownLatch(1);
+        AtomicBoolean secondTransactionRan = new AtomicBoolean();
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            executor.submit(() -> manager.runInOrmTransaction(() -> {
+                firstTransactionStarted.countDown();
+                releaseFirstTransaction.await(LATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                return null;
+            }));
+            assertTrue(firstTransactionStarted.await(LATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            Future<?> second = executor.submit(() -> manager.runInOrmTransaction(() -> {
+                secondTransactionRan.set(true);
+                return null;
+            }));
+
+            assertThrows(TimeoutException.class, () -> second.get(200, TimeUnit.MILLISECONDS),
+                    "Transactions on the shared local connection must not interleave");
+            releaseFirstTransaction.countDown();
+            second.get(LATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+
+            assertTrue(secondTransactionRan.get());
+        } finally {
+            releaseFirstTransaction.countDown();
+            executor.shutdownNow();
+        }
     }
 
     @Test
@@ -545,6 +586,99 @@ class DatabaseManagerTest {
         }
 
         assertTrue(dataSource.isClosed(), "HikariDataSource should be closed on shutdown");
+    }
+
+    @Test
+    void savePlayer_withoutAuthorizationInvalidationKeepsAuthorizedSession() {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        AuthCache authCache = new AuthCache(
+                new AuthCache.AuthCacheConfig(60, 100, 100, 100, 5, 5, 0, 60),
+                mock(Settings.class), messages);
+        try {
+            manager.setAuthCacheReference(authCache);
+            RegisteredPlayer player = player(
+                    "AuthorizedWriter",
+                    "$2a$10$offlinehashvalueofflinehashvalueofflinehashval",
+                    null);
+            save(player);
+            UUID uuid = UUID.fromString(player.getUuid());
+            authCache.addAuthorizedPlayer(
+                    uuid, CachedAuthUser.fromRegisteredPlayer(player, false));
+
+            manager.savePlayer(player, false).join();
+
+            assertTrue(authCache.isPlayerAuthorized(uuid, "127.0.0.1"),
+                    "A TOTP-only save must keep the current authorization entry");
+
+            manager.savePlayer(player).join();
+
+            assertFalse(authCache.isPlayerAuthorized(uuid, "127.0.0.1"),
+                    "The default save contract must keep invalidating authorization");
+        } finally {
+            authCache.shutdown();
+        }
+    }
+
+    @Test
+    void updateLoginData_preservesHashChangedAfterTheRowWasCached() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        save(player("LoginDataStale",
+                "$2a$10$offlinehashvalueofflinehashvalueofflinehashval", null));
+        RegisteredPlayer cached = manager.findPlayerByNickname("LoginDataStale").join().getValue();
+        assertNotNull(cached, "The fixture row must be present");
+
+        String changedHash = "$2a$10$changedhashvaluechangedhashvaluechangedhashva";
+        setRawColumn("LoginDataStale", "HASH", changedHash);
+        cached.updateLoginData("192.0.2.99");
+
+        DatabaseManager.DbResult<Boolean> result = manager.updateLoginData(cached).join();
+
+        assertFalse(result.isDatabaseError());
+        assertEquals(Boolean.TRUE, result.getValue());
+        assertEquals(changedHash, rawColumn("LoginDataStale", "HASH"),
+                "A targeted login update must not overwrite a concurrently changed password");
+        assertEquals("192.0.2.99", rawColumn("LoginDataStale", "LOGINIP"));
+    }
+
+    @Test
+    void updateLoginData_doesNotReinsertDeletedRow() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        save(player("DeletedLoginData",
+                "$2a$10$offlinehashvalueofflinehashvalueofflinehashval", null));
+        RegisteredPlayer cached = manager.findPlayerByNickname("DeletedLoginData").join().getValue();
+        assertNotNull(cached, "The fixture row must be present");
+        assertTrue(manager.deletePlayer("DeletedLoginData").join().getValue(),
+                "The fixture deletion must succeed");
+        cached.updateLoginData("198.51.100.7");
+
+        DatabaseManager.DbResult<Boolean> result = manager.updateLoginData(cached).join();
+
+        assertFalse(result.isDatabaseError());
+        assertEquals(Boolean.FALSE, result.getValue(),
+                "A missing AUTH row must be reported instead of being re-inserted");
+        assertNull(rawColumn("DeletedLoginData", "LOWERCASENICKNAME"),
+                "The login update must never resurrect a deleted account");
+    }
+
+    private void setRawColumn(String nickname, String column, String value) throws Exception {
+        try (Connection connection = DriverManager.getConnection(manager.getConfig().getJdbcUrl());
+             PreparedStatement statement = connection.prepareStatement(
+                     "UPDATE AUTH SET " + column + " = ? WHERE LOWERCASENICKNAME = ?")) {
+            statement.setString(1, value);
+            statement.setString(2, nickname.toLowerCase(Locale.ROOT));
+            statement.executeUpdate();
+        }
+    }
+
+    private String rawColumn(String nickname, String column) throws Exception {
+        try (Connection connection = DriverManager.getConnection(manager.getConfig().getJdbcUrl());
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT " + column + " FROM AUTH WHERE LOWERCASENICKNAME = ?")) {
+            statement.setString(1, nickname.toLowerCase(Locale.ROOT));
+            try (ResultSet resultSet = statement.executeQuery()) {
+                return resultSet.next() ? resultSet.getString(1) : null;
+            }
+        }
     }
 
     private RegisteredPlayer player(String nickname, String hash, String premiumUuid) {

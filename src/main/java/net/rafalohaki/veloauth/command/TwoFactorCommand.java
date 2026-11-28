@@ -106,6 +106,18 @@ class TwoFactorCommand implements SimpleCommand {
         }
 
         String sub = args[0].toLowerCase(java.util.Locale.ROOT);
+        ctx.runAsyncCommand(player, operation,
+                () -> dispatchSubcommand(player, sub, args, operation),
+                "error.database.query");
+    }
+
+    /**
+     * Runs on a virtual thread: every {@code process*} branch performs a blocking database
+     * lookup or save that must never run on the Velocity command thread.
+     */
+    private void dispatchSubcommand(
+            Player player, String sub, String[] args,
+            ConnectionLifecycleRegistry.Operation operation) {
         switch (sub) {
             case SUBCOMMAND_SETUP -> processSetup(player, operation);
             case "verify" -> processVerify(player, args, operation);
@@ -293,6 +305,9 @@ class TwoFactorCommand implements SimpleCommand {
         AuthenticationContext authContext = new AuthenticationContext(
                 player, dbPlayer.getNickname(),
                 PlayerAddressUtils.getPlayerAddress(player), dbPlayer, operation);
+        if (!ctx.persistLoginData(authContext)) {
+            return;
+        }
         if (PostAuthFlow.execute(ctx, authContext, dbPlayer, "logged in (2FA)")) {
             ctx.runIfConnectionCurrent(operation, () -> {
                 emit(AuditEventType.TWO_FACTOR_VERIFY_OK, dbPlayer.getNickname(),
@@ -362,7 +377,8 @@ class TwoFactorCommand implements SimpleCommand {
         // Both callers sit behind loadAuthorizedPlayerOrNull's null gate; the requireNonNull
         // states that contract where the dereferences happen instead of two methods away.
         Objects.requireNonNull(dbPlayer, "dbPlayer");
-        var saveResult = ctx.databaseManager().savePlayer(dbPlayer).join();
+        // The TOTP token is not part of CachedAuthUser: the player must stay authorized.
+        var saveResult = ctx.databaseManager().savePlayer(dbPlayer, false).join();
         if (!ctx.isConnectionCurrent(operation)) {
             return false;
         }

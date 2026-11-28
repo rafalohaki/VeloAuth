@@ -50,7 +50,8 @@ class VAuthCommand implements SimpleCommand {
         String subcommand = args[0].toLowerCase();
 
         switch (subcommand) {
-            case "reload" -> handleReloadCommand(source);
+            case "reload" -> ctx.runAsyncCommand(
+                    source, () -> handleReloadCommand(source), "admin.reload.failed");
             case "cache-reset" -> handleCacheResetCommand(source, args);
             case "stats" -> handleStatsCommand(source);
             case "conflicts" -> handleConflictsCommand(source);

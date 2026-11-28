@@ -109,7 +109,8 @@ public final class ConflictModeService {
 
     private CompletableFuture<Boolean> persistClear(RegisteredPlayer dbPlayer, String operationName,
                                                      long previousTimestamp, boolean retry) {
-        CompletableFuture<DatabaseManager.DbResult<Boolean>> saveFuture = databaseManager.savePlayer(dbPlayer);
+        CompletableFuture<DatabaseManager.DbResult<Boolean>> saveFuture =
+                databaseManager.savePlayer(dbPlayer, false);
         if (saveFuture == null) {
             restoreConflictState(dbPlayer, previousTimestamp);
             logger.error(SECURITY_MARKER,
