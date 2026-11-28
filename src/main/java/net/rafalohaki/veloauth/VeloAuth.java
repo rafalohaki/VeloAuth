@@ -214,7 +214,13 @@ public class VeloAuth {
             // CRITICAL: Keep initialized flag as FALSE to prevent connections to broken plugin
             logger.warn("⚠️ Initialization flag remains FALSE - all player connections will be blocked");
             initializationFuture.completeExceptionally(throwable);
-            shutdown();
+            // This callback runs on a worker of the executor that shutdown() terminates.
+            // Awaiting termination or interrupting from that worker would stall the failed
+            // start for the full grace period and log a misleading interruption warning.
+            Thread.ofPlatform()
+                    .name("VeloAuth-init-failure-shutdown")
+                    .daemon(true)
+                    .start(this::shutdown);
         } else {
             finalizeInitialization(initializationDuration);
         }
