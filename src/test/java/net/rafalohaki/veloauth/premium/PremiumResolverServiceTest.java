@@ -541,9 +541,9 @@ class PremiumResolverServiceTest {
     }
 
     @Test
-    void selectBestResult_mojangUnknownAndMirrorOffline_returnsOfflineByQuorum() {
-        // Mojang silent, single mirror says OFFLINE → quorum-of-1 is enough (unanimous among
-        // enabled non-Mojang resolvers).
+    void selectBestResult_mojangUnknownAndMirrorOffline_returnsUnknownToDenyLogin() {
+        // Mojang silent, a single mirror says OFFLINE. A mirror's negative can be stale, so it
+        // must never classify a nickname as offline on its own.
         String username = "QuorumOfOneNick";
         PremiumResolver mojang = mockResolver("mojang",
                 PremiumResolution.unknown("mojang", "timeout"));
@@ -552,14 +552,14 @@ class PremiumResolverServiceTest {
 
         PremiumResolution result = serviceWith(List.of(mojang, ashcon)).resolve(username);
 
-        assertTrue(result.isOffline(),
-                "Mojang UNKNOWN + Ashcon OFFLINE (unanimous non-Mojang) → OFFLINE");
-        assertEquals("ashcon", result.source());
+        assertTrue(result.isUnknown(),
+                "Mojang UNKNOWN + Ashcon OFFLINE → UNKNOWN; the listener denies the login");
     }
 
     @Test
-    void selectBestResult_mojangUnknownAndMirrorsAllOffline_returnsOfflineByQuorum() {
-        // Mojang silent, BOTH mirrors say OFFLINE → unanimous quorum.
+    void selectBestResult_mojangRateLimitedAndMirrorsAllOffline_returnsUnknownToDenyLogin() {
+        // A saturated Mojang budget is attacker-reachable; every mirror agreeing OFFLINE is
+        // still no evidence that Mojang has no premium account under the nickname.
         String username = "QuorumOfTwoNick";
         PremiumResolver mojang = mockResolver("mojang",
                 PremiumResolution.unknown("mojang", "rate-limit"));
@@ -570,8 +570,8 @@ class PremiumResolverServiceTest {
 
         PremiumResolution result = serviceWith(List.of(mojang, ashcon, wpme)).resolve(username);
 
-        assertTrue(result.isOffline(),
-                "Mojang UNKNOWN + all mirrors OFFLINE → OFFLINE");
+        assertTrue(result.isUnknown(),
+                "Mojang UNKNOWN + all mirrors OFFLINE → UNKNOWN; the listener denies the login");
     }
 
     @Test

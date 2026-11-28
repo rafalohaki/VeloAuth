@@ -428,14 +428,13 @@ public class PremiumResolverService {
      *       deterministically when present; conflicting UUIDs return UNKNOWN (fail-closed).</li>
      *   <li><b>An authoritative OFFLINE answer with no positive answer</b> → trust it. Mojang and
      *       its official Minecraft Services fallback are authoritative; other resolvers are mirrors.</li>
-     *   <li><b>Both authoritative endpoints silent + all mirrors OFFLINE</b>
-     *       → trust OFFLINE. Strong consensus from independent mirrors is treated as a quorum
-     *       substitute for an unavailable first-party endpoint.</li>
-     *   <li><b>Authoritative endpoints silent + any mirror UNKNOWN</b> → return UNKNOWN. Mixing OFFLINE with
-     *       UNKNOWN from another mirror is insufficient evidence; the listener will deny the
-     *       login (fail-closed). This is the case the previous "any OFFLINE wins" logic got
-     *       wrong — it could classify a premium account as OFFLINE when Mojang timed out and
-     *       Ashcon's mirror was stale, opening a name-sniping window.</li>
+     *   <li><b>Authoritative endpoints enabled but silent</b> → return UNKNOWN. A mirror may hold
+     *       a stale negative for a nickname that just became premium, and trusting it whenever
+     *       Mojang times out or is rate-limited would hand that nickname to a cracked client
+     *       (name-sniping window). The listener denies the login (fail-closed); mirrors still
+     *       contribute PREMIUM evidence through the rule above.</li>
+     *   <li><b>Both authoritative endpoints disabled + all mirrors OFFLINE</b> → trust OFFLINE.
+     *       An operator who disabled the first-party endpoints gets the mirrors' verdict.</li>
      *   <li><b>All resolvers UNKNOWN</b> → return UNKNOWN.</li>
      * </ol>
      */
@@ -462,12 +461,14 @@ public class PremiumResolverService {
             return authoritativeOffline;
         }
 
-        // First-party endpoints silent (UNKNOWN or disabled). Trust OFFLINE only if every
-        // enabled mirror also said OFFLINE; any UNKNOWN voids the quorum.
+        // OFFLINE is classified by the first-party endpoints only: a mirror's negative can be
+        // stale, and a stale negative for a premium nickname must not open a name-sniping window
+        // whenever Mojang is silent. Mirrors still supplied PREMIUM evidence above; their OFFLINE
+        // verdict counts only for an operator who disabled the first-party endpoints.
         List<PremiumResolution> nonMojang = results.nonAuthoritativeResults();
-        boolean haveQuorum = !nonMojang.isEmpty()
-                && nonMojang.stream().allMatch(PremiumResolution::isOffline);
-        if (haveQuorum) {
+        boolean mirrorsOnly = !results.authoritativeParticipated();
+        if (mirrorsOnly && !nonMojang.isEmpty()
+                && nonMojang.stream().allMatch(PremiumResolution::isOffline)) {
             PremiumResolution offline = nonMojang.get(0);
             if (logger.isDebugEnabled()) {
                 logger.debug(PREMIUM_MARKER,
@@ -585,6 +586,12 @@ public class PremiumResolverService {
 
         PremiumResolution byId(String id) {
             return byResolver.get(id);
+        }
+
+        /** Whether Mojang or its official fallback took part in this lookup. */
+        boolean authoritativeParticipated() {
+            return byResolver.containsKey(AUTHORITATIVE_RESOLVER_ID)
+                    || byResolver.containsKey(MINECRAFT_SERVICES_RESOLVER_ID);
         }
 
         PremiumResolution authoritativeOfflineResult() {
