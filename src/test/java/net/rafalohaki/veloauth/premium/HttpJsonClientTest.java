@@ -1,16 +1,34 @@
 package net.rafalohaki.veloauth.premium;
 
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class HttpJsonClientTest {
+
+    private HttpServer server;
+
+    @AfterEach
+    void stopServer() {
+        if (server != null) {
+            server.stop(0);
+        }
+    }
 
     @Test
     void extractStringFieldReturnsValueWhenPresent() {
@@ -63,5 +81,42 @@ class HttpJsonClientTest {
 
         assertThrows(IOException.class, () -> HttpJsonClient.readBody(
                 new ByteArrayInputStream(smallBody), 64L * 1024L + 1L));
+    }
+
+    @Test
+    void get_TrickledBody_ShouldFailWithinTotalDeadline() throws Exception {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/profile", exchange -> {
+            try {
+                exchange.sendResponseHeaders(200, 0);
+                OutputStream body = exchange.getResponseBody();
+                while (true) {
+                    body.write('x');
+                    body.flush();
+                    Thread.sleep(20);
+                }
+            } catch (IOException ignored) {
+                // The client aborted after its deadline.
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/profile?username=";
+        int timeoutMs = 500;
+
+        long started = System.nanoTime();
+        AtomicReference<IOException> failure = new AtomicReference<>();
+        assertTimeoutPreemptively(Duration.ofMillis(timeoutMs * 3L), () -> {
+            failure.set(assertThrows(IOException.class,
+                    () -> HttpJsonClient.get(endpoint, "Steve", timeoutMs)));
+        });
+        long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+
+        assertEquals("Premium resolver response timed out", failure.get().getMessage());
+        assertTrue(elapsedMillis < 2500,
+                "A trickling resolver must not hold a lookup permit past the total deadline");
     }
 }

@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -12,6 +13,7 @@ import java.net.URI;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.TimeUnit;
 
 /**
  * HTTP GET client with proxy-provided Gson field extraction for premium resolver APIs.
@@ -39,7 +41,7 @@ final class HttpJsonClient {
             int status = connection.getResponseCode();
             String body = null;
             if (status == HttpURLConnection.HTTP_OK) {
-                body = readBody(connection);
+                body = readBody(connection, timeoutMs);
             }
             return new HttpJsonResponse(status, body);
         } finally {
@@ -67,21 +69,41 @@ final class HttpJsonClient {
         }
     }
 
-    private static String readBody(HttpURLConnection connection) throws IOException {
+    private static String readBody(HttpURLConnection connection, int timeoutMs) throws IOException {
         try (InputStream input = connection.getInputStream()) {
-            return readBody(input, connection.getContentLengthLong());
+            return readBody(input, connection.getContentLengthLong(), timeoutMs);
         }
     }
 
     static String readBody(InputStream input, long contentLength) throws IOException {
+        return readBody(input, contentLength, 0L);
+    }
+
+    /**
+     * Reads the bounded body under a total deadline. {@code setReadTimeout} only bounds a
+     * single read, so a trickling server could otherwise hold a lookup permit indefinitely.
+     */
+    static String readBody(InputStream input, long contentLength, long timeoutMs)
+            throws IOException {
         if (contentLength > MAX_RESPONSE_BYTES) {
             throw new IOException("Premium resolver response exceeds maximum size");
         }
-        byte[] bytes = input.readNBytes(MAX_RESPONSE_BYTES + 1);
-        if (bytes.length > MAX_RESPONSE_BYTES) {
-            throw new IOException("Premium resolver response exceeds maximum size");
+        long deadline = timeoutMs > 0
+                ? System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs * 2L)
+                : 0L;
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int read;
+        while ((read = input.read(buffer)) != -1) {
+            if (body.size() + read > MAX_RESPONSE_BYTES) {
+                throw new IOException("Premium resolver response exceeds maximum size");
+            }
+            body.write(buffer, 0, read);
+            if (deadline != 0L && System.nanoTime() - deadline >= 0L) {
+                throw new IOException("Premium resolver response timed out");
+            }
         }
-        return new String(bytes, StandardCharsets.UTF_8);
+        return body.toString(StandardCharsets.UTF_8);
     }
 
     record HttpJsonResponse(int statusCode, String body) {

@@ -18,6 +18,10 @@ import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /** Shared bounded-runtime I/O primitives with one transport and publication policy. */
 final class RuntimeIo {
@@ -73,6 +77,73 @@ final class RuntimeIo {
                 StandardOpenOption.TRUNCATE_EXISTING)) {
             copyBounded(input, output, maximumBytes, exceededMessage);
         }
+    }
+
+    /**
+     * Copies with a total deadline. {@code HttpRequest.timeout} only covers response headers,
+     * so a repository that stalls mid-body must not be able to block plugin initialization.
+     */
+    static void copyBoundedWithTimeout(
+            InputStream input,
+            Path target,
+            long maximumBytes,
+            String exceededMessage,
+            Duration timeout,
+            String timeoutMessage) throws IOException {
+        Objects.requireNonNull(timeout, "timeout");
+        Objects.requireNonNull(timeoutMessage, "timeoutMessage");
+        CompletableFuture<Void> copy = new CompletableFuture<>();
+        Thread worker = Thread.ofVirtual()
+                .name("VeloAuth-bounded-copy")
+                .start(() -> {
+                    try {
+                        copyBounded(input, target, maximumBytes, exceededMessage);
+                        copy.complete(null);
+                    } catch (IOException | RuntimeException | Error failure) {
+                        copy.completeExceptionally(failure);
+                    }
+                });
+        try {
+            copy.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException failure) {
+            abortCopy(input, worker);
+            throw new IOException(timeoutMessage, failure);
+        } catch (InterruptedException failure) {
+            abortCopy(input, worker);
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while copying bounded input", failure);
+        } catch (ExecutionException failure) {
+            rethrowCopyFailure(failure.getCause());
+        }
+    }
+
+    private static void abortCopy(InputStream input, Thread worker) {
+        try {
+            input.close();
+        } catch (IOException ignored) {
+            // Closing is the best-effort way to release a read blocked on the response body.
+        }
+        worker.interrupt();
+        try {
+            // Let the worker release the target before the caller deletes it, so an aborted
+            // copy cannot recreate the temporary file after cleanup.
+            worker.join(TimeUnit.SECONDS.toMillis(1));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void rethrowCopyFailure(Throwable failure) throws IOException {
+        if (failure instanceof IOException ioFailure) {
+            throw ioFailure;
+        }
+        if (failure instanceof RuntimeException runtimeFailure) {
+            throw runtimeFailure;
+        }
+        if (failure instanceof Error error) {
+            throw error;
+        }
+        throw new IOException(failure);
     }
 
     static void closeSafely(AutoCloseable resource, Logger logger, String description) {

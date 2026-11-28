@@ -13,6 +13,7 @@ import java.net.http.HttpClient;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -27,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
@@ -142,6 +144,37 @@ class RuntimeArtifactManagerTest {
     }
 
     @Test
+    void resolve_StalledDownloadBody_ShouldFailWithinDeadlineAndRemoveTemporaryFile()
+            throws Exception {
+        byte[] artifact = testJar();
+        CountDownLatch releaseBody = new CountDownLatch(1);
+        URI uri = serveStallingBody(artifact, releaseBody);
+        RuntimeArtifactManager manager = manager(
+                uri, sha256(artifact), false, Duration.ofMillis(300));
+
+        long started = System.nanoTime();
+        AtomicReference<IllegalStateException> failure = new AtomicReference<>();
+        try {
+            assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
+                failure.set(assertThrows(IllegalStateException.class, manager::resolve));
+            });
+        } finally {
+            releaseBody.countDown();
+        }
+        long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+
+        assertTrue(failure.get().getCause() instanceof java.io.IOException);
+        assertEquals("Protocol runtime download timed out",
+                failure.get().getCause().getMessage());
+        assertTrue(elapsedMillis < 2500,
+                "A stalled response body must not block resolve beyond the download deadline");
+        assertFalse(Files.exists(temporaryDirectory.resolve(RUNTIME_ARTIFACT_NAME)));
+        try (var entries = Files.list(temporaryDirectory)) {
+            assertTrue(entries.noneMatch(path -> path.getFileName().toString().endsWith(".download")));
+        }
+    }
+
+    @Test
     void resolve_NonHttpsProductionTransport_ShouldRejectBeforeRequest() {
         AtomicInteger requests = new AtomicInteger();
         RuntimeArtifactManager manager = manager(
@@ -185,12 +218,18 @@ class RuntimeArtifactManagerTest {
     }
 
     private RuntimeArtifactManager manager(URI uri, String digest, boolean requireHttps) {
+        return manager(uri, digest, requireHttps, Duration.ofSeconds(30));
+    }
+
+    private RuntimeArtifactManager manager(
+            URI uri, String digest, boolean requireHttps, Duration requestTimeout) {
         return new RuntimeArtifactManager(
                 temporaryDirectory,
                 new RuntimeArtifactDescriptor(RUNTIME_VERSION, uri, digest),
                 HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
                 mock(Logger.class),
-                requireHttps);
+                requireHttps,
+                requestTimeout);
     }
 
     private URI serve(byte[] response, int status, AtomicInteger requests) {
@@ -201,6 +240,31 @@ class RuntimeArtifactManagerTest {
                 exchange.sendResponseHeaders(status, response.length);
                 exchange.getResponseBody().write(response);
                 exchange.close();
+            });
+            server.start();
+            return URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/runtime.jar");
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private URI serveStallingBody(byte[] response, CountDownLatch releaseBody) {
+        try {
+            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/runtime.jar", exchange -> {
+                try {
+                    exchange.sendResponseHeaders(200, response.length);
+                    int partial = Math.max(1, response.length - 1);
+                    exchange.getResponseBody().write(response, 0, partial);
+                    exchange.getResponseBody().flush();
+                    releaseBody.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } catch (java.io.IOException ignored) {
+                    // The client aborted after its deadline.
+                } finally {
+                    exchange.close();
+                }
             });
             server.start();
             return URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/runtime.jar");

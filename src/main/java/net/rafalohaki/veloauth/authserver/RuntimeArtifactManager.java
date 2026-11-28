@@ -34,6 +34,7 @@ final class RuntimeArtifactManager {
     private final HttpClient httpClient;
     private final Logger logger;
     private final boolean requireHttps;
+    private final Duration requestTimeout;
 
     RuntimeArtifactManager(
             Path runtimeDirectory,
@@ -41,12 +42,23 @@ final class RuntimeArtifactManager {
             HttpClient httpClient,
             Logger logger,
             boolean requireHttps) {
+        this(runtimeDirectory, artifact, httpClient, logger, requireHttps, REQUEST_TIMEOUT);
+    }
+
+    RuntimeArtifactManager(
+            Path runtimeDirectory,
+            RuntimeArtifactDescriptor artifact,
+            HttpClient httpClient,
+            Logger logger,
+            boolean requireHttps,
+            Duration requestTimeout) {
         this.runtimeDirectory = Objects.requireNonNull(runtimeDirectory, "runtimeDirectory")
                 .toAbsolutePath().normalize();
         this.artifact = Objects.requireNonNull(artifact, "artifact");
         this.httpClient = Objects.requireNonNull(httpClient, "httpClient");
         this.logger = Objects.requireNonNull(logger, "logger");
         this.requireHttps = requireHttps;
+        this.requestTimeout = Objects.requireNonNull(requestTimeout, "requestTimeout");
     }
 
     Path resolve() {
@@ -77,7 +89,7 @@ final class RuntimeArtifactManager {
         try {
             HttpResponse<InputStream> response = RuntimeIo.send(
                     httpClient,
-                    RuntimeIo.request(artifact.uri(), REQUEST_TIMEOUT,
+                    RuntimeIo.request(artifact.uri(), requestTimeout,
                             "application/java-archive, application/octet-stream"),
                     "Interrupted while downloading embedded protocol runtime");
             try (InputStream body = response.body()) {
@@ -88,11 +100,13 @@ final class RuntimeArtifactManager {
                 if (declaredLength > MAXIMUM_ARTIFACT_BYTES) {
                     throw new IOException("Protocol runtime exceeds the maximum allowed size");
                 }
-                RuntimeIo.copyBounded(
+                RuntimeIo.copyBoundedWithTimeout(
                         body,
                         temporary,
                         MAXIMUM_ARTIFACT_BYTES,
-                        "Protocol runtime exceeds the maximum allowed size");
+                        "Protocol runtime exceeds the maximum allowed size",
+                        requestTimeout,
+                        "Protocol runtime download timed out");
             }
 
             RuntimeIo.applyOwnerOnlyPermissions(temporary);
