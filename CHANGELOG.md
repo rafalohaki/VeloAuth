@@ -4,6 +4,33 @@ All notable user-visible changes to VeloAuth are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Saving the two-factor secret or clearing a nickname conflict no longer ends the player's
+  authenticated session.
+- Failed password attempts count towards brute-force and IP rate limits when the client
+  disconnects before the password check finishes.
+- A password-only `/login` on a two-factor account no longer overwrites the stored last-login
+  address and date.
+- The last-login update writes only its own columns, so a login can no longer restore a stale
+  password hash or re-create an unregistered account.
+- `/2fa` and `/vauth reload` no longer block the proxy thread while the database or the
+  configuration files are read.
+- A player who logs in again on the same connection can reach a backend after an earlier
+  transfer or after exhausted transfer retries.
+- A failed startup no longer stalls for ten seconds and logs a misleading "Shutdown interrupted"
+  error.
+- Diagnostic reports redact credentials in connection URLs whose password contains `/`, quoted
+  secret keys and inline YAML mappings.
+- A `+` or a malformed `%` escape in a connection-URL password is kept as typed.
+- Invalid `alerts` settings are rejected when the configuration is loaded instead of failing
+  during startup, and resolver limits are validated also when the premium check is disabled.
+- A malformed Discord webhook URL is rejected without writing its token to the log.
+- Embedded runtime downloads abort when the repository stalls, and a trickling resolver response
+  no longer holds a lookup permit.
+- ORMLite transactions on the local H2 and SQLite backends run one at a time, so concurrent
+  premium logins can no longer commit or roll back each other's statements.
+
 ## [1.6.3] - 2026-11-28
 
 ### Added
