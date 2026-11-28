@@ -130,6 +130,11 @@ final class ReportGenerator {
         meta.add(McLogsClient.MetadataEntry.visible("database_type", settings.getDatabaseStorageType(), "Database"));
         meta.add(McLogsClient.MetadataEntry.visible(
                 "ping_timeout_ms", operationSettings.connection().pingTimeoutMillis(), "Ping timeout (ms)"));
+        meta.add(McLogsClient.MetadataEntry.visible(
+                "global_fallback", operationSettings.connection().globalFallback(), "Global fallback"));
+        meta.add(McLogsClient.MetadataEntry.visible(
+                "strict_forced_hosts", operationSettings.connection().strictForcedHosts(),
+                "Strict forced hosts"));
         Settings.PremiumSettings premiumSettings = operationSettings.premium();
         meta.add(McLogsClient.MetadataEntry.visible(
                 "premium_check", premiumSettings.isCheckEnabled(), "Premium check"));

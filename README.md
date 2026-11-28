@@ -480,7 +480,7 @@ waiting for restart. Invalid candidates leave both active values and pending sta
 - **`velocity.toml`** — secrets redacted (same redaction rules)
 - **Active/pending settings status** — restart-only groups configured but not yet active
 - **Recent proxy logs (opt-in)** — omitted by default because logs can contain IPs, chat and third-party secrets. With `include-logs: true`, the tail of `logs/latest.log` is capped at 10 MiB and passed through local best-effort redaction before upload, including login, registration, password-change and TOTP command arguments.
-- **Metadata** — VeloAuth/Velocity/Java versions, online-mode, server count, database type, ping timeout and effective premium routing flags (visible); active auth-server name/mode/client compatibility, try-list and backend names (hidden, without backend addresses).
+- **Metadata** — VeloAuth/Velocity/Java versions, online-mode, server count, database type, ping timeout, backend routing flags (`global_fallback`, `strict_forced_hosts`) and effective premium routing flags (visible); active auth-server name/mode/client compatibility, try-list and backend names (hidden, without backend addresses).
 
 ```yaml
 report:

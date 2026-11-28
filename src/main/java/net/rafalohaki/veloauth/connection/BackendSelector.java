@@ -34,6 +34,7 @@ final class BackendSelector {
     private final ThrottledWarning backendFallbackWarning;
     private final ThrottledWarning globalFallbackDisabledWarning;
     private final ThrottledWarning strictForcedHostWarning;
+    private final ThrottledWarning forcedHostRetryOfflineWarning;
 
     BackendSelector(
             ProxyServer proxyServer,
@@ -53,6 +54,8 @@ final class BackendSelector {
                         + " warning suppressed");
         this.strictForcedHostWarning = new ThrottledWarning(logger,
                 "No reachable server in a strict forced-host list; warning suppressed");
+        this.forcedHostRetryOfflineWarning = new ThrottledWarning(logger,
+                "Forced host target still offline during backend wait; warning suppressed");
     }
 
     Optional<RegisteredServer> findAvailableBackendServer(PlayerTransferState state) {
@@ -296,7 +299,10 @@ final class BackendSelector {
                     target.name(), player.getUsername());
             return Optional.of(target.server());
         }
-        logger.warn("Forced host target '{}' for {} is offline - falling back to try list "
+        // The backend-wait loop re-checks every few seconds; the first transfer attempt already
+        // logged this target unthrottled, so repeats share the proxy-wide warning interval.
+        forcedHostRetryOfflineWarning.warn(
+                "Forced host target '{}' for {} is offline - falling back to try list "
                         + "(will retry forced host on next attempt)",
                 target.name(), player.getUsername());
         return Optional.empty();

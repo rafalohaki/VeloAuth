@@ -29,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -292,6 +293,34 @@ class BackendSelectorTest {
 
         verify(logger, times(1)).warn(startsWith("No reachable server from the Velocity try list {}"),
                 logArguments(List.of("offline")));
+    }
+
+    @Test
+    void forcedHostOfflineDuringBackendWait_ThrottlesWarning() {
+        when(settings.isGlobalFallbackEnabled()).thenReturn(false);
+        server("forced", false);
+        forcedHosts.put(FORCED_HOST, List.of("forced"));
+        state.forcedHostTarget().set("forced");
+
+        select(SelectionPath.RETRY);
+        select(SelectionPath.RETRY);
+
+        verify(logger, times(1)).warn(startsWith("Forced host target '{}' for {} is offline"),
+                logArguments("forced", PLAYER_NAME));
+    }
+
+    @Test
+    void forcedHostOfflineOnTransfer_AlwaysWarns() {
+        server("forced", false);
+        server("backend", true);
+        tryList("backend");
+        state.forcedHostTarget().set("forced");
+
+        select(SelectionPath.TRANSFER);
+        select(SelectionPath.TRANSFER);
+
+        verify(logger, times(2)).warn(startsWith("Forced host target '{}' for {} is offline"),
+                eq("forced"), eq(PLAYER_NAME));
     }
 
     private Optional<RegisteredServer> select(SelectionPath path) {

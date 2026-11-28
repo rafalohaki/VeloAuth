@@ -15,6 +15,12 @@ All notable user-visible changes to VeloAuth are documented in this file.
   unreachable.
 - Rate-limited warnings when either option prevents a transfer. Existing configs keep the previous
   routing until the keys are added. Both keys require a full proxy restart.
+- `/vauth report` metadata shows both routing flags.
+
+### Fixed
+
+- The "forced host target is offline" warning is rate-limited while a player waits for a backend,
+  instead of repeating every 5 seconds per waiting player.
 
 ## [1.6.3] - 2026-11-28
 
