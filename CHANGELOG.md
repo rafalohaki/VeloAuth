@@ -4,10 +4,22 @@ All notable user-visible changes to VeloAuth are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- A nickname is classified as offline only by Mojang or Minecraft Services. When both are
+  unreachable, a mirror can still confirm a premium account, but the login is denied instead of
+  trusting the mirror.
+- A nickname that has a password account and a Mojang owner no longer locks the Mojang owner out.
+  A client that presents a session-server signed key (Minecraft 1.19+) goes through the Mojang
+  handshake and plays with its own UUID and data, while the account owner keeps the password
+  login. Both cannot be online under the nickname at the same time.
+
 ### Fixed
 
 - Saving the two-factor secret or clearing a nickname conflict no longer ends the player's
   authenticated session.
+- Nickname conflicts between a password account and a Mojang account of the same nickname are
+  detected and listed in `/vauth conflicts` again, and each side is told what is happening.
 - Failed password attempts count towards brute-force and IP rate limits when the client
   disconnects before the password check finishes.
 - A password-only `/login` on a two-factor account no longer overwrites the stored last-login

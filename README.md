@@ -686,7 +686,7 @@ commit error is reported as an unknown outcome rather than a false success or a 
 1. **Player connects** to Velocity
 2. **VeloAuth checks** authoritative premium state in `AUTH`, then the in-memory premium cache
 3. If **not in memory**, checks the `PREMIUM_UUIDS` database cache (persistent across restarts, but never authoritative over `AUTH`)
-4. If **not in DB cache**, resolves via Mojang and configured mirrors in parallel using virtual threads; if Mojang is temporarily unavailable, it tries the official Minecraft Services profile endpoint before applying the fail-closed quorum
+4. If **not in DB cache**, resolves via Mojang and the configured mirrors in parallel using virtual threads. If Mojang is temporarily unavailable, VeloAuth tries the official Minecraft Services profile endpoint. A mirror can confirm a premium account, but only Mojang or Minecraft Services can classify a nickname as offline: when both are silent, the login is denied with "Cannot verify your account" until one answers
 5. Velocity completes the selected online/offline handshake; premium Java identity is trusted only when the final `Player#isOnlineMode()` is `true`
 6. By default **every Java player** is sent through the auth server. A confirmed Floodgate UUID can use its separate bypass; a Mojang-verified Java player can preserve the original forced-host/`try` target only with `premium.bypass-auth-server: true`
 7. Premium players on auth/limbo are transferred automatically; cracked players type **/login** or **/register**, are verified with BCrypt, and first registration ownership is committed atomically by the database
@@ -705,12 +705,21 @@ not used to bypass local or upstream rate limits. Transient `UNKNOWN` results ar
 offline misses, so a later join can retry. Confirmed results are cached in the database and survive
 proxy restarts.
 
+Only Mojang and Minecraft Services classify a nickname as offline. Mirrors such as Ashcon and WPME
+are consulted for premium confirmation only, so a stale mirror can never hand a premium nickname
+to a cracked client while Mojang is unreachable. Players whose nickname is cached keep joining
+during such an outage; a nickname without a cache entry is denied until a first-party endpoint
+answers.
+
 ### Nickname Change Detection
 When a premium player logs in with a different username than what is stored (Mojang account rename), VeloAuth automatically detects the mismatch and updates the database record, keeping the UUID-to-username mapping accurate without any admin intervention.
 
 ### Nickname Protection System
 - **Premium nicknames are reserved** unless already registered by cracked players
-- **Conflict resolution** when premium players use cracked-registered nicknames
+- **Nickname conflicts** when a password account's nickname also belongs to a Mojang account: the
+  account owner keeps logging in with the password, and the Mojang owner joins through the Mojang
+  handshake with their own UUID and data. They cannot be online under the nickname at the same
+  time. The conflict is listed in `/vauth conflicts`.
 - **Admin tools** for managing nickname conflicts
 - **Automatic blocking** of cracked players trying premium nicknames
 
@@ -725,7 +734,7 @@ If your server explicitly accepts cracked players on premium nicknames, you have
 2. **Disable premium detection entirely:** set `premium.check-enabled: false`. Removes nickname-theft protection for **all** nicks — every connection is forced offline.
 3. **Pre-register the nickname:** have an admin (or the cracked player) register the nickname through `/register` before the premium owner tries to join. The existing nickname-conflict path then routes that nickname to offline mode automatically.
 
-Important trade-off for options 1 and 2: once a premium nickname is registered as offline in VeloAuth, the real Mojang owner can no longer take it back automatically — they will hit the nickname-conflict flow.
+Important trade-off for options 1 and 2: once a premium nickname is registered as offline in VeloAuth, the real Mojang owner does not take over that account. A client that presents a Mojang-signed key (Minecraft 1.19 or newer) is routed through the Mojang handshake and joins with its own UUID and data, while the account owner keeps the password login. A client without such a key on that nickname still gets the offline flow, and the conflict is listed in `/vauth conflicts`.
 
 **Q: A reconnect says "You are already connecting" or "You are already connected to this proxy" even though the player left.**
 These messages come from different layers:
