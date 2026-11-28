@@ -544,6 +544,27 @@ class DatabaseManagerTest {
     }
 
     @Test
+    void reconcileVerifiedPremiumProfile_passwordAccountStaysWithItsOwner() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        String hash = "$2a$10$offlinehashvalueofflinehashvalueofflinehashval";
+        save(player("PasswordOwner", hash, null));
+        UUID verifiedPremiumUuid = UUID.randomUUID();
+
+        DatabaseManager.DbResult<DatabaseManager.PremiumProfileBinding> result = manager
+                .reconcileVerifiedPremiumProfile("PasswordOwner", verifiedPremiumUuid)
+                .join();
+
+        assertFalse(result.isDatabaseError());
+        assertEquals(verifiedPremiumUuid, result.getValue().backendUuid(),
+                "The verified player joins with their own Mojang UUID");
+        DatabaseManager.DbResult<RegisteredPlayer> stored = manager
+                .findPlayerByNickname("PasswordOwner").join();
+        assertEquals(hash, stored.getValue().getHash(), "The password account must keep its password");
+        assertNull(stored.getValue().getPremiumUuid(),
+                "The password account must not be converted to premium");
+    }
+
+    @Test
     void reconcileVerifiedPremiumProfile_storedPremiumIdentityMismatchShouldFailClosed() throws Exception {
         assertTrue(manager.initialize().join(), "Database should initialize");
 
@@ -605,7 +626,7 @@ class DatabaseManagerTest {
             authCache.addAuthorizedPlayer(
                     uuid, CachedAuthUser.fromRegisteredPlayer(player, false));
 
-            manager.savePlayer(player, false).join();
+            manager.savePlayerKeepingSession(player).join();
 
             assertTrue(authCache.isPlayerAuthorized(uuid, "127.0.0.1"),
                     "A TOTP-only save must keep the current authorization entry");
@@ -658,6 +679,46 @@ class DatabaseManagerTest {
                 "A missing AUTH row must be reported instead of being re-inserted");
         assertNull(rawColumn("DeletedLoginData", "LOWERCASENICKNAME"),
                 "The login update must never resurrect a deleted account");
+    }
+
+    @Test
+    void markNicknameConflict_persistsFlagWithoutRewritingChangedHash() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        save(player("ConflictStale", "$2a$10$offlinehashvalueofflinehashvalueofflinehashval", null));
+        RegisteredPlayer cached = manager.findPlayerByNickname("ConflictStale").join().getValue();
+        assertNotNull(cached, "The fixture row must be present");
+        String changedHash = "$2a$10$changedhashvaluechangedhashvaluechangedhashva";
+        setRawColumn("ConflictStale", "HASH", changedHash);
+        cached.setConflictMode(true);
+        cached.setConflictTimestamp(1_700_000_000_000L);
+
+        DatabaseManager.DbResult<Boolean> result = manager.markNicknameConflict(cached).join();
+
+        assertFalse(result.isDatabaseError());
+        assertEquals(Boolean.TRUE, result.getValue());
+        assertEquals(changedHash, rawColumn("ConflictStale", "HASH"),
+                "Marking a conflict must not overwrite a concurrently changed password");
+        assertTrue(rawColumn("ConflictStale", "CONFLICT_MODE").equalsIgnoreCase("true"),
+                "The conflict flag must be persisted");
+    }
+
+    @Test
+    void markNicknameConflict_doesNotReinsertDeletedRow() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        save(player("DeletedConflict", "$2a$10$offlinehashvalueofflinehashvalueofflinehashval", null));
+        RegisteredPlayer cached = manager.findPlayerByNickname("DeletedConflict").join().getValue();
+        assertNotNull(cached, "The fixture row must be present");
+        assertTrue(manager.deletePlayer("DeletedConflict").join().getValue(),
+                "The fixture deletion must succeed");
+        cached.setConflictMode(true);
+
+        DatabaseManager.DbResult<Boolean> result = manager.markNicknameConflict(cached).join();
+
+        assertFalse(result.isDatabaseError());
+        assertEquals(Boolean.FALSE, result.getValue(),
+                "A missing AUTH row must be reported instead of being re-inserted");
+        assertNull(rawColumn("DeletedConflict", "LOWERCASENICKNAME"),
+                "Marking a conflict must never resurrect a deleted account");
     }
 
     private void setRawColumn(String nickname, String column, String value) throws Exception {

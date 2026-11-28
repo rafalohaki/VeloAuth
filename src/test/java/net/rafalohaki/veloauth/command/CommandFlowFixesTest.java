@@ -1383,22 +1383,24 @@ class CommandFlowFixesTest {
 
         @Override
         public CompletableFuture<DbResult<Boolean>> savePlayer(RegisteredPlayer player) {
-            return savePlayer(player, true);
+            CompletableFuture<DbResult<Boolean>> result = recordSave();
+            Runnable hook = onSaveInvalidatingAuthorization;
+            if (hook != null) {
+                hook.run();
+            }
+            return result;
         }
 
         @Override
-        public CompletableFuture<DbResult<Boolean>> savePlayer(
-                RegisteredPlayer player, boolean invalidateAuthorization) {
+        public CompletableFuture<DbResult<Boolean>> savePlayerKeepingSession(RegisteredPlayer player) {
+            return recordSave();
+        }
+
+        private CompletableFuture<DbResult<Boolean>> recordSave() {
             savePlayerInvocations.incrementAndGet();
             CountDownLatch entered = saveEnteredLatch;
             if (entered != null) {
                 entered.countDown();
-            }
-            if (invalidateAuthorization) {
-                Runnable hook = onSaveInvalidatingAuthorization;
-                if (hook != null) {
-                    hook.run();
-                }
             }
             CompletableFuture<DbResult<Boolean>> queuedResult = savePlayerResults.poll();
             return queuedResult != null ? queuedResult : defaultSavePlayerResult;

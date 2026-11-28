@@ -68,6 +68,7 @@ final class JdbcAuthDao {
     private String updatePlayerSql;
     private String deletePlayerSql;
     private String updateLoginDataSql;
+    private String markNicknameConflictSql;
 
     JdbcAuthDao(DatabaseConfig config) {
         this.config = Objects.requireNonNull(config, "config must not be null");
@@ -146,6 +147,12 @@ final class JdbcAuthDao {
                 + loginIpColumn + COMMA_SPACE_EQUALS_QUESTION
                 + loginDateColumn + SPACE_EQUALS_QUESTION + WHERE_CLAUSE + lowercaseNicknameColumn
                 + SPACE_EQUALS_QUESTION;
+
+        this.markNicknameConflictSql = "UPDATE " + authTable + " SET "
+                + column(COL_CONFLICT_MODE) + COMMA_SPACE_EQUALS_QUESTION
+                + column(COL_CONFLICT_TIMESTAMP) + COMMA_SPACE_EQUALS_QUESTION
+                + column(COL_ORIGINAL_NICKNAME) + SPACE_EQUALS_QUESTION
+                + WHERE_CLAUSE + lowercaseNicknameColumn + SPACE_EQUALS_QUESTION;
     }
 
     public RegisteredPlayer findPlayerByLowercaseNickname(String lowercaseNickname) throws SQLException {
@@ -314,6 +321,25 @@ final class JdbcAuthDao {
             statement.setString(1, player.getLoginIp());
             statement.setLong(2, player.getLoginDate());
             statement.setString(3, player.getLowercaseNickname());
+            return statement.executeUpdate() > 0;
+        }
+    }
+
+    /**
+     * Marks an existing row as in nickname conflict. Never inserts: an account deleted meanwhile
+     * must stay deleted.
+     *
+     * @return {@code true} when a row was updated, {@code false} when the account no longer exists
+     */
+    public boolean markNicknameConflict(RegisteredPlayer player) throws SQLException {
+        Objects.requireNonNull(player, "player must not be null");
+        try (Connection connection = openConnection();
+                PreparedStatement statement = connection.prepareStatement(markNicknameConflictSql)) {
+
+            statement.setBoolean(1, player.getConflictMode());
+            statement.setLong(2, player.getConflictTimestamp());
+            statement.setString(3, player.getOriginalNickname());
+            statement.setString(4, player.getLowercaseNickname());
             return statement.executeUpdate() > 0;
         }
     }

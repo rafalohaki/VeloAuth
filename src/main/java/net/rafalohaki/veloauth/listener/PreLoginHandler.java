@@ -1,8 +1,10 @@
 package net.rafalohaki.veloauth.listener;
 
+import com.github.benmanes.caffeine.cache.Cache;
 import com.velocitypowered.api.event.connection.PreLoginEvent;
 import net.rafalohaki.veloauth.cache.AuthCache;
 import net.rafalohaki.veloauth.cache.AuthCache.PremiumCacheEntry;
+import net.rafalohaki.veloauth.cache.VeloAuthCaches;
 import net.rafalohaki.veloauth.config.Settings;
 import net.rafalohaki.veloauth.database.DatabaseManager;
 import net.rafalohaki.veloauth.i18n.Messages;
@@ -16,6 +18,7 @@ import org.slf4j.Marker;
 import org.slf4j.MarkerFactory;
 
 import java.net.InetAddress;
+import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
@@ -35,6 +38,19 @@ public class PreLoginHandler {
     private final Messages messages;
     private final Logger logger;
     private final Settings settings;
+
+    /** A nickname of an existing account is checked for a premium namesake at most this often, so
+     *  returning players do not spend the Mojang request budget on every login. */
+    private static final Duration CONFLICT_RECHECK_INTERVAL = Duration.ofHours(6);
+    private static final int CONFLICT_RECHECK_CACHE_MAX_SIZE = 10_000;
+
+    /** Upper bound on the namesake check a signed-key client waits for. Velocity closes the whole
+     *  login after {@code connection-timeout} (5000ms by default), so this must stay well below it. */
+    private static final long NAMESAKE_CHECK_TIMEOUT_SECONDS = 2;
+
+    /** Latest namesake check per nickname: the premium UUID, or empty when Mojang has no such account. */
+    private final Cache<String, java.util.Optional<UUID>> namesakeChecks =
+            VeloAuthCaches.writeTtl(CONFLICT_RECHECK_CACHE_MAX_SIZE, CONFLICT_RECHECK_INTERVAL);
 
     /**
      * Creates a new PreLoginHandler.
@@ -139,6 +155,25 @@ public class PreLoginHandler {
      */
     public CompletableFuture<PremiumResolutionResult> resolvePremiumStatusAsync(
             String username, InetAddress sourceAddress) {
+        return resolvePremiumStatus(username, sourceAddress, ClientKey.NONE);
+    }
+
+    /**
+     * Resolves premium status for a client that presented a session-server signed key. Only
+     * such a client can complete Mojang authentication, so a nickname that has a password
+     * account and a premium namesake is resolved as premium for it: the login then goes through
+     * the Mojang handshake instead of the password.
+     */
+    public CompletableFuture<PremiumResolutionResult> resolvePremiumStatusForSignedKeyClientAsync(
+            String username, InetAddress sourceAddress) {
+        return resolvePremiumStatus(username, sourceAddress, ClientKey.SIGNED);
+    }
+
+    /** Whether the client presented a session-server signed key before the login event. */
+    private enum ClientKey { SIGNED, NONE }
+
+    private CompletableFuture<PremiumResolutionResult> resolvePremiumStatus(
+            String username, InetAddress sourceAddress, ClientKey clientKey) {
         CompletableFuture<DatabaseManager.DbResult<RegisteredPlayer>> authLookup =
                 databaseManager.findPlayerByNickname(username);
         if (authLookup == null) {
@@ -149,7 +184,7 @@ public class PreLoginHandler {
 
         return authLookup
                 .thenCompose(dbResult -> resolveAfterAuthoritativeAuthLookup(
-                        username, sourceAddress, dbResult))
+                        username, sourceAddress, dbResult, clientKey))
                 .exceptionally(throwable -> {
                     logger.warn(SECURITY_MARKER, "Premium resolution failed for {} - denying login: {}",
                             username, describeThrowable(throwable));
@@ -159,7 +194,7 @@ public class PreLoginHandler {
 
     private CompletableFuture<PremiumResolutionResult> resolveAfterAuthoritativeAuthLookup(
             String username, InetAddress sourceAddress,
-            DatabaseManager.DbResult<RegisteredPlayer> dbResult) {
+            DatabaseManager.DbResult<RegisteredPlayer> dbResult, ClientKey clientKey) {
         if (dbResult == null || dbResult.isDatabaseError()) {
             logger.error(SECURITY_MARKER,
                     "Cannot read authoritative AUTH premium state for {} - denying login", username);
@@ -167,11 +202,16 @@ public class PreLoginHandler {
         }
 
         RegisteredPlayer authPlayer = dbResult.getValue();
-        if (authPlayer != null) {
-            return resolveAuthoritativeAuthResult(username, authPlayer);
+        if (authPlayer == null) {
+            return resolveFromMemoryOrApi(username, sourceAddress);
         }
-
-        return resolveFromMemoryOrApi(username, sourceAddress);
+        if (clientKey == ClientKey.SIGNED && !databaseManager.isPlayerPremiumRuntime(authPlayer)) {
+            return resolveNamesakeForSignedKeyClient(username, sourceAddress, authPlayer);
+        }
+        // The row decides the login mode and the UUID right away; the namesake check runs on its
+        // own so a slow resolver never delays an existing account's login.
+        detectNicknameConflict(username, sourceAddress, authPlayer);
+        return resolveAuthoritativeAuthResult(username, authPlayer);
     }
 
     private CompletableFuture<PremiumResolutionResult> resolveAuthoritativeAuthResult(
@@ -188,6 +228,72 @@ public class PreLoginHandler {
         }
         return CompletableFuture.completedFuture(
                 new PremiumResolutionResult(premium, premiumUuid));
+    }
+
+    /**
+     * An offline AUTH row cannot tell whether Mojang has a premium account under the same
+     * nickname today, for example after a purchase or rename. The resolver can, so it is asked
+     * for conflict tracking only: the row stays authoritative for the account's login mode and
+     * UUID, and the resolver's UUID only ever selects the Mojang handshake for a signed-key
+     * client. Runs at most once per {@link #CONFLICT_RECHECK_INTERVAL} per nickname.
+     *
+     * @return the premium namesake's UUID, or empty when Mojang has none or could not answer
+     */
+    CompletableFuture<java.util.Optional<UUID>> detectNicknameConflict(
+            String username, InetAddress sourceAddress, RegisteredPlayer authPlayer) {
+        if (!settings.isPremiumCheckEnabled()) {
+            return CompletableFuture.completedFuture(java.util.Optional.empty());
+        }
+        String key = username.toLowerCase(java.util.Locale.ROOT);
+        java.util.Optional<UUID> cached = namesakeChecks.getIfPresent(key);
+        if (cached != null) {
+            markNicknameConflictIfPresent(cached, authPlayer, username);
+            return CompletableFuture.completedFuture(cached);
+        }
+        return CompletableFuture.supplyAsync(() -> sourceAddress == null
+                        ? premiumResolverService.resolve(username)
+                        : premiumResolverService.resolve(username, sourceAddress),
+                        VirtualThreadExecutorProvider.getVirtualExecutor())
+                .thenApply(resolution -> resolution != null && resolution.isPremium()
+                        ? java.util.Optional.ofNullable(resolution.uuid())
+                        : java.util.Optional.<UUID>empty())
+                .thenApply(namesake -> {
+                    namesakeChecks.put(key, namesake);
+                    markNicknameConflictIfPresent(namesake, authPlayer, username);
+                    return namesake;
+                })
+                .exceptionally(throwable -> {
+                    logger.warn(SECURITY_MARKER, "Nickname conflict check failed for {}: {}",
+                            username, describeThrowable(throwable));
+                    return java.util.Optional.empty();
+                });
+    }
+
+    /**
+     * A signed-key client is resolved as the premium owner of the nickname when Mojang has one.
+     * The resolver only selects the login mode here: the session-server handshake that follows
+     * proves the identity, and a replayed key fails it. Without a premium namesake, or when Mojang
+     * cannot answer in time, the account's password flow applies as for any other client; the
+     * check itself still finishes in the background and caches its answer for the next login.
+     */
+    private CompletableFuture<PremiumResolutionResult> resolveNamesakeForSignedKeyClient(
+            String username, InetAddress sourceAddress, RegisteredPlayer authPlayer) {
+        return detectNicknameConflict(username, sourceAddress, authPlayer)
+                .orTimeout(NAMESAKE_CHECK_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
+                .exceptionally(throwable -> {
+                    logger.warn(SECURITY_MARKER, "Nickname conflict check timed out for {}: {}",
+                            username, describeThrowable(throwable));
+                    return java.util.Optional.empty();
+                })
+                .thenApply(namesake -> namesake.map(uuid -> new PremiumResolutionResult(true, uuid))
+                        .orElseGet(() -> new PremiumResolutionResult(false, null)));
+    }
+
+    private void markNicknameConflictIfPresent(
+            java.util.Optional<UUID> namesake, RegisteredPlayer authPlayer, String username) {
+        if (namesake.isPresent()) {
+            markNicknameConflict(authPlayer, username);
+        }
     }
 
     private UUID parsePremiumUuid(RegisteredPlayer player) {
@@ -315,12 +421,14 @@ public class PreLoginHandler {
     }
 
     /**
-     * Marks player as having nickname conflict (PMD CPD fix - extracted common logic).
+     * Flags the password account of a nickname that also belongs to a Mojang account, so the
+     * conflict is listed by {@code /vauth conflicts} and both sides are told about it. Idempotent;
+     * the row is updated with a targeted write and never re-created.
      *
      * @param existingPlayer Existing player to mark
      * @param username Username for logging
      */
-    private void markAsConflicted(RegisteredPlayer existingPlayer, String username) {
+    public void markNicknameConflict(RegisteredPlayer existingPlayer, String username) {
         if (existingPlayer.getConflictMode()) {
             return;
         }
@@ -328,7 +436,7 @@ public class PreLoginHandler {
         existingPlayer.setConflictTimestamp(System.currentTimeMillis());
         existingPlayer.setOriginalNickname(existingPlayer.getNickname());
         // Fire-and-forget: don't block Netty IO thread with .join()
-        databaseManager.savePlayer(existingPlayer)
+        databaseManager.markNicknameConflict(existingPlayer)
                 .exceptionally(throwable -> {
                     logger.error(SECURITY_MARKER, "[NICKNAME CONFLICT] Failed to save conflict state for {}: {}",
                             username, throwable.getMessage());
@@ -347,7 +455,7 @@ public class PreLoginHandler {
         }
         logger.error(SECURITY_MARKER,
                 "[NICKNAME CONFLICT] Failed to save conflict state for {} — retrying once", username);
-        databaseManager.savePlayer(existingPlayer)
+        databaseManager.markNicknameConflict(existingPlayer)
                 .thenAccept(retryResult -> {
                     if (retryResult != null && retryResult.isDatabaseError()) {
                         logger.error(SECURITY_MARKER,
@@ -373,7 +481,7 @@ public class PreLoginHandler {
         }
 
         if (isPremium && existingPlayer.getPremiumUuid() == null) {
-            markAsConflicted(existingPlayer, username);
+            markNicknameConflict(existingPlayer, username);
             event.setResult(PreLoginEvent.PreLoginComponentResult.forceOfflineMode());
             return;
         }

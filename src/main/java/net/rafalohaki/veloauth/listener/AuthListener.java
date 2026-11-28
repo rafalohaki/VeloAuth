@@ -10,6 +10,7 @@ import com.velocitypowered.api.event.player.GameProfileRequestEvent;
 import com.velocitypowered.api.event.player.ServerConnectedEvent;
 import com.velocitypowered.api.event.player.ServerPreConnectEvent;
 import com.velocitypowered.api.proxy.InboundConnection;
+import com.velocitypowered.api.proxy.LoginPhaseConnection;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
 import static com.velocitypowered.api.event.ResultedEvent.ComponentResult;
@@ -431,7 +432,10 @@ public class AuthListener {
             String username,
             Settings.PremiumSettings premiumSettings) {
         InetAddress sourceAddress = PlayerAddressUtils.getAddressFromPreLogin(event);
-        return preLoginHandler.resolvePremiumStatusAsync(username, sourceAddress)
+        CompletableFuture<PreLoginHandler.PremiumResolutionResult> resolution = presentsSignedKey(event)
+                ? preLoginHandler.resolvePremiumStatusForSignedKeyClientAsync(username, sourceAddress)
+                : preLoginHandler.resolvePremiumStatusAsync(username, sourceAddress);
+        return resolution
                 .thenCompose(result -> handlePremiumResolutionResult(
                         event, username, result, premiumSettings))
                 .exceptionally(throwable -> {
@@ -506,6 +510,17 @@ public class AuthListener {
         if (existingPlayer == null) {
             return false;
         }
+        if (result.premium() && existingPlayer.getPremiumUuid() == null && presentsSignedKey(event)) {
+            // A signed-key client on a nickname that has both a password account and a premium
+            // owner: the Mojang handshake decides. The account stays with its password owner, who
+            // is told about the conflict, and the verified player joins as a separate identity.
+            logger.info(SECURITY_MARKER,
+                    "[NICKNAME CONFLICT] Routing signed-key client {} to Mojang authentication",
+                    event.getUsername());
+            preLoginHandler.markNicknameConflict(existingPlayer, event.getUsername());
+            event.setResult(PreLoginEvent.PreLoginComponentResult.forceOnlineMode());
+            return true;
+        }
 
         boolean existingIsPremium = databaseManager.isPlayerPremiumRuntime(existingPlayer);
         if (!preLoginHandler.isNicknameConflict(existingPlayer, result.premium(), existingIsPremium,
@@ -515,6 +530,17 @@ public class AuthListener {
 
         preLoginHandler.handleNicknameConflict(event, existingPlayer, result.premium(), result.premiumUuid());
         return true;
+    }
+
+    /**
+     * Whether the client presented a session-server signed key. Velocity rejects an invalid or
+     * expired key before this event fires, and the key is never treated as proof of identity: it
+     * only routes the connection into online mode, where the encryption handshake proves
+     * possession of the private key and a replayed key fails.
+     */
+    private static boolean presentsSignedKey(PreLoginEvent event) {
+        return event.getConnection() instanceof LoginPhaseConnection login
+                && login.getIdentifiedKey() != null;
     }
 
     private void setPremiumLoginMode(
@@ -819,8 +845,13 @@ public class AuthListener {
                 }
                 try {
                     if (postLoginHandler.shouldShowConflictMessage(player)) {
-                        connectionLifecycleRegistry.runIfCurrent(operation,
-                                () -> postLoginHandler.showConflictResolutionMessage(player));
+                        connectionLifecycleRegistry.runIfCurrent(operation, () -> {
+                            if (player.isOnlineMode()) {
+                                postLoginHandler.showPremiumNamesakeNotice(player);
+                            } else {
+                                postLoginHandler.showConflictResolutionMessage(player);
+                            }
+                        });
                     }
                 } catch (java.util.concurrent.CompletionException exception) {
                     logger.error("Error checking conflict message for {}", player.getUsername(), exception);

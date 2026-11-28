@@ -189,6 +189,15 @@ public class RegisteredPlayer {
     }
 
     /**
+     * Whether a password protects this account, as opposed to a Mojang-verified premium account.
+     *
+     * @return true when a BCrypt hash is stored
+     */
+    public boolean hasPassword() {
+        return hash != null && !hash.isBlank();
+    }
+
+    /**
      * Ustawia nowy hash hasła.
      *
      * @param hash Nowy BCrypt hash (null dla graczy premium)

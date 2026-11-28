@@ -1204,6 +1204,40 @@ class AuthListenerTest {
     }
 
     @Test
+    void onPreLogin_signedKeyClientOnPasswordAccountWithPremiumNamesake_forcesOnlineMode() {
+        String username = "SharedNick";
+        UUID namesakeUuid = UUID.randomUUID();
+        when(preLoginHandler.resolvePremiumStatusForSignedKeyClientAsync(
+                eq(username), any(InetAddress.class)))
+                .thenReturn(CompletableFuture.completedFuture(
+                        new PreLoginHandler.PremiumResolutionResult(true, namesakeUuid)));
+        RegisteredPlayer passwordAccount = new RegisteredPlayer();
+        passwordAccount.setNickname(username);
+        passwordAccount.setUuid(UUID.randomUUID().toString());
+        passwordAccount.setHash("$2a$10$offlinehashvalueofflinehashvalueofflinehashval");
+        when(databaseManager.findPlayerByNicknameOrPremiumUuidReadOnly(username, namesakeUuid))
+                .thenReturn(CompletableFuture.completedFuture(
+                        DatabaseManager.DbResult.success(passwordAccount)));
+        when(databaseManager.isPlayerPremiumRuntime(passwordAccount)).thenReturn(false);
+
+        com.velocitypowered.api.proxy.LoginPhaseConnection keyedConnection =
+                org.mockito.Mockito.mock(com.velocitypowered.api.proxy.LoginPhaseConnection.class);
+        when(keyedConnection.getRemoteAddress()).thenReturn(new InetSocketAddress("192.0.2.33", 25565));
+        when(keyedConnection.getIdentifiedKey()).thenReturn(
+                org.mockito.Mockito.mock(com.velocitypowered.api.proxy.crypto.IdentifiedKey.class));
+        PreLoginEvent event = new PreLoginEvent(keyedConnection, username);
+
+        EventTask task = authListener.onPreLogin(event);
+
+        assertNotNull(task);
+        await(task);
+        assertTrue(event.getResult().isOnlineModeAllowed(),
+                "A signed-key client must go through the Mojang handshake instead of the password flow");
+        verify(preLoginHandler).markNicknameConflict(passwordAccount, username);
+        verify(preLoginHandler, never()).resolvePremiumStatusAsync(eq(username), any(InetAddress.class));
+    }
+
+    @Test
     void onPreLogin_premiumNickWithoutDbRecord_andFlagDisabled_forcesOnlineMode() {
         String username = "DefaultPremiumNick";
         UUID premiumUuid = UUID.randomUUID();

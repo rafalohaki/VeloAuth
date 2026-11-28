@@ -378,7 +378,7 @@ class TwoFactorCommand implements SimpleCommand {
         // states that contract where the dereferences happen instead of two methods away.
         Objects.requireNonNull(dbPlayer, "dbPlayer");
         // The TOTP token is not part of CachedAuthUser: the player must stay authorized.
-        var saveResult = ctx.databaseManager().savePlayer(dbPlayer, false).join();
+        var saveResult = ctx.databaseManager().savePlayerKeepingSession(dbPlayer).join();
         if (!ctx.isConnectionCurrent(operation)) {
             return false;
         }

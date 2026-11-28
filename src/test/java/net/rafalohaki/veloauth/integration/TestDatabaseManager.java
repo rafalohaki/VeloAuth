@@ -77,8 +77,7 @@ class TestDatabaseManager extends DatabaseManager {
     }
 
     @Override
-    public CompletableFuture<DatabaseManager.DbResult<Boolean>> savePlayer(
-            RegisteredPlayer player, boolean invalidateAuthorization) {
+        public CompletableFuture<DatabaseManager.DbResult<Boolean>> savePlayerKeepingSession(RegisteredPlayer player) {
         return CompletableFuture.completedFuture(DatabaseManager.DbResult.success(true));
     }
 

@@ -6,6 +6,7 @@ import net.rafalohaki.veloauth.config.Settings;
 import net.rafalohaki.veloauth.database.DatabaseManager;
 import net.rafalohaki.veloauth.i18n.Messages;
 import net.rafalohaki.veloauth.model.RegisteredPlayer;
+import net.rafalohaki.veloauth.premium.PremiumResolution;
 import net.rafalohaki.veloauth.premium.PremiumResolverService;
 import org.geysermc.floodgate.api.FloodgateApi;
 import org.junit.jupiter.api.AfterEach;
@@ -35,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -283,6 +285,159 @@ class PreLoginHandlerTest {
         assertNull(result.premiumUuid());
         verify(authCache, never()).getPremiumStatus(username);
         verify(premiumResolverService, never()).resolve(username);
+    }
+
+    @Test
+    void detectNicknameConflict_premiumNamesake_marksConflictWithoutAdoptingItsIdentity() {
+        String username = "ReassignedName";
+        RegisteredPlayer offlineOwner = offlineOwner(username);
+        when(settings.isPremiumCheckEnabled()).thenReturn(true);
+        when(premiumResolverService.resolve(username)).thenReturn(
+                PremiumResolution.premium(UUID.randomUUID(), username, "mojang"));
+        when(databaseManager.markNicknameConflict(offlineOwner)).thenReturn(
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(true)));
+
+        handler.detectNicknameConflict(username, null, offlineOwner).join();
+
+        assertTrue(offlineOwner.getConflictMode(), "The conflict must be listed by /vauth conflicts");
+        verify(databaseManager).markNicknameConflict(offlineOwner);
+        verify(databaseManager, never()).savePlayer(offlineOwner);
+        verify(authCache, never()).getPremiumStatus(username);
+        verify(authCache, never()).addPremiumPlayer(
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void detectNicknameConflict_unknownNamesake_leavesTheAccountUntouched() {
+        String username = "ReassignedName";
+        RegisteredPlayer offlineOwner = offlineOwner(username);
+        when(settings.isPremiumCheckEnabled()).thenReturn(true);
+        when(premiumResolverService.resolve(username)).thenReturn(
+                PremiumResolution.unknown("mojang", "timeout"));
+
+        handler.detectNicknameConflict(username, null, offlineOwner).join();
+
+        assertFalse(offlineOwner.getConflictMode());
+        verify(databaseManager, never()).markNicknameConflict(offlineOwner);
+    }
+
+    @Test
+    void detectNicknameConflict_checksANicknameOncePerRecheckInterval() {
+        String username = "ReassignedName";
+        RegisteredPlayer offlineOwner = offlineOwner(username);
+        when(settings.isPremiumCheckEnabled()).thenReturn(true);
+        when(premiumResolverService.resolve(username)).thenReturn(
+                PremiumResolution.offline(username, "mojang", "not-found"));
+
+        handler.detectNicknameConflict(username, null, offlineOwner).join();
+        handler.detectNicknameConflict(username, null, offlineOwner).join();
+
+        verify(premiumResolverService, times(1)).resolve(username);
+    }
+
+    @Test
+    void detectNicknameConflict_premiumCheckDisabled_neverAsksTheResolver() {
+        RegisteredPlayer offlineOwner = offlineOwner("ReassignedName");
+        when(settings.isPremiumCheckEnabled()).thenReturn(false);
+
+        handler.detectNicknameConflict("ReassignedName", null, offlineOwner).join();
+
+        verify(premiumResolverService, never()).resolve("ReassignedName");
+    }
+
+    @Test
+    void resolvePremiumStatusAsync_existingOfflineAccount_startsConflictCheckWithoutDelayingLogin() {
+        String username = "ReassignedName";
+        RegisteredPlayer offlineOwner = offlineOwner(username);
+        when(settings.isPremiumCheckEnabled()).thenReturn(true);
+        when(databaseManager.findPlayerByNickname(username)).thenReturn(
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(offlineOwner)));
+        when(databaseManager.isPlayerPremiumRuntime(offlineOwner)).thenReturn(false);
+        CompletableFuture<PremiumResolution> slowLookup = new CompletableFuture<>();
+        when(premiumResolverService.resolve(username)).thenAnswer(ignored -> slowLookup.join());
+
+        PreLoginHandler.PremiumResolutionResult result =
+                handler.resolvePremiumStatusAsync(username).join();
+
+        assertFalse(result.premium(), "The AUTH row stays authoritative for the login mode");
+        assertNull(result.premiumUuid(), "The resolver's UUID must never be adopted");
+        verify(premiumResolverService, timeout(2000)).resolve(username);
+        slowLookup.complete(PremiumResolution.offline(username, "mojang", "not-found"));
+    }
+
+    private RegisteredPlayer offlineOwner(String username) {
+        return new RegisteredPlayer(
+                username,
+                "$2a$10$offlinehashvalueofflinehashvalueofflinehashval",
+                "127.0.0.1",
+                UUID.randomUUID().toString());
+    }
+
+    @Test
+    void resolvePremiumStatusForSignedKeyClientAsync_offlineAccountWithPremiumNamesake_resolvesPremiumForMojangHandshake() {
+        String username = "ReassignedName";
+        UUID namesakeUuid = UUID.randomUUID();
+        RegisteredPlayer offlineOwner = offlineOwner(username);
+        when(settings.isPremiumCheckEnabled()).thenReturn(true);
+        when(databaseManager.findPlayerByNickname(username)).thenReturn(
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(offlineOwner)));
+        when(databaseManager.isPlayerPremiumRuntime(offlineOwner)).thenReturn(false);
+        when(premiumResolverService.resolve(username)).thenReturn(
+                PremiumResolution.premium(namesakeUuid, username, "mojang"));
+        when(databaseManager.markNicknameConflict(offlineOwner)).thenReturn(
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(true)));
+
+        PreLoginHandler.PremiumResolutionResult result = handler
+                .resolvePremiumStatusForSignedKeyClientAsync(username, null).join();
+
+        assertTrue(result.premium(), "The Mojang handshake must be selected for the signed-key client");
+        assertEquals(namesakeUuid, result.premiumUuid());
+        assertTrue(offlineOwner.getConflictMode(), "The conflict must be listed by /vauth conflicts");
+        verify(authCache, never()).addPremiumPlayer(
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void resolvePremiumStatusForSignedKeyClientAsync_offlineAccountWithoutPremiumNamesake_keepsPasswordFlow() {
+        String username = "ReassignedName";
+        RegisteredPlayer offlineOwner = offlineOwner(username);
+        when(settings.isPremiumCheckEnabled()).thenReturn(true);
+        when(databaseManager.findPlayerByNickname(username)).thenReturn(
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(offlineOwner)));
+        when(databaseManager.isPlayerPremiumRuntime(offlineOwner)).thenReturn(false);
+        when(premiumResolverService.resolve(username)).thenReturn(
+                PremiumResolution.offline(username, "mojang", "not-found"));
+
+        PreLoginHandler.PremiumResolutionResult result = handler
+                .resolvePremiumStatusForSignedKeyClientAsync(username, null).join();
+
+        assertFalse(result.premium(), "Without a premium namesake the password flow applies");
+        assertNull(result.premiumUuid());
+        assertFalse(offlineOwner.getConflictMode());
+    }
+
+    @Test
+    void resolvePremiumStatusForSignedKeyClientAsync_slowNamesakeCheck_keepsPasswordFlowWithinDeadline() {
+        String username = "ReassignedName";
+        RegisteredPlayer offlineOwner = offlineOwner(username);
+        when(settings.isPremiumCheckEnabled()).thenReturn(true);
+        when(databaseManager.findPlayerByNickname(username)).thenReturn(
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(offlineOwner)));
+        when(databaseManager.isPlayerPremiumRuntime(offlineOwner)).thenReturn(false);
+        CompletableFuture<PremiumResolution> slowLookup = new CompletableFuture<>();
+        when(premiumResolverService.resolve(username)).thenAnswer(ignored -> slowLookup.join());
+
+        long started = System.nanoTime();
+        PreLoginHandler.PremiumResolutionResult result = handler
+                .resolvePremiumStatusForSignedKeyClientAsync(username, null).join();
+        java.time.Duration elapsed = java.time.Duration.ofNanos(System.nanoTime() - started);
+
+        assertFalse(result.premium(),
+                "A namesake check that misses its deadline must not block the password flow");
+        assertNull(result.premiumUuid());
+        assertTrue(elapsed.compareTo(java.time.Duration.ofSeconds(4)) < 0,
+                "The login must not wait for the full resolver timeout");
+        slowLookup.complete(PremiumResolution.offline(username, "mojang", "not-found"));
     }
 
     @Test

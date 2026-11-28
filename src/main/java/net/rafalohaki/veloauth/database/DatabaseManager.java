@@ -481,6 +481,17 @@ public class DatabaseManager {
                 return DbResult.success(PremiumProfileBinding.standard(verifiedPremiumUuid));
             }
 
+            if (isPasswordAccountWithoutPremiumIdentity(player)) {
+                // A password account whose nickname also belongs to a Mojang account: the verified
+                // player is a second identity under that nickname, never the owner of this account.
+                // The row stays untouched so its owner can still log in with the password.
+                logger.info(PREMIUM_MARKER,
+                        "Mojang-verified player {} joins beside the password account of the same nickname",
+                        username);
+                synchronizePremiumUuidCacheBestEffort(username, verifiedPremiumUuid);
+                return DbResult.success(PremiumProfileBinding.standard(verifiedPremiumUuid));
+            }
+
             UUID backendUuid = player.getUuidAsUUID();
             if (backendUuid == null) {
                 logger.error(PREMIUM_MARKER, "Invalid backend UUID in AUTH row for verified player {}", username);
@@ -504,6 +515,15 @@ public class DatabaseManager {
             logDatabaseOperationFailure("verified premium profile reconciliation", username, e);
             return genericDatabaseErrorResult();
         }
+    }
+
+    /**
+     * A password account belongs to whoever knows its password and has no Mojang identity bound
+     * to it; a preserved UUID marks a migrated premium account instead.
+     */
+    private boolean isPasswordAccountWithoutPremiumIdentity(RegisteredPlayer player) {
+        return parseUuid(player.getPremiumUuid()) == null
+                && player.hasPassword() && !player.isPreserveUuid();
     }
 
     /**
@@ -731,20 +751,25 @@ public class DatabaseManager {
 
     /**
      * Zapisuje lub aktualizuje gracza w bazie danych z użyciem natywnego JDBC.
+     * The authorization entry of the saved player is dropped, so the next action re-reads the row.
      */
     public CompletableFuture<DbResult<Boolean>> savePlayer(RegisteredPlayer player) {
-        return savePlayer(player, true);
+        return submitPlayerSave(player, true);
     }
 
     /**
-     * Saves the player and optionally keeps the current authorization entry.
+     * Saves the player row and keeps the current authorization entry.
      * <p>
-     * Writers that only touch fields not represented in {@link net.rafalohaki.veloauth.model.CachedAuthUser}
-     * (for example the TOTP token) pass {@code false}: dropping the authorized entry would force
-     * an already authenticated player back through {@code /login}. The player data cache is
-     * always refreshed.
+     * For writers that only touch fields absent from
+     * {@link net.rafalohaki.veloauth.model.CachedAuthUser}, for example the TOTP token: dropping
+     * the authorized entry would force an already authenticated player back through {@code /login}.
+     * The player data cache is refreshed either way.
      */
-    public CompletableFuture<DbResult<Boolean>> savePlayer(
+    public CompletableFuture<DbResult<Boolean>> savePlayerKeepingSession(RegisteredPlayer player) {
+        return submitPlayerSave(player, false);
+    }
+
+    private CompletableFuture<DbResult<Boolean>> submitPlayerSave(
             RegisteredPlayer player, boolean invalidateAuthorization) {
         if (player == null) {
             return CompletableFuture.completedFuture(DbResult.success(false));
@@ -765,7 +790,19 @@ public class DatabaseManager {
             return CompletableFuture.completedFuture(DbResult.success(false));
         }
 
-        return submitConnectedTask(() -> executeLoginDataUpdate(player));
+        return submitConnectedTask(() -> executeTargetedWrite(
+                "login data update", player, jdbcAuthDao::updateLoginData));
+    }
+
+    /**
+     * Marks an existing row as in nickname conflict with a targeted update: the cached row is
+     * never written back wholesale and a deleted account is never re-created.
+     *
+     * @return {@code true} when a row was updated, {@code false} when the account no longer exists
+     */
+    public CompletableFuture<DbResult<Boolean>> markNicknameConflict(RegisteredPlayer player) {
+        return submitConnectedTask(() -> executeTargetedWrite(
+                "nickname conflict mark", player, jdbcAuthDao::markNicknameConflict));
     }
 
     /**
@@ -824,9 +861,7 @@ public class DatabaseManager {
             boolean success = jdbcAuthDao.upsertPlayer(player);
             if (success) {
                 playerCache.put(player.getLowercaseNickname(), player);
-                if (logger.isDebugEnabled()) {
-                    logger.debug(DB_MARKER, "Saved player (upsert): {}", player.getNickname());
-                }
+                logger.debug(DB_MARKER, "Saved player (upsert): {}", player.getNickname());
 
                 if (invalidateAuthorization) {
                     notifyAuthCacheOfUpdate(player);
@@ -839,14 +874,18 @@ public class DatabaseManager {
         }
     }
 
-    private DbResult<Boolean> executeLoginDataUpdate(RegisteredPlayer player) {
+    /** One column-scoped write on an existing AUTH row; it never inserts. */
+    @FunctionalInterface
+    private interface TargetedWrite {
+        boolean execute(RegisteredPlayer player) throws SQLException;
+    }
+
+    private DbResult<Boolean> executeTargetedWrite(
+            String operation, RegisteredPlayer player, TargetedWrite write) {
         try {
-            boolean updated = jdbcAuthDao.updateLoginData(player);
-            logger.debug(DB_MARKER, "Login data update for {}: rowUpdated={}",
-                    player.getNickname(), updated);
-            return DbResult.success(updated);
+            return DbResult.success(write.execute(player));
         } catch (SQLException e) {
-            logDatabaseOperationFailure("login data update", player.getNickname(), e);
+            logDatabaseOperationFailure(operation, player.getNickname(), e);
             return genericDatabaseErrorResult();
         }
     }
@@ -899,23 +938,19 @@ public class DatabaseManager {
 
     private void invalidateAuthCachePlayerData(net.rafalohaki.veloauth.cache.AuthCache authCache,
                                                RegisteredPlayer player) {
+        UUID playerUuid = player.getUuidAsUUID();
+        if (playerUuid == null) {
+            logger.warn(DB_MARKER, "Cannot invalidate authorization of {} without a valid UUID: {}",
+                    player.getNickname(), player.getUuid());
+            return;
+        }
         try {
-            UUID playerUuid = UUID.fromString(player.getUuid());
             authCache.invalidatePlayerData(playerUuid);
-            if (logger.isDebugEnabled()) {
-                logger.debug(DB_MARKER, "Notified AuthCache of update for player: {} (UUID: {})",
-                        player.getNickname(), playerUuid);
-            }
-        } catch (IllegalArgumentException e) {
-            if (logger.isWarnEnabled()) {
-                logger.warn(DB_MARKER, "Failed to parse UUID for cache invalidation: {} - {}",
-                        player.getUuid(), e.getMessage());
-            }
-        } catch (Exception e) {
-            if (logger.isErrorEnabled()) {
-                logger.error(DB_MARKER, "Error notifying AuthCache of player update: {}",
-                        player.getNickname(), e);
-            }
+            logger.debug(DB_MARKER, "Notified AuthCache of update for player: {} (UUID: {})",
+                    player.getNickname(), playerUuid);
+        } catch (RuntimeException e) {
+            logger.error(DB_MARKER, "Error notifying AuthCache of player update: {}",
+                    player.getNickname(), e);
         }
     }
 
