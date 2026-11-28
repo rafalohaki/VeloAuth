@@ -25,6 +25,9 @@ import java.util.concurrent.locks.ReentrantLock;
 final class BackendSelector {
 
     private static final long BACKEND_FALLBACK_WARN_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(30);
+    private static final String FORCED_HOST_OFFLINE_MESSAGE =
+            "Forced host target '{}' for {} is offline - falling back to try list "
+                    + "(will retry forced host on next attempt)";
 
     private final ProxyServer proxyServer;
     private final AuthServerProvider authServerProvider;
@@ -48,13 +51,21 @@ final class BackendSelector {
         this.logger = logger;
         this.lifecycle = lifecycle;
         this.backendFallbackWarning = new ThrottledWarning(logger,
+                "No reachable server from the Velocity try list; attempting fallback",
                 "No reachable server from the Velocity try list; fallback check suppressed");
         this.globalFallbackDisabledWarning = new ThrottledWarning(logger,
+                "No reachable server from the Velocity try list {}; global fallback is"
+                        + " disabled (connection.global-fallback: false), so no other"
+                        + " backend is selected",
                 "No reachable server from the Velocity try list and global fallback is disabled;"
                         + " warning suppressed");
         this.strictForcedHostWarning = new ThrottledWarning(logger,
+                "No reachable server in forced host '{}' {} for {}; strict forced hosts are"
+                        + " enabled (connection.strict-forced-hosts: true), so no other backend"
+                        + " is selected",
                 "No reachable server in a strict forced-host list; warning suppressed");
         this.forcedHostRetryOfflineWarning = new ThrottledWarning(logger,
+                FORCED_HOST_OFFLINE_MESSAGE,
                 "Forced host target still offline during backend wait; warning suppressed");
     }
 
@@ -98,15 +109,10 @@ final class BackendSelector {
                         return CompletableFuture.completedFuture(found);
                     }
                     if (!settings.isGlobalFallbackEnabled()) {
-                        globalFallbackDisabledWarning.warn(
-                                "No reachable server from the Velocity try list {}; global fallback is"
-                                        + " disabled (connection.global-fallback: false), so no other"
-                                        + " backend is selected",
-                                tryServers);
+                        globalFallbackDisabledWarning.warn(tryServers);
                         return CompletableFuture.completedFuture(Optional.empty());
                     }
-                    backendFallbackWarning.warn(
-                            "No reachable server from the Velocity try list; attempting fallback");
+                    backendFallbackWarning.warn();
                     Set<String> alreadyChecked = tryCandidates.stream()
                             .map(server -> server.getServerInfo().getName())
                             .collect(java.util.stream.Collectors.toUnmodifiableSet());
@@ -159,9 +165,6 @@ final class BackendSelector {
         return pickFirstAvailable(candidates, state).thenApply(found -> {
             if (found.isEmpty() && !lifecycle.isIoOwnerUnavailable(state)) {
                 strictForcedHostWarning.warn(
-                        "No reachable server in forced host '{}' {} for {}; strict forced hosts are"
-                                + " enabled (connection.strict-forced-hosts: true), so no other backend"
-                                + " is selected",
                         forcedHost.host(), forcedHost.servers(), player.getUsername());
             }
             return found;
@@ -228,8 +231,7 @@ final class BackendSelector {
         }
 
         if (!lifecycle.isStale(state)) {
-            logger.warn("Forced host target '{}' for {} is offline - falling back to try list (will retry forced host on next attempt)",
-                    target.name(), player.getUsername());
+            logger.warn(FORCED_HOST_OFFLINE_MESSAGE, target.name(), player.getUsername());
         }
         return Optional.empty();
     }
@@ -301,10 +303,7 @@ final class BackendSelector {
         }
         // The backend-wait loop re-checks every few seconds; the first transfer attempt already
         // logged this target unthrottled, so repeats share the proxy-wide warning interval.
-        forcedHostRetryOfflineWarning.warn(
-                "Forced host target '{}' for {} is offline - falling back to try list "
-                        + "(will retry forced host on next attempt)",
-                target.name(), player.getUsername());
+        forcedHostRetryOfflineWarning.warn(target.name(), player.getUsername());
         return Optional.empty();
     }
 
@@ -381,16 +380,20 @@ final class BackendSelector {
     /** Proxy-wide warning that logs at most once per interval and counts suppressed repeats. */
     private static final class ThrottledWarning {
         private final Logger logger;
+        private final String message;
+        private final String messageWithSuppressedCount;
         private final String suppressedDebugMessage;
         private final AtomicLong warnAfterNanos = new AtomicLong(System.nanoTime());
         private final AtomicInteger suppressedWarnings = new AtomicInteger();
 
-        private ThrottledWarning(Logger logger, String suppressedDebugMessage) {
+        private ThrottledWarning(Logger logger, String message, String suppressedDebugMessage) {
             this.logger = logger;
+            this.message = message;
+            this.messageWithSuppressedCount = message + " ({} repeated checks suppressed)";
             this.suppressedDebugMessage = suppressedDebugMessage;
         }
 
-        private void warn(String message, Object... arguments) {
+        private void warn(Object... arguments) {
             long now = System.nanoTime();
             long warnAfter = warnAfterNanos.get();
             if (now >= warnAfter && warnAfterNanos.compareAndSet(
@@ -403,7 +406,7 @@ final class BackendSelector {
                 } else {
                     Object[] withSuppressed = Arrays.copyOf(arguments, arguments.length + 1);
                     withSuppressed[arguments.length] = suppressed;
-                    logger.warn(message + " ({} repeated checks suppressed)", withSuppressed);
+                    logger.warn(messageWithSuppressedCount, withSuppressed);
                 }
                 return;
             }
