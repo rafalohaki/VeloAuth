@@ -505,6 +505,89 @@ class SettingsValidationTest {
     }
 
     @Test
+    void shouldRejectInvalidResolverLimitsWhenPremiumCheckIsDisabled() {
+        // Regression: validation returned early on check-enabled=false, so a limit that the
+        // resolver still uses at startup (0 concurrent lookups) was accepted.
+        writeConfigFile(tempDir.resolve("config.yml"), """
+                premium:
+                  check-enabled: false
+                  resolver:
+                    max-concurrent-lookups: 0
+                """);
+
+        assertFalse(settings.load());
+    }
+
+    @Test
+    void shouldAllowAllResolverSourcesDisabledWhenPremiumCheckIsDisabled() {
+        // A cracked-only server may disable every upstream; only the source check is gated,
+        // not the timeout/TTL/limit checks.
+        writeConfigFile(tempDir.resolve("config.yml"), """
+                premium:
+                  check-enabled: false
+                  resolver:
+                    mojang-enabled: false
+                    ashcon-enabled: false
+                    wpme-enabled: false
+                """);
+
+        assertTrue(settings.load(), "Disabled premium checks may leave every resolver source off");
+    }
+
+    @ParameterizedTest(name = "shouldReject invalid alerts setting {0}={1}")
+    @CsvSource({
+        "check-interval-minutes, 0",
+        "alert-cooldown-minutes, -1",
+        "min-requests-for-alert, 0",
+        "failure-rate-threshold, 0",
+        "failure-rate-threshold, 1.5"
+    })
+    void shouldRejectInvalidAlertsSettings(String key, String value) {
+        // Regression: alerts.* was never validated, so these values crashed the alert service
+        // during initialisation and every connection was denied afterwards.
+        writeConfigFile(tempDir.resolve("config.yml"), """
+                alerts:
+                  enabled: true
+                  %s: %s
+                """.formatted(key, value));
+
+        assertFalse(settings.load());
+    }
+
+    @Test
+    void shouldRejectDiscordAlertsWithBlankWebhookWhenEnabled() {
+        writeConfigFile(tempDir.resolve("config.yml"), """
+                alerts:
+                  enabled: true
+                  discord:
+                    enabled: true
+                    webhook-url: ""
+                """);
+
+        assertFalse(settings.load());
+    }
+
+    @Test
+    void shouldAcceptEnabledAlertsWithValidSettings() {
+        writeConfigFile(tempDir.resolve("config.yml"), """
+                alerts:
+                  enabled: true
+                  failure-rate-threshold: 0.75
+                  min-requests-for-alert: 5
+                  check-interval-minutes: 2
+                  alert-cooldown-minutes: 10
+                """);
+
+        assertTrue(settings.load(), "Valid alert settings must not be rejected");
+    }
+
+    @Test
+    void defaultAlertSettingsShouldValidate() {
+        assertDoesNotThrow(() -> SettingsValidator.validate(settings),
+                "The default disabled alerts configuration must keep validating");
+    }
+
+    @Test
     void shouldIgnoreConnectionUrlQueryParametersInsteadOfCorruptingDatabaseName() {
         String config = """
                 database:
@@ -547,6 +630,58 @@ class SettingsValidationTest {
         assertEquals("user", settings.getDatabaseUser(), "User is the segment before the first colon");
         assertEquals("p@ss:word", settings.getDatabasePassword(),
                 "Password is everything after the first colon — colons inside the password must be preserved");
+    }
+
+    @Test
+    void connectionUrlPasswordContainingPlusShouldPreservePlus() {
+        // Regression: URLDecoder is form decoding, so a literal '+' became a space.
+        String config = """
+                database:
+                  storage-type: POSTGRESQL
+                  connection-url: "postgresql://user:p+ss@db.example.com:5432/veloauth"
+                """;
+
+        Path configFile = tempDir.resolve("config.yml");
+        writeConfigFile(configFile, config);
+
+        assertTrue(settings.load(), "Should load connection-url with a literal plus in the password");
+        assertEquals("p+ss", settings.getDatabasePassword(),
+                "RFC 3986 userinfo keeps '+' literal — it must not be decoded as a space");
+    }
+
+    @Test
+    void connectionUrlPercentEncodedPlusShouldDecodeToPlus() {
+        String config = """
+                database:
+                  storage-type: POSTGRESQL
+                  connection-url: "postgresql://user:p%2Bss@db.example.com:5432/veloauth"
+                """;
+
+        Path configFile = tempDir.resolve("config.yml");
+        writeConfigFile(configFile, config);
+
+        assertTrue(settings.load(), "Should load connection-url with %2B in the password");
+        assertEquals("p+ss", settings.getDatabasePassword(),
+                "%2B must still decode to a literal plus");
+    }
+
+    @Test
+    void connectionUrlMalformedPercentEscapeShouldBeKeptLiteral() {
+        // Regression: URLDecoder threw, the whole URL fell back to defaults, and the user
+        // named in the URL was silently replaced.
+        String config = """
+                database:
+                  storage-type: POSTGRESQL
+                  connection-url: "postgresql://user:pa%ss@db.example.com:5432/veloauth"
+                """;
+
+        Path configFile = tempDir.resolve("config.yml");
+        writeConfigFile(configFile, config);
+
+        assertTrue(settings.load(), "Should load connection-url despite a malformed % escape");
+        assertEquals("user", settings.getDatabaseUser(), "Malformed escape must not discard the URL user");
+        assertEquals("pa%ss", settings.getDatabasePassword(),
+                "A malformed % escape should be kept verbatim");
     }
 
     @Test

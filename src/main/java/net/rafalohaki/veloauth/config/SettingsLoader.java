@@ -493,11 +493,26 @@ final class SettingsLoader {
         // "p@ss:word" to "p@ss".
         int separatorIdx = authPart.indexOf(':');
         if (separatorIdx < 0) {
-            state.databaseUser = URLDecoder.decode(authPart, StandardCharsets.UTF_8);
+            state.databaseUser = decodeUserInfo(authPart);
             return;
         }
-        state.databaseUser = URLDecoder.decode(authPart.substring(0, separatorIdx), StandardCharsets.UTF_8);
-        state.databasePassword = URLDecoder.decode(authPart.substring(separatorIdx + 1), StandardCharsets.UTF_8);
+        state.databaseUser = decodeUserInfo(authPart.substring(0, separatorIdx));
+        state.databasePassword = decodeUserInfo(authPart.substring(separatorIdx + 1));
+    }
+
+    /**
+     * Decodes one userinfo component (user or password) as RFC 3986, not as a form value.
+     * {@link URLDecoder} treats {@code +} as a space; in a URI's userinfo {@code +} is a
+     * literal plus, so escape it before decoding. A malformed {@code %} escape is kept
+     * verbatim instead of throwing — otherwise the whole URL fell back to the default user.
+     */
+    private static String decodeUserInfo(String value) {
+        String escaped = value.replace("+", "%2B");
+        try {
+            return URLDecoder.decode(escaped, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return value;
+        }
     }
 
     private static void parseHostPart(Builder state, String hostPart, Logger logger) {

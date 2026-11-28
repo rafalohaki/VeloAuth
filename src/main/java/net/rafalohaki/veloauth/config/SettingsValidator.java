@@ -28,6 +28,7 @@ public final class SettingsValidator {
         validateAuthServer(settings);
         validateConnection(settings);
         validatePremium(settings);
+        validateAlerts(settings);
         validateFloodgate(settings);
         validateAuditLog(settings);
         validateTwoFactor(settings);
@@ -175,19 +176,53 @@ public final class SettingsValidator {
         warnAllowCrackedOnPremiumNicks(settings);
         warnPremiumAuthServerBypass(settings);
 
-        if (!settings.isPremiumCheckEnabled()) {
-            return;
-        }
-
         Settings.PremiumResolverSettings resolver = settings.getPremiumResolverSettings();
         if (resolver == null) {
             return;
         }
 
-        validatePremiumResolverSources(resolver);
+        // Limits and timeouts are used regardless of check-enabled (the resolver cache and
+        // scheduler still start), so only the source selection is gated: a cracked-only
+        // server may legitimately disable every upstream.
         validatePremiumResolverTimeout(resolver);
         validatePremiumResolverTtl(resolver);
         validatePremiumResolverLimits(resolver);
+        if (settings.isPremiumCheckEnabled()) {
+            validatePremiumResolverSources(resolver);
+        }
+    }
+
+    /**
+     * Alerts are optional, but enabling them hands values to services whose constructors
+     * reject them (a non-positive check interval, a blank Discord webhook). Those failures
+     * happen during initialisation and leave every connection denied, so validate them here
+     * and fail the configuration load instead.
+     */
+    static void validateAlerts(Settings settings) {
+        Settings.AlertSettings alerts = settings.getAlertSettings();
+        if (!alerts.isEnabled()) {
+            return;
+        }
+        if (alerts.getCheckIntervalMinutes() < 1) {
+            throw new IllegalArgumentException("alerts.check-interval-minutes must be >= 1");
+        }
+        if (alerts.getAlertCooldownMinutes() < 0) {
+            throw new IllegalArgumentException("alerts.alert-cooldown-minutes must be >= 0");
+        }
+        if (alerts.getMinRequestsForAlert() < 1) {
+            throw new IllegalArgumentException("alerts.min-requests-for-alert must be >= 1");
+        }
+        double threshold = alerts.getFailureRateThreshold();
+        if (!(threshold > 0.0 && threshold <= 1.0)) {
+            throw new IllegalArgumentException("alerts.failure-rate-threshold must be in range (0.0-1.0]");
+        }
+        if (alerts.isDiscordEnabled()) {
+            String webhookUrl = alerts.getDiscordWebhookUrl();
+            if (webhookUrl == null || webhookUrl.isBlank()) {
+                throw new IllegalArgumentException(
+                        "alerts.discord.webhook-url must not be blank when alerts.discord.enabled=true");
+            }
+        }
     }
 
     private static void warnAllowCrackedOnPremiumNicks(Settings settings) {

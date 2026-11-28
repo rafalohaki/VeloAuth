@@ -8,6 +8,7 @@ import org.slf4j.MarkerFactory;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -66,12 +67,27 @@ public class DiscordWebhookClient {
             !url.startsWith("https://discordapp.com/api/webhooks/")) {
             return false;
         }
+        // A trailing newline/space passes the prefix and segment checks but makes URI.create
+        // throw; reject whitespace here rather than letting the token reach an exception message.
+        if (url.chars().anyMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c))) {
+            return false;
+        }
         // Validate that URL contains webhook ID and token segments after the prefix
         String path = url.startsWith(DISCORD_WEBHOOK_URL_PREFIX)
                 ? url.substring(DISCORD_WEBHOOK_URL_PREFIX.length())
                 : url.substring("https://discordapp.com/api/webhooks/".length());
         String[] segments = path.split("/", -1);
-        return segments.length >= 2 && !segments[0].isEmpty() && !segments[1].isEmpty();
+        if (segments.length < 2 || segments[0].isEmpty() || segments[1].isEmpty()) {
+            return false;
+        }
+        // Reject characters URI.create would throw on. URISyntaxException embeds the full
+        // URL — including the webhook token — so it must never escape this method.
+        try {
+            URI uri = new URI(url);
+            return "https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null;
+        } catch (URISyntaxException e) {
+            return false;
+        }
     }
     
     /** @return fully masked webhook URL safe for logging */
@@ -146,6 +162,14 @@ public class DiscordWebhookClient {
             if (logger.isWarnEnabled()) {
                 logger.warn(ALERT_MARKER, "Discord webhook interrupted (webhook: {})",
                         maskWebhookUrl(), e);
+            }
+            return false;
+        } catch (IllegalArgumentException e) {
+            // URI.create embeds the raw URL (and its token) in the exception message; log only
+            // the exception type and the masked URL, never the exception object.
+            if (logger.isErrorEnabled()) {
+                logger.error(ALERT_MARKER, "Discord webhook rejected ({}), webhook: {}",
+                        e.getClass().getSimpleName(), maskWebhookUrl());
             }
             return false;
         } catch (Exception e) {
