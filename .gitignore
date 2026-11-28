@@ -140,3 +140,6 @@ ARCHITECTURE.md
 e2e/node_modules/
 e2e/.cache/
 e2e/package-lock.json
+
+# Local release tooling
+/.local-scripts/
