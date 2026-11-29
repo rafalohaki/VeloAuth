@@ -38,8 +38,8 @@ final class BackendTransferCoordinator {
         BackendTimeoutRetry timeoutRetry =
                 new BackendTimeoutRetry(lifecycle, settings, messages, logger, notifier);
         this.attempt = new BackendTransferAttempt(
-                lifecycle, backendSelector, settings, logger, messages,
-                notifier, fallback, timeoutRetry);
+                lifecycle, backendSelector, settings, logger, messages, notifier,
+                new TransferFailureHandlers(fallback, timeoutRetry));
         this.waitLoop = new BackendWaitLoop(
                 lifecycle, backendSelector, attempt, logger, notifier);
     }

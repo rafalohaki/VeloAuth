@@ -36,16 +36,15 @@ final class BackendTransferAttempt {
             Logger logger,
             Messages messages,
             TransferNotifier notifier,
-            AuthServerFallback fallback,
-            BackendTimeoutRetry timeoutRetry) {
+            TransferFailureHandlers failureHandlers) {
         this.lifecycle = lifecycle;
         this.backendSelector = backendSelector;
         this.settings = settings;
         this.logger = logger;
         this.messages = messages;
         this.notifier = notifier;
-        this.fallback = fallback;
-        this.timeoutRetry = timeoutRetry;
+        this.fallback = failureHandlers.fallback();
+        this.timeoutRetry = failureHandlers.timeoutRetry();
     }
 
     BackendTransferOutcome transfer(Player player, PlayerTransferState state) {

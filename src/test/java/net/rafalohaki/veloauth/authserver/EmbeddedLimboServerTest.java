@@ -85,8 +85,8 @@ class EmbeddedLimboServerTest {
             position.payload().readDouble();
             assertEquals(64.0, position.payload().readDouble(),
                     "Minecraft 1.8 should retain its legacy in-world spawn height");
-            assertEquals(1, server.playersInGame());
-            assertEquals(0, server.invalidRedirects());
+            assertEquals(1, server.playersInGameCount());
+            assertEquals(0, server.invalidRedirectCount());
         }
     }
 
@@ -132,7 +132,7 @@ class EmbeddedLimboServerTest {
 
             assertThrows(EOFException.class, () -> readFrame(socket));
         }
-        assertEquals(1, server.timedOutConnections());
+        assertEquals(1, server.timedOutConnectionCount());
     }
 
     @Test
@@ -178,7 +178,7 @@ class EmbeddedLimboServerTest {
         try (Socket socket = connect(server.port())) {
             assertThrows(EOFException.class, () -> readFrame(socket));
         }
-        assertEquals(1, server.timedOutConnections());
+        assertEquals(1, server.timedOutConnectionCount());
     }
 
     @Test
@@ -193,8 +193,8 @@ class EmbeddedLimboServerTest {
             assertEquals(0x00, disconnect.packetId());
             assertTrue(readString(disconnect.payload()).contains("invalid redirect"));
         }
-        assertEquals(1, server.invalidRedirects());
-        assertEquals(0, server.playersInGame());
+        assertEquals(1, server.invalidRedirectCount());
+        assertEquals(0, server.playersInGameCount());
     }
 
     @Test
@@ -211,7 +211,7 @@ class EmbeddedLimboServerTest {
             assertEquals(0x00, response.packetId());
             assertTrue(json.contains("VeloAuth 1.8-26.3"));
             assertTrue(json.contains("\"protocol\":47"));
-            assertEquals(0, server.playersInGame());
+            assertEquals(0, server.playersInGameCount());
         }
     }
 
@@ -224,7 +224,7 @@ class EmbeddedLimboServerTest {
             sendLogin(socket, 769, "PlayerOne");
             assertThrows(EOFException.class, () -> readFrame(socket));
         }
-        assertEquals(0, server.playersInGame());
+        assertEquals(0, server.playersInGameCount());
     }
 
     @Test
@@ -264,7 +264,7 @@ class EmbeddedLimboServerTest {
 
             assertThrows(IOException.class, () -> readFrame(socket));
         }
-        assertEquals(0, server.playersInGame());
+        assertEquals(0, server.playersInGameCount());
     }
 
     private static EmbeddedLimboServer newServer(int port) {

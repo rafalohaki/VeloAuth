@@ -18,7 +18,10 @@ record ViaProtocolDiscovery(
     private static final String MINIMUM_VERSION_NAME = "1.8";
     private static final Duration MAPPING_TIMEOUT = Duration.ofSeconds(30);
 
-    static ViaProtocolDiscovery awaitReady() { awaitMappings(); return discover(); }
+    static ViaProtocolDiscovery awaitReady() {
+        awaitMappings();
+        return discover();
+    }
 
     private static void awaitMappings() {
         ProtocolManager manager = Via.getManager().getProtocolManager();

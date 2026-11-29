@@ -168,7 +168,7 @@ final class EmbeddedLimboServer implements AutoCloseable {
         return acceptedSessions.size();
     }
 
-    int playersInGame() {
+    int playersInGameCount() {
         return playersInGame.get();
     }
 
@@ -176,11 +176,11 @@ final class EmbeddedLimboServer implements AutoCloseable {
         return rejectedConnections.sum();
     }
 
-    long invalidRedirects() {
+    long invalidRedirectCount() {
         return invalidRedirects.sum();
     }
 
-    long timedOutConnections() {
+    long timedOutConnectionCount() {
         return timedOutConnections.sum();
     }
 

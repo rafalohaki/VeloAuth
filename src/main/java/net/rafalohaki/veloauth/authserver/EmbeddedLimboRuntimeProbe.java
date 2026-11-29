@@ -206,9 +206,9 @@ final class EmbeddedLimboRuntimeProbe {
 
         private static boolean serverIsHealthy(ClientSession client, EmbeddedLimboServer server) {
             return client.isConnected()
-                    && server.playersInGame() == 1
-                    && server.invalidRedirects() == 0
-                    && server.timedOutConnections() == 0;
+                    && server.playersInGameCount() == 1
+                    && server.invalidRedirectCount() == 0
+                    && server.timedOutConnectionCount() == 0;
         }
 
         String describe(ClientSession client, EmbeddedLimboServer server) {
@@ -220,9 +220,9 @@ final class EmbeddedLimboRuntimeProbe {
                     + ", keepalive=" + keepAliveReceived.get()
                     + ", connected=" + client.isConnected()
                     + ", serverConnections=" + server.activeConnections()
-                    + ", playersInGame=" + server.playersInGame()
-                    + ", invalidRedirects=" + server.invalidRedirects()
-                    + ", timeouts=" + server.timedOutConnections()
+                    + ", playersInGame=" + server.playersInGameCount()
+                    + ", invalidRedirects=" + server.invalidRedirectCount()
+                    + ", timeouts=" + server.timedOutConnectionCount()
                     + ", clientFailure=" + failureSummary();
         }
 
