@@ -4,6 +4,8 @@ All notable user-visible changes to VeloAuth are documented in this file.
 
 ## [Unreleased]
 
+## [1.6.4] - 2026-11-29
+
 ### Added
 
 - `connection.strict-forced-hosts` (default `false`): a player who joined through a Velocity
