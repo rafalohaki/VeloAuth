@@ -1,7 +1,11 @@
 package net.rafalohaki.veloauth.connection;
 
+import com.velocitypowered.api.proxy.ConnectionRequestBuilder;
 import com.velocitypowered.api.proxy.Player;
+import com.velocitypowered.api.proxy.ServerConnection;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
+import com.velocitypowered.api.proxy.server.ServerPing;
+import com.velocitypowered.api.scheduler.ScheduledTask;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.rafalohaki.veloauth.VeloAuth;
 import net.rafalohaki.veloauth.authserver.AuthServerProvider;
@@ -11,11 +15,11 @@ import net.rafalohaki.veloauth.i18n.Messages;
 import static net.rafalohaki.veloauth.util.PlayerMessages.playerMessage;
 import org.slf4j.Logger;
 
-import com.velocitypowered.api.scheduler.ScheduledTask;
-
-import java.util.concurrent.CompletableFuture;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
@@ -25,29 +29,15 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
-/**
- * Manager połączeń i transferów graczy między serwerami.
- * Zarządza przepuszczaniem graczy między Velocity, serwerem auth (limbo) i serwerami backend.
- * <p>
- * Flow autoryzacji:
- * 1. Gracz dołącza -> domyślnie przez auth server; jawny opt-in może przepuścić premium
- * 2. Gracz na auth server -> jeśli zweryfikowany w cache: auto-transfer na backend
- * 3. Gracz na auth server -> /login lub /register -> transfer na backend
- * 4. Gracz na backend -> już autoryzowany, brak dodatkowych sprawdzeń
- */
+/** Owns player transfer generations and routes players between Velocity, auth and backends. */
 public class ConnectionManager {
 
-    /** Timeout for server connection attempts - configurable via Settings */
-    private static final int MAX_AUTH_SERVER_WAIT_ATTEMPTS = 3;
-
-    /** Current concrete player owner and generation for each UUID. */
     private final ConcurrentMap<UUID, PlayerTransferState> transferStates = new ConcurrentHashMap<>();
     private final AtomicLong transferGeneration = new AtomicLong();
 
-    /** Serializes task publication with shutdown so late async completions cannot resurrect work. */
     private final ReentrantLock taskLifecycleLock = new ReentrantLock();
     private final AtomicBoolean closed = new AtomicBoolean();
-    
+
     private final VeloAuth plugin;
     private final Settings settings;
     private final Logger logger;
@@ -55,30 +45,15 @@ public class ConnectionManager {
     private final AuthServerProvider authServerProvider;
     private final BackendSelector backendSelector;
     private final BackendTransferCoordinator backendTransferCoordinator;
+    private final AuthServerTransfer authServerTransfer;
 
-    /**
-     * Tworzy nowy ConnectionManager.
-     *
-     * @param plugin          VeloAuth plugin instance
-     * @param authCache       Cache autoryzacji
-     * @param settings        Ustawienia pluginu
-     * @param messages        System wiadomości i18n
-     */
     public ConnectionManager(VeloAuth plugin,
                              AuthCache authCache, Settings settings, Messages messages) {
         this(plugin, authCache, settings, messages,
                 initializedExternalProvider(plugin, settings));
     }
 
-    /**
-     * Creates a connection manager against the restart-scoped auth-server topology.
-     *
-     * @param plugin plugin instance
-     * @param authCache authorization cache
-     * @param settings validated settings
-     * @param messages i18n messages
-     * @param authServerProvider external or embedded auth-server owner
-     */
+    /** Creates a connection manager against the restart-scoped auth-server topology. */
     public ConnectionManager(VeloAuth plugin,
                              AuthCache authCache, Settings settings, Messages messages,
                              AuthServerProvider authServerProvider) {
@@ -91,6 +66,7 @@ public class ConnectionManager {
                 plugin.getServer(), authServerProvider, settings, logger, this);
         this.backendTransferCoordinator = new BackendTransferCoordinator(
                 this, backendSelector, authCache, settings, logger, messages);
+        this.authServerTransfer = new AuthServerTransfer(this, settings, messages, logger);
 
         if (logger.isDebugEnabled()) {
             logger.debug(messages.get("connection.manager.initialized", authServerProvider.serverName()));
@@ -104,10 +80,7 @@ public class ConnectionManager {
         return provider;
     }
 
-    /**
-     * Starts a new concrete-player transfer generation, replacing any prior owner for the UUID.
-     * This is the only boundary allowed to replace a state owned by another {@link Player} object.
-     */
+    /** Starts a new concrete-player generation; only this boundary may replace another owner. */
     public void beginTransferSession(Player player) {
         UUID playerId = player.getUniqueId();
         PlayerTransferState replacement = new PlayerTransferState(
@@ -123,7 +96,7 @@ public class ConnectionManager {
             taskLifecycleLock.unlock();
         }
         if (displaced != null) {
-            cancelStateTasks(displaced);
+            displaced.cancelTasks();
         }
     }
 
@@ -157,7 +130,7 @@ public class ConnectionManager {
         if (!isCurrent(state)) {
             return false;
         }
-        cancelStateTasks(state);
+        state.cancelTasks();
         if (clearForcedHostTarget) {
             state.forcedHostTarget().set(null);
         }
@@ -168,36 +141,19 @@ public class ConnectionManager {
         if (!transferStates.remove(state.playerId(), state)) {
             return false;
         }
-        cancelStateTasks(state);
+        state.cancelTasks();
         if (clearForcedHostTarget) {
             state.forcedHostTarget().set(null);
         }
         return true;
     }
 
-    private void cancelStateTasks(PlayerTransferState state) {
-        state.cancelTasks();
-    }
-
+    /** Transfers the player to the auth server once a ping confirms it is ready. */
     public CompletableFuture<Boolean> transferToAuthServerAsync(Player player) {
         PlayerTransferState state = currentState(player);
-        if (state == null || !resetTasksIfCurrent(state, false)) {
-            return CompletableFuture.completedFuture(false);
-        }
-        try {
-            RegisteredServer targetServer = validateAndGetAuthServer(player, state);
-            if (targetServer == null) {
-                return CompletableFuture.completedFuture(false);
-            }
-
-            if (logger.isDebugEnabled()) {
-                logger.debug(messages.get("player.transfer.attempt", player.getUsername()));
-            }
-
-            return executeAuthServerTransferAsync(player, state, targetServer);
-        } catch (RuntimeException e) {
-            return CompletableFuture.completedFuture(handleTransferError(player, state, e));
-        }
+        return state == null
+                ? CompletableFuture.completedFuture(false)
+                : authServerTransfer.transfer(player, state);
     }
 
     RegisteredServer validateAndGetAuthServer(
@@ -218,67 +174,18 @@ public class ConnectionManager {
             }
             return null;
         }
-        
+
         return authServer.get();
     }
-    
-    private boolean handleTransferError(Player player, PlayerTransferState state, Exception e) {
-        if (isStale(state)) {
-            return false;
-        }
-        if (logger.isErrorEnabled()) {
-            logger.error("Critical error transferring player to auth server: {}", player.getUsername(), e);
-        }
 
-        if (!isStale(state)) {
-            player.disconnect(playerMessage(
-                    player, settings, messages,
-                    "connection.error.auth_connect", NamedTextColor.RED));
-        }
-        return false;
-    }
-
-    /**
-     * Wykonuje transfer gracza na serwer auth (limbo).
-     * @param player       Gracz do transferu
-     * @param targetServer Serwer docelowy auth
-     * @return {@code true} when the request was accepted, including coalesced or deferred retries;
-     *         {@code false} when it was rejected
-     */
-    private CompletableFuture<Boolean> executeAuthServerTransferAsync(
-            Player player, PlayerTransferState state, RegisteredServer targetServer) {
-        return waitForAuthServerReadyAsync(state, targetServer, 0)
-                .thenCompose(ready -> {
-                    if (isStale(state)) {
-                        return CompletableFuture.completedFuture(false);
-                    }
-                    if (!ready && logger.isWarnEnabled()) {
-                        logger.warn("Auth server not responding to ping after retries - attempting connection anyway...");
-                    }
-
-                    CompletableFuture<com.velocitypowered.api.proxy.ConnectionRequestBuilder.Result> connection =
-                            startAuthServerConnection(player, state, targetServer);
-                    if (connection == null) {
-                        return CompletableFuture.completedFuture(false);
-                    }
-                    return connection.handle((result, throwable) ->
-                            handleAuthServerTransferResult(player, state, result, throwable));
-                });
-    }
-
-    private CompletableFuture<com.velocitypowered.api.proxy.ConnectionRequestBuilder.Result> startAuthServerConnection(
-            Player player, PlayerTransferState state, RegisteredServer targetServer) {
-        return startConnectionIfCurrent(player, state, targetServer);
-    }
-
-    CompletableFuture<com.velocitypowered.api.proxy.ConnectionRequestBuilder.Result> startConnectionIfCurrent(
+    CompletableFuture<ConnectionRequestBuilder.Result> startConnectionIfCurrent(
             Player player, PlayerTransferState state, RegisteredServer targetServer) {
         return startIoIfAllowed(state, () -> player.createConnectionRequest(targetServer)
                 .connect()
                 .orTimeout(settings.getConnectionTimeoutSeconds(), TimeUnit.SECONDS));
     }
 
-    CompletableFuture<com.velocitypowered.api.proxy.server.ServerPing> startPingIfAllowed(
+    CompletableFuture<ServerPing> startPingIfAllowed(
             @javax.annotation.Nullable PlayerTransferState state, RegisteredServer targetServer) {
         return startIoIfAllowed(state, () -> targetServer.ping()
                 .orTimeout(settings.getPingTimeoutMillis(), TimeUnit.MILLISECONDS));
@@ -302,140 +209,18 @@ public class ConnectionManager {
         return closed.get() || (state != null && !isCurrent(state));
     }
 
-    private boolean handleAuthServerTransferResult(Player player, PlayerTransferState state,
-                                                   com.velocitypowered.api.proxy.ConnectionRequestBuilder.Result result,
-                                                   Throwable throwable) {
-        if (isStale(state)) {
-            return false;
-        }
-        if (throwable != null) {
-            return handleAuthServerTransferFailure(player, state, throwable);
-        }
-
-        if (result != null && result.isSuccessful()) {
-            if (logger.isDebugEnabled()) {
-                logger.debug(messages.get("player.transfer.success", player.getUsername()));
-            }
-            return true;
-        }
-
-        if (logger.isWarnEnabled()) {
-            logger.warn("❌ Transfer {} to auth server FAILED: {}",
-                    player.getUsername(),
-                    KickReasonRenderer.renderPlain(result));
-        }
-
-        sendAuthServerTransferError(player, state, "connection.error.auth_connect");
-        return false;
-    }
-
-    private boolean handleAuthServerTransferFailure(
-            Player player, PlayerTransferState state, Throwable throwable) {
-        if (logger.isErrorEnabled()) {
-            logger.error("Error transferring player {} to auth server: {}",
-                    player.getUsername(), throwable.getMessage(), throwable);
-        }
-        sendAuthServerTransferError(player, state, "connection.error.auth_server");
-        return false;
-    }
-
-    private void sendAuthServerTransferError(
-            Player player, PlayerTransferState state, String messageKey) {
-        if (!isStale(state)) {
-            player.sendMessage(playerMessage(
-                    player, settings, messages, messageKey, NamedTextColor.RED));
-        }
-    }
-
-    private CompletableFuture<Boolean> waitForAuthServerReadyAsync(
-            PlayerTransferState state, RegisteredServer targetServer, int attempt) {
-        if (isStale(state) || attempt >= MAX_AUTH_SERVER_WAIT_ATTEMPTS) {
-            return CompletableFuture.completedFuture(false);
-        }
-
-        CompletableFuture<com.velocitypowered.api.proxy.server.ServerPing> ping =
-                startAuthServerPing(state, targetServer);
-        if (ping == null) {
-            return CompletableFuture.completedFuture(false);
-        }
-        return ping.handle((result, throwable) -> !isStale(state) && result != null)
-                .thenCompose(ready -> {
-                    if (isStale(state)) {
-                        return CompletableFuture.completedFuture(false);
-                    }
-                    if (Boolean.TRUE.equals(ready)) {
-                        return CompletableFuture.completedFuture(true);
-                    }
-                    if (attempt >= 2) {
-                        return CompletableFuture.completedFuture(false);
-                    }
-                    return scheduleAuthServerReadyRetry(state, targetServer, attempt + 1);
-                });
-    }
-
-    private CompletableFuture<com.velocitypowered.api.proxy.server.ServerPing> startAuthServerPing(
-            PlayerTransferState state, RegisteredServer targetServer) {
-        return startPingIfAllowed(state, targetServer);
-    }
-
-    private CompletableFuture<Boolean> scheduleAuthServerReadyRetry(
-            PlayerTransferState state, RegisteredServer targetServer, int nextAttempt) {
-        CompletableFuture<Boolean> retryFuture = new CompletableFuture<>();
-        state.authReadyRetryCompletion().set(retryFuture);
-        boolean scheduled = scheduleOwnedTask(state, state.authReadyRetry(), 50, TimeUnit.MILLISECONDS, () ->
-                waitForAuthServerReadyAsync(state, targetServer, nextAttempt)
-                        .whenComplete((ready, throwable) -> {
-                            state.authReadyRetryCompletion().compareAndSet(retryFuture, null);
-                            completeAsyncResult(retryFuture, ready, throwable);
-                        }));
-        if (!scheduled) {
-            state.authReadyRetryCompletion().compareAndSet(retryFuture, null);
-            retryFuture.complete(false);
-        }
-        return retryFuture;
-    }
-
-    private <T> void completeAsyncResult(CompletableFuture<T> future, T value, Throwable throwable) {
-        if (throwable != null) {
-            future.completeExceptionally(throwable);
-            return;
-        }
-        future.complete(value);
-    }
-
-    /**
-     * Transferuje gracza na serwer backend.
-     * Używa synchronicznego połączenia z timeoutem.
-     *
-     * @param player Gracz do transferu
-     * @return true jeśli transfer się udał
-     */
+    /** Transfers a player to a backend server, reporting whether the request was accepted. */
     public boolean transferToBackend(Player player) {
         return backendTransferCoordinator.transfer(player).accepted();
     }
 
-    /**
-     * Selects an available non-auth backend for an initial connection whose Velocity target
-     * is the auth server. The returned future preserves the configured {@code try} order and
-     * never blocks the caller's event thread. With {@code connection.strict-forced-hosts}, a
-     * player who joined through a forced host is only offered that host's servers.
-     *
-     * @param player connecting player whose virtual host selects a strict forced host
-     * @return future containing the first available backend, or empty when none is reachable
-     */
+    /** Selects the first reachable non-auth backend in {@code try} order, honoring strict forced hosts. */
     public CompletableFuture<Optional<RegisteredServer>> findAvailableBackendServerForInitialConnectionAsync(
             Player player) {
         return backendSelector.findAvailableBackendServerForInitialConnectionAsync(player);
     }
 
-    /**
-     * Saves the intended server for a player before redirecting to auth server.
-     * Called from AuthListener when intercepting a first connection to preserve
-     * the Velocity forced-host or try-list target through the auth flow.
-     *
-     * @param player target player connection
-     * @param serverName the name of the originally intended server
-     */
+    /** Saves the intended server before the auth redirect so forced-host routing survives it. */
     public void setForcedHostTarget(Player player, String serverName) {
         PlayerTransferState state = currentState(player);
         if (state == null || isStale(state)) {
@@ -448,15 +233,10 @@ public class ConnectionManager {
         }
     }
 
-    /**
-     * Sprawdza czy gracz jest na serwerze auth (limbo).
-     *
-     * @param player Gracz do sprawdzenia
-     * @return true jeśli na auth server
-     */
+    /** Checks whether the player currently sits on the auth server (limbo). */
     public boolean isPlayerOnAuthServer(Player player) {
         return player.getCurrentServer()
-                .map(com.velocitypowered.api.proxy.ServerConnection::getServer)
+                .map(ServerConnection::getServer)
                 .map(authServerProvider::isAuthServer)
                 .orElse(false);
     }
@@ -476,10 +256,7 @@ public class ConnectionManager {
         return authServerProvider.isAuthServer(server);
     }
 
-    /**
-     * Creates the one-time UUID/name correlation for the loopback-only embedded redirect.
-     * External mode remains a no-op. Failures disconnect with a localized reason and fail closed.
-     */
+    /** Correlates UUID and name for the embedded redirect; failures disconnect and fail closed. */
     public boolean prepareAuthServerConnection(Player player) {
         AuthServerProvider.Preparation preparation = authServerProvider.prepare(player);
         if (preparation == AuthServerProvider.Preparation.READY) {
@@ -505,16 +282,7 @@ public class ConnectionManager {
         return false;
     }
 
-    /**
-     * Automatycznie transferuje zweryfikowanego gracza z auth server na backend.
-     * Wywoływane przez AuthListener.onServerConnected gdy gracz jest już w cache autoryzacji.
-     * Używa opóźnienia dla poprawnej synchronizacji ViaVersion/ViaFabric.
-     * <p>
-     * Task jest zapisywany w stanie konkretnego połączenia i może być anulowany przez
-     * state-local cancellation at disconnect prevents reconnect race conditions.
-     *
-     * @param player Gracz do transferu
-     */
+    /** Auto-transfers a verified player after the ViaVersion synchronization delay. */
     public void autoTransferFromAuthServerToBackend(Player player) {
         backendTransferCoordinator.autoTransferFromAuthServerToBackend(player);
     }
@@ -547,11 +315,7 @@ public class ConnectionManager {
         return true;
     }
 
-    /**
-     * Clears transfer state only when it is still owned by the concrete disconnecting connection.
-     *
-     * @param player disconnecting player connection
-     */
+    /** Clears transfer state only when the concrete disconnecting connection still owns it. */
     @SuppressWarnings("PMD.CompareObjectsWithEquals") // Concrete Velocity Player identity owns the state.
     public void clearTransferState(Player player) {
         PlayerTransferState state = transferStates.get(player.getUniqueId());
@@ -560,49 +324,42 @@ public class ConnectionManager {
             return;
         }
         state.forcedHostTarget().set(null);
-        cancelStateTasks(state);
+        state.cancelTasks();
     }
-    
-    /**
-     * Zamyka ConnectionManager.
-     * Anuluje wszystkie pending transfers i czyści wszystkie mapy stanu.
-     */
+
+    /** Closes the manager, cancelling every pending transfer task and clearing all state. */
     public void shutdown() {
-        java.util.List<PlayerTransferState> statesToCancel;
+        List<PlayerTransferState> statesToCancel;
         taskLifecycleLock.lock();
         try {
             if (!closed.compareAndSet(false, true)) {
                 return;
             }
-            statesToCancel = new java.util.ArrayList<>(transferStates.values());
+            statesToCancel = new ArrayList<>(transferStates.values());
             transferStates.clear();
         } finally {
             taskLifecycleLock.unlock();
         }
 
-        statesToCancel.forEach(this::cancelStateTasks);
-        
+        statesToCancel.forEach(PlayerTransferState::cancelTasks);
+
         logger.info("ConnectionManager shut down");
     }
 
-    /**
-     * Debuguje dostępne serwery.
-     * Wyświetla wszystkie zarejestrowane serwery i sprawdza konfigurację auth server.
-     */
+    /** Logs every registered server and the configured auth-server resolution at debug level. */
     public void debugServers() {
         if (logger.isDebugEnabled()) {
             logger.debug(messages.get("connection.servers.available"));
-            
+
             plugin.getServer().getAllServers().forEach(server -> {
                 String name = server.getServerInfo().getName();
                 String address = server.getServerInfo().getAddress().toString();
                 logger.debug("  - {} ({})", name, address);
             });
-            
+
             logger.debug(messages.get("connection.picolimbo.server", authServerProvider.serverName()));
         }
 
-        // Sprawdź czy auth server istnieje
         Optional<RegisteredServer> authServer = authServerProvider.resolve();
 
         if (authServer.isEmpty()) {
@@ -618,5 +375,4 @@ public class ConnectionManager {
             }
         }
     }
-
 }
