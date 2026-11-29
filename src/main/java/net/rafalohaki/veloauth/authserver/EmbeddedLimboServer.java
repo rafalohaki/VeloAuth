@@ -88,6 +88,7 @@ final class EmbeddedLimboServer implements AutoCloseable {
                         "Embedded limbo startup was cancelled (state=" + state.get() + ')');
             }
             candidate = openServer();
+            bindAndRequirePublishedListener(candidate);
             server = candidate;
             requireListeningState();
         } catch (RuntimeException | LinkageError e) {
@@ -120,9 +121,12 @@ final class EmbeddedLimboServer implements AutoCloseable {
         candidate.setGlobalFlag(BuiltinFlags.READ_TIMEOUT, READ_TIMEOUT_SECONDS);
         candidate.setGlobalFlag(BuiltinFlags.WRITE_TIMEOUT, WRITE_TIMEOUT_SECONDS);
         candidate.addListener(new LimboServerListener());
+        return candidate;
+    }
+
+    private void bindAndRequirePublishedListener(BoundedNetworkServer candidate) {
         candidate.bind(true);
         requirePublishedListener(candidate);
-        return candidate;
     }
 
     private void requirePublishedListener(BoundedNetworkServer candidate) {

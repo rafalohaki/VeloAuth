@@ -14,9 +14,11 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.time.Duration;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import static net.rafalohaki.veloauth.authserver.MinecraftWireTestSupport.connect;
 import static net.rafalohaki.veloauth.authserver.MinecraftWireTestSupport.readFrame;
@@ -230,12 +232,14 @@ class EmbeddedLimboServerTest {
         int port = availablePort();
         server = newServer(port);
         server.start();
+        Set<String> liveBeforeCollision = embeddedLimboThreadNames();
 
         EmbeddedLimboServer collision = newServer(port);
         IllegalStateException collisionFailure =
                 assertThrows(IllegalStateException.class, collision::start);
         assertTrue(collisionFailure.getMessage().contains("Failed to start embedded limbo"));
         assertTrue(collisionFailure.getCause().getMessage().contains("MCProtocolLib did not bind"));
+        assertEquals(liveBeforeCollision, embeddedLimboThreadNames());
         collision.close();
 
         server.close();
@@ -294,6 +298,13 @@ class EmbeddedLimboServerTest {
         channel.eventLoop().execute(() -> result.complete(
                 channel.pipeline().get(NetworkConstants.READ_TIMEOUT_NAME) != null));
         return result.get(2, TimeUnit.SECONDS);
+    }
+
+    private static Set<String> embeddedLimboThreadNames() {
+        return Thread.getAllStackTraces().keySet().stream()
+                .map(Thread::getName)
+                .filter(name -> name.startsWith("VeloAuth-EmbeddedLimbo-"))
+                .collect(Collectors.toSet());
     }
 
     private static int availablePort() throws Exception {
