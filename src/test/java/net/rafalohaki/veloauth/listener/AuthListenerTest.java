@@ -142,7 +142,7 @@ class AuthListenerTest {
                         settings.getFloodgateUsernamePrefix(),
                         settings.isFloodgateBypassAuthServerEnabled()),
                 new Settings.TwoFactorSettings(),
-                new Settings.ConnectionSettings(30, 3000, 1500),
+                new Settings.ConnectionSettings(30, 3000, 1500, true, false),
                 new Settings.ReportSettings(true, false),
                 Set.of()));
         when(settings.getAuthServerName()).thenReturn("auth");
@@ -366,7 +366,7 @@ class AuthListenerTest {
         assertNull(task, "Direct premium backend routing should remain a synchronous fast path");
         assertSame(backendServer, event.getResult().getServer().orElse(null));
         verify(connectionManager, never()).setForcedHostTarget(any(Player.class), anyString());
-        verify(connectionManager, never()).findAvailableBackendServerForInitialConnectionAsync();
+        verify(connectionManager, never()).findAvailableBackendServerForInitialConnectionAsync(any(Player.class));
         verify(postLoginHandler, never()).handlePremiumPlayer(eq(player), anyString());
     }
 
@@ -409,7 +409,7 @@ class AuthListenerTest {
                 new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
         when(backendServer.getServerInfo()).thenReturn(
                 new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(connectionManager.findAvailableBackendServerForInitialConnectionAsync())
+        when(connectionManager.findAvailableBackendServerForInitialConnectionAsync(player))
                 .thenReturn(CompletableFuture.completedFuture(Optional.of(backendServer)));
         activateConnection(player);
         ServerPreConnectEvent event = new ServerPreConnectEvent(player, authServer);
@@ -434,7 +434,7 @@ class AuthListenerTest {
         when(player.isActive()).thenReturn(true);
         when(authServer.getServerInfo()).thenReturn(
                 new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
-        when(connectionManager.findAvailableBackendServerForInitialConnectionAsync())
+        when(connectionManager.findAvailableBackendServerForInitialConnectionAsync(player))
                 .thenReturn(CompletableFuture.completedFuture(Optional.empty()));
         activateConnection(player);
         ServerPreConnectEvent event = new ServerPreConnectEvent(player, authServer);
@@ -457,7 +457,7 @@ class AuthListenerTest {
         when(player.isActive()).thenReturn(true);
         when(authServer.getServerInfo()).thenReturn(
                 new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
-        when(connectionManager.findAvailableBackendServerForInitialConnectionAsync())
+        when(connectionManager.findAvailableBackendServerForInitialConnectionAsync(player))
                 .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("selection failed")));
         activateConnection(player);
         ServerPreConnectEvent event = new ServerPreConnectEvent(player, authServer);
@@ -484,7 +484,7 @@ class AuthListenerTest {
                 new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
         when(backendServer.getServerInfo()).thenReturn(
                 new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(connectionManager.findAvailableBackendServerForInitialConnectionAsync())
+        when(connectionManager.findAvailableBackendServerForInitialConnectionAsync(player))
                 .thenReturn(pendingBackend);
         activateConnection(player);
         ServerPreConnectEvent event = new ServerPreConnectEvent(player, authServer);
@@ -579,7 +579,7 @@ class AuthListenerTest {
                 new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
         when(backendServer.getServerInfo()).thenReturn(
                 new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(connectionManager.findAvailableBackendServerForInitialConnectionAsync())
+        when(connectionManager.findAvailableBackendServerForInitialConnectionAsync(player))
                 .thenReturn(CompletableFuture.completedFuture(Optional.of(backendServer)));
         activateConnection(player);
         ServerPreConnectEvent event = new ServerPreConnectEvent(player, authServer);

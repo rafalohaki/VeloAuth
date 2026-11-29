@@ -88,7 +88,7 @@ public class ConnectionManager {
         this.messages = messages;
         this.authServerProvider = authServerProvider;
         this.backendSelector = new BackendSelector(
-                plugin.getServer(), authServerProvider, logger, this);
+                plugin.getServer(), authServerProvider, settings, logger, this);
         this.backendTransferCoordinator = new BackendTransferCoordinator(
                 this, backendSelector, authCache, settings, logger, messages);
 
@@ -413,12 +413,15 @@ public class ConnectionManager {
     /**
      * Selects an available non-auth backend for an initial connection whose Velocity target
      * is the auth server. The returned future preserves the configured {@code try} order and
-     * never blocks the caller's event thread.
+     * never blocks the caller's event thread. With {@code connection.strict-forced-hosts}, a
+     * player who joined through a forced host is only offered that host's servers.
      *
+     * @param player connecting player whose virtual host selects a strict forced host
      * @return future containing the first available backend, or empty when none is reachable
      */
-    public CompletableFuture<Optional<RegisteredServer>> findAvailableBackendServerForInitialConnectionAsync() {
-        return backendSelector.findAvailableBackendServerForInitialConnectionAsync();
+    public CompletableFuture<Optional<RegisteredServer>> findAvailableBackendServerForInitialConnectionAsync(
+            Player player) {
+        return backendSelector.findAvailableBackendServerForInitialConnectionAsync(player);
     }
 
     /**

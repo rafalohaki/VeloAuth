@@ -69,6 +69,28 @@ class ReportGeneratorTest {
     }
 
     @Test
+    void generate_backendRouting_exposesActiveRoutingFlags() throws Exception {
+        Path dataDirectory = createProxyLayout("normal log line");
+        Files.writeString(dataDirectory.resolve("config.yml"), """
+                connection:
+                  global-fallback: false
+                  strict-forced-hosts: true
+                """);
+        Settings settings = new Settings(dataDirectory);
+        assertTrue(settings.load());
+        VeloAuth plugin = pluginMock(dataDirectory);
+
+        ReportGenerator.ReportContent report = new ReportGenerator(plugin, settings).generate();
+
+        assertTrue(report.metadata().stream().anyMatch(entry ->
+                        entry.key().equals("global_fallback") && Boolean.FALSE.equals(entry.value())),
+                "Support metadata should show whether the global fallback is enabled");
+        assertTrue(report.metadata().stream().anyMatch(entry ->
+                        entry.key().equals("strict_forced_hosts") && Boolean.TRUE.equals(entry.value())),
+                "Support metadata should show whether strict forced hosts are enabled");
+    }
+
+    @Test
     void generate_restartOnlyReload_exposesPendingGroupWithoutMisreportingActiveValue() throws Exception {
         Path dataDirectory = createProxyLayout("normal log line");
         Path configFile = dataDirectory.resolve("config.yml");

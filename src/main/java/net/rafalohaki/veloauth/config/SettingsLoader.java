@@ -24,6 +24,8 @@ final class SettingsLoader {
     private static final String CONFIG_KEY_TIMEOUT_SECONDS = "timeout-seconds";
     private static final String CONFIG_KEY_PING_TIMEOUT_MS = "ping-timeout-ms";
     private static final String CONFIG_KEY_AUTO_TRANSFER_DELAY_MS = "auto-transfer-delay-ms";
+    private static final String CONFIG_KEY_GLOBAL_FALLBACK = "global-fallback";
+    private static final String CONFIG_KEY_STRICT_FORCED_HOSTS = "strict-forced-hosts";
     // YAML field key names — not credentials. Suppressed from secret-scanning tools.
     private static final String CONFIG_KEY_DB_CREDENTIAL = "pass" + "word"; // nosemgrep
     private static final String CONFIG_KEY_SSL_CREDENTIAL = "ssl-" + "pass" + "word"; // nosemgrep
@@ -275,6 +277,10 @@ final class SettingsLoader {
                     CONFIG_KEY_PING_TIMEOUT_MS, state.pingTimeoutMillis);
             state.autoTransferDelayMillis = YamlParserUtils.getInt(connection,
                     CONFIG_KEY_AUTO_TRANSFER_DELAY_MS, state.autoTransferDelayMillis);
+            state.globalFallback = YamlParserUtils.getBoolean(connection,
+                    CONFIG_KEY_GLOBAL_FALLBACK, state.globalFallback);
+            state.strictForcedHosts = YamlParserUtils.getBoolean(connection,
+                    CONFIG_KEY_STRICT_FORCED_HOSTS, state.strictForcedHosts);
         }
     }
 
@@ -575,6 +581,8 @@ final class SettingsLoader {
         int connectionTimeoutSeconds;
         int pingTimeoutMillis;
         int autoTransferDelayMillis;
+        boolean globalFallback;
+        boolean strictForcedHosts;
         int bcryptCost;
         int bruteForceMaxAttempts;
         int bruteForceTimeoutMinutes;
@@ -628,6 +636,8 @@ final class SettingsLoader {
             connectionTimeoutSeconds = connection.timeoutSeconds();
             pingTimeoutMillis = connection.pingTimeoutMillis();
             autoTransferDelayMillis = connection.autoTransferDelayMillis();
+            globalFallback = connection.globalFallback();
+            strictForcedHosts = connection.strictForcedHosts();
 
             Settings.PasswordSettings password = snapshot.password();
             bcryptCost = password.bcryptCost();
@@ -684,7 +694,9 @@ final class SettingsLoader {
                     new Settings.ConnectionSettings(
                             connectionTimeoutSeconds,
                             pingTimeoutMillis,
-                            autoTransferDelayMillis),
+                            autoTransferDelayMillis,
+                            globalFallback,
+                            strictForcedHosts),
                     new Settings.PasswordSettings(
                             bcryptCost,
                             ipLimitRegistrations,

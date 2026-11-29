@@ -241,6 +241,48 @@ VeloAuth preserves a forced-host target across the auth flow. With premium passt
 Mojang-verified player keeps Velocity's original backend target; if Velocity initially selected an
 auth server, VeloAuth asynchronously selects the first reachable non-auth backend.
 
+#### Backend selection after authentication
+
+When VeloAuth moves a player off the auth server (after `/login` or `/register`, automatic
+transfer, the background wait loop, or the premium/Floodgate bypass when Velocity's first target
+is the auth server), it takes the first server that answers a ping, in this order:
+
+1. The server Velocity first picked for the player (a `[forced-hosts]` entry or the first `try`
+   entry), stored before the redirect to the auth server.
+2. The Velocity `try` list, in order.
+3. Global fallback: every other registered server, in Velocity's order.
+
+The auth server is never selected. When nothing answers, the player stays on the auth server, is
+told that no game server is available yet, and VeloAuth retries every 5 seconds for up to 5
+minutes. The bypass is the exception: a premium or Floodgate player who cannot be placed is
+disconnected with the localized `connection.error.no_servers` message.
+
+Velocity itself never moves a player from a forced host to `try`. Two restart-scoped options in
+`config.yml` bring that behaviour to VeloAuth and bound the global fallback; both default to the
+ordering above:
+
+```yaml
+connection:
+  # false = only `try` and the server Velocity first picked are used. When none of them
+  # answers, the player waits on the auth server instead of being sent elsewhere.
+  global-fallback: true
+  # true = a player who joined through a [forced-hosts] hostname only goes to that host's
+  # servers, in the configured order, with no `try` list and no global fallback. Other
+  # hostnames keep the ordering above.
+  strict-forced-hosts: false
+```
+
+With `strict-forced-hosts`, independent servers behind their own hostnames never receive each
+other's players: while `a` is down, a player who joined through `a.example.com` waits on the auth
+server instead of being sent to `b`. Every `[forced-hosts]` entry that players join through must
+then list at least one server other than the auth server. An entry such as
+`"play.example.com" = ["limbo"]` can never move its players off the auth server; VeloAuth warns
+about each such entry at startup and, rate-limited, when it blocks a transfer. Fix the mapping by
+adding a game server to the entry, for example `["limbo", "lobby"]`.
+
+Whenever one of the options blocks a transfer, VeloAuth logs a warning, at most one every 30
+seconds per kind.
+
 ### VeloAuth Config
 
 Minimal auth server configuration in `plugins/veloauth/config.yml`:
@@ -289,8 +331,9 @@ premium:
 ```
 
 Upgraded files are not rewritten to add `auto-transfer-delay-ms`; when it is absent, 1.5 still uses
-the new 1500 ms default. Connection tuning is restart-scoped, so changing it requires a full proxy
-restart rather than `/vauth reload`.
+the new 1500 ms default. The same holds for `connection.global-fallback` and
+`connection.strict-forced-hosts`: without them, routing works as described above. Connection tuning
+is restart-scoped, so changing it requires a full proxy restart rather than `/vauth reload`.
 
 Player-facing messages use the Minecraft client language when `detect-client-language` is
 enabled and a locale is available. Missing translations fall back to `language`, then English.
@@ -446,7 +489,7 @@ waiting for restart. Invalid candidates leave both active values and pending sta
 - **`velocity.toml`** — secrets redacted (same redaction rules)
 - **Active/pending settings status** — restart-only groups configured but not yet active
 - **Recent proxy logs (opt-in)** — omitted by default because logs can contain IPs, chat and third-party secrets. With `include-logs: true`, the tail of `logs/latest.log` is capped at 10 MiB and passed through local best-effort redaction before upload, including login, registration, password-change and TOTP command arguments.
-- **Metadata** — VeloAuth/Velocity/Java versions, online-mode, server count, database type, ping timeout and effective premium routing flags (visible); active auth-server name/mode/client compatibility, try-list and backend names (hidden, without backend addresses).
+- **Metadata** — VeloAuth/Velocity/Java versions, online-mode, server count, database type, ping timeout, backend routing flags (`global_fallback`, `strict_forced_hosts`) and effective premium routing flags (visible); active auth-server name/mode/client compatibility, try-list and backend names (hidden, without backend addresses).
 
 ```yaml
 report:
@@ -690,7 +733,7 @@ commit error is reported as an unknown outcome rather than a false success or a 
 5. Velocity completes the selected online/offline handshake; premium Java identity is trusted only when the final `Player#isOnlineMode()` is `true`
 6. By default **every Java player** is sent through the auth server. A confirmed Floodgate UUID can use its separate bypass; a Mojang-verified Java player can preserve the original forced-host/`try` target only with `premium.bypass-auth-server: true`
 7. Premium players on auth/limbo are transferred automatically; cracked players type **/login** or **/register**, are verified with BCrypt, and first registration ownership is committed atomically by the database
-8. **VeloAuth connects** the authorized player to the preserved forced-host target or first available non-auth backend from `try`
+8. **VeloAuth connects** the authorized player to the preserved forced-host target or first available non-auth backend from `try` (see [Backend selection after authentication](#backend-selection-after-authentication) for the order and the `strict-forced-hosts` / `global-fallback` options)
 
 ### Premium Resolution (3 layers)
 ```

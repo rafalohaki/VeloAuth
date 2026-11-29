@@ -342,6 +342,46 @@ class SettingsValidationTest {
                 "Generated default config should document the safe auto-transfer delay");
     }
 
+    @Test
+    void missingRoutingKeys_KeepLegacyBackendRouting() throws IOException {
+        Files.writeString(tempDir.resolve("config.yml"), """
+                connection:
+                  timeout-seconds: 30
+                """);
+
+        assertTrue(settings.load(), "A config without the routing keys must still load");
+        assertTrue(settings.isGlobalFallbackEnabled(),
+                "A missing connection.global-fallback must keep the global fallback");
+        assertFalse(settings.isStrictForcedHostsEnabled(),
+                "A missing connection.strict-forced-hosts must keep the legacy forced-host fallback");
+    }
+
+    @Test
+    void customBackendRouting_LoadsBothKeys() throws IOException {
+        Files.writeString(tempDir.resolve("config.yml"), """
+                connection:
+                  global-fallback: false
+                  strict-forced-hosts: true
+                """);
+
+        assertTrue(settings.load(), "Custom backend routing keys must load");
+        assertFalse(settings.isGlobalFallbackEnabled());
+        assertTrue(settings.isStrictForcedHostsEnabled());
+    }
+
+    @Test
+    void generatedDefaultConfigDocumentsBackendRoutingDefaults() throws IOException {
+        settings.load();
+        String generatedConfig = Files.readString(tempDir.resolve("config.yml"));
+
+        assertTrue(generatedConfig.contains("global-fallback: true"),
+                "Generated default config should document the global-fallback default");
+        assertTrue(generatedConfig.contains("strict-forced-hosts: false"),
+                "Generated default config should document the strict-forced-hosts default");
+        assertTrue(settings.isGlobalFallbackEnabled());
+        assertFalse(settings.isStrictForcedHostsEnabled());
+    }
+
     private int autoTransferDelayMillis() {
         try {
             return (int) Settings.class.getMethod("getAutoTransferDelayMillis").invoke(settings);

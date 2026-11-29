@@ -136,6 +136,22 @@ connection:
   # first world. PlayerSettingsChangedEvent is not a world-readiness signal.
   # 0 disables the buffer; values above 30000 are rejected.
   auto-transfer-delay-ms: 1500
+  # Backend routing after authentication. Both keys need a full proxy restart.
+  # Global fallback: when nothing in the Velocity `try` list answers, VeloAuth tries
+  # every other registered server that is not the auth server, in Velocity's order.
+  # The default true keeps players online through an outage, but they can land on an
+  # unrelated server. With false only `try` (and the server Velocity first picked for
+  # the player) is used; when none of them answers, the player waits on the auth server.
+  global-fallback: true
+  # Strict forced hosts: a player who joined through a hostname listed in Velocity's
+  # [forced-hosts] only goes to that host's servers, in the configured order. This is
+  # what Velocity itself does on a first connection. When all of them are down the
+  # player waits on the auth server instead of falling back to `try` or another server.
+  # The default false keeps the legacy behaviour: an offline forced-host target falls
+  # back to `try`, then to the global fallback. Each [forced-hosts] entry that players
+  # join through should list at least one server other than the auth server; VeloAuth
+  # warns at startup about entries that list only the auth server.
+  strict-forced-hosts: false
 
 # Security settings for password hashing and brute-force protection
 security:

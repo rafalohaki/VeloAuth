@@ -88,6 +88,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         when(settings.getConnectionTimeoutSeconds()).thenReturn(1);
         when(settings.getPingTimeoutMillis()).thenReturn(2000);
         when(settings.getAutoTransferDelayMillis()).thenReturn(1500);
+        when(settings.isGlobalFallbackEnabled()).thenReturn(true);
 
         Metrics.Factory metricsFactory = org.mockito.Mockito.mock(Metrics.Factory.class);
         VeloAuth plugin = new VeloAuth(proxyServer, logger, Path.of("."), metricsFactory);
@@ -1244,7 +1245,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         connectionManager.shutdown();
 
         Optional<RegisteredServer> selected = connectionManager
-                .findAvailableBackendServerForInitialConnectionAsync().join();
+                .findAvailableBackendServerForInitialConnectionAsync(initialPlayer()).join();
 
         assertTrue(selected.isEmpty());
         verify(backendServer, never()).ping();
@@ -1263,7 +1264,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         when(backendServer.ping()).thenReturn(pendingPing);
 
         CompletableFuture<Optional<RegisteredServer>> selection =
-                connectionManager.findAvailableBackendServerForInitialConnectionAsync();
+                connectionManager.findAvailableBackendServerForInitialConnectionAsync(initialPlayer());
         connectionManager.shutdown();
         pendingPing.complete(org.mockito.Mockito.mock(ServerPing.class));
 
@@ -1276,7 +1277,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         FallbackSelectionFixture fixture = preparePendingFallbackSelection();
 
         CompletableFuture<Optional<RegisteredServer>> selection =
-                connectionManager.findAvailableBackendServerForInitialConnectionAsync();
+                connectionManager.findAvailableBackendServerForInitialConnectionAsync(initialPlayer());
         verify(fixture.fallbackBackend()).ping();
         connectionManager.shutdown();
         fixture.pendingPing().complete(org.mockito.Mockito.mock(ServerPing.class));
@@ -1297,12 +1298,12 @@ class ConnectionManagerLifecycleIntegrationTest {
         Object oldState = getMap("transferStates").get(playerUuid);
         Object backendSelector = getBackendSelector();
         Method selectionMethod = backendSelector.getClass().getDeclaredMethod(
-                "findAvailableBackendServerAsync", oldState.getClass());
+                "findAvailableBackendServerAsync", Player.class, oldState.getClass());
         selectionMethod.setAccessible(true);
 
         CompletableFuture<Optional<RegisteredServer>> selection =
                 (CompletableFuture<Optional<RegisteredServer>>) selectionMethod.invoke(
-                        backendSelector, oldState);
+                        backendSelector, oldPlayer, oldState);
         verify(fixture.fallbackBackend()).ping();
         connectionManager.beginTransferSession(newPlayer);
         fixture.pendingPing().complete(org.mockito.Mockito.mock(ServerPing.class));
@@ -1334,7 +1335,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         when(secondBackend.ping()).thenReturn(CompletableFuture.completedFuture(secondPing));
 
         Optional<RegisteredServer> selected = connectionManager
-                .findAvailableBackendServerForInitialConnectionAsync().join();
+                .findAvailableBackendServerForInitialConnectionAsync(initialPlayer()).join();
 
         assertSame(firstBackend, selected.orElse(null), "The first reachable try-list backend should win");
         verify(authServer, never()).ping();
@@ -1359,7 +1360,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         when(slowBackend.ping()).thenReturn(slowPing);
 
         Optional<RegisteredServer> selected = connectionManager
-                .findAvailableBackendServerForInitialConnectionAsync()
+                .findAvailableBackendServerForInitialConnectionAsync(initialPlayer())
                 .get(500, TimeUnit.MILLISECONDS);
 
         assertSame(firstBackend, selected.orElse(null),
@@ -1386,7 +1387,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         when(secondBackend.ping()).thenReturn(CompletableFuture.completedFuture(secondPing));
 
         CompletableFuture<Optional<RegisteredServer>> selection = connectionManager
-                .findAvailableBackendServerForInitialConnectionAsync();
+                .findAvailableBackendServerForInitialConnectionAsync(initialPlayer());
         assertFalse(selection.isDone(),
                 "A lower-priority backend cannot win before the earlier candidate resolves");
 
@@ -1414,7 +1415,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         when(fallbackBackend.ping()).thenReturn(CompletableFuture.completedFuture(fallbackPing));
 
         Optional<RegisteredServer> selected = connectionManager
-                .findAvailableBackendServerForInitialConnectionAsync().join();
+                .findAvailableBackendServerForInitialConnectionAsync(initialPlayer()).join();
 
         assertSame(fallbackBackend, selected.orElse(null));
         verify(unavailableTryBackend, times(1)).ping();
@@ -1433,11 +1434,15 @@ class ConnectionManagerLifecycleIntegrationTest {
         when(unavailableBackend.ping()).thenReturn(
                 CompletableFuture.failedFuture(new IllegalStateException("offline")));
 
-        connectionManager.findAvailableBackendServerForInitialConnectionAsync().join();
-        connectionManager.findAvailableBackendServerForInitialConnectionAsync().join();
+        connectionManager.findAvailableBackendServerForInitialConnectionAsync(initialPlayer()).join();
+        connectionManager.findAvailableBackendServerForInitialConnectionAsync(initialPlayer()).join();
 
         verify(logger, times(1)).warn(
                 "No reachable server from the Velocity try list; attempting fallback");
+    }
+
+    private static Player initialPlayer() {
+        return org.mockito.Mockito.mock(Player.class);
     }
 
     @Test
