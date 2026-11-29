@@ -9,6 +9,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.Logger;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -29,6 +30,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 /**
  * Tests for premium resolver configuration validation.
@@ -423,6 +429,60 @@ class SettingsValidationTest {
         assertFalse(settings.load(), "A typo in a routing flag must reject the reload");
         assertTrue(settings.isStrictForcedHostsEnabled(), "The active routing must stay strict");
         assertFalse(settings.isGlobalFallbackEnabled(), "The active routing must keep the fallback off");
+    }
+
+    @Test
+    void quotedRoutingKeyWithNullValue_IsRejected() throws IOException {
+        Files.writeString(tempDir.resolve("config.yml"), """
+                connection:
+                  "global-fallback":
+                """);
+
+        assertFalse(settings.load(), "A quoted key with an explicit null is still an explicit null");
+    }
+
+    @ParameterizedTest(name = "strict-forced-hosts={0} loads as {1}")
+    @CsvSource({"TRUE,true", "True,true", "yes,true", "on,true", "FALSE,false", "no,false", "off,false"})
+    void yamlBooleanSpellings_AreAccepted(String value, boolean expected) throws IOException {
+        Files.writeString(tempDir.resolve("config.yml"), """
+                connection:
+                  strict-forced-hosts: %s
+                """.formatted(value));
+
+        assertTrue(settings.load(), "YAML 1.1 boolean spellings are booleans");
+        assertEquals(expected, settings.isStrictForcedHostsEnabled());
+    }
+
+    @Test
+    void validReload_FlipsARoutingFlagOnlyAfterRestart() throws IOException {
+        Path configFile = tempDir.resolve("config.yml");
+        assertTrue(settings.load());
+        Files.writeString(configFile, Files.readString(configFile)
+                .replace("strict-forced-hosts: false", "strict-forced-hosts: true"));
+
+        assertTrue(settings.load(), "A valid reload must be accepted");
+        assertFalse(settings.isStrictForcedHostsEnabled(), "The active routing changes only after a restart");
+        assertTrue(settings.getPendingRestartChanges().contains("connection"));
+
+        Settings afterRestart = new Settings(tempDir);
+        assertTrue(afterRestart.load());
+        assertTrue(afterRestart.isStrictForcedHostsEnabled());
+    }
+
+    @Test
+    void misspelledRoutingKey_IsReportedAndIgnored() throws IOException {
+        Path configFile = tempDir.resolve("config.yml");
+        Files.writeString(configFile, """
+                connection:
+                  strict-forced-host: true
+                """);
+        Logger loaderLogger = mock(Logger.class);
+
+        Settings.Snapshot snapshot = SettingsLoader.load(configFile, loaderLogger);
+
+        assertFalse(snapshot.connection().strictForcedHosts(), "A key no setting reads keeps the default");
+        verify(loaderLogger).warn(startsWith("Unknown key 'connection.{}' is ignored"),
+                eq("strict-forced-host"), any());
     }
 
     private int autoTransferDelayMillis() {

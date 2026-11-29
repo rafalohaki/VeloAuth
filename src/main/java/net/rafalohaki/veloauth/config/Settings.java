@@ -686,7 +686,7 @@ public class Settings {
             PasswordPolicy policy) {
     }
 
-/** Immutable connection tuning captured once by a transfer operation. */
+    /** Immutable connection tuning captured once by a transfer operation. */
     public record ConnectionSettings(
             int timeoutSeconds,
             int pingTimeoutMillis,

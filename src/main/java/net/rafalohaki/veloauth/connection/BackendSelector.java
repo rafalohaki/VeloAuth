@@ -12,6 +12,7 @@ import java.net.InetSocketAddress;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -71,8 +72,10 @@ final class BackendSelector {
         this.forcedHostStillOfflineWarning = new RateLimitedWarning(logger,
                 FORCED_HOST_OFFLINE_MESSAGE,
                 "Forced host target still offline during backend wait; warning suppressed");
+        logger.info("Backend routing: strict forced hosts {}, global fallback {}",
+                settings.isStrictForcedHostsEnabled(), settings.isGlobalFallbackEnabled());
         if (settings.isStrictForcedHostsEnabled()) {
-            warnForcedHostsWithoutGameBackend();
+            warnAboutStrictForcedHosts();
         }
     }
 
@@ -189,17 +192,23 @@ final class BackendSelector {
     }
 
     private static boolean listsOnlyAuthServer(List<String> servers, String authServerName) {
-        return !servers.isEmpty() && servers.stream().allMatch(authServerName::equals);
+        return !servers.isEmpty() && servers.stream().allMatch(name -> name.equalsIgnoreCase(authServerName));
     }
 
     /**
      * Strict routing never falls back to another server, so a {@code [forced-hosts]} entry that
      * names only the auth server can never move its players off it. The operator is told once per
-     * affected entry when routing starts.
+     * affected entry when routing starts, and when there is nothing for the option to match.
      */
-    private void warnForcedHostsWithoutGameBackend() {
+    private void warnAboutStrictForcedHosts() {
         String authServerName = authServerProvider.serverName();
-        proxyServer.getConfiguration().getForcedHosts().forEach((host, servers) -> {
+        Map<String, List<String>> forcedHosts = proxyServer.getConfiguration().getForcedHosts();
+        if (forcedHosts.isEmpty()) {
+            logger.warn("connection.strict-forced-hosts is true but Velocity has no [forced-hosts]"
+                    + " entries, so the option has no effect");
+            return;
+        }
+        forcedHosts.forEach((host, servers) -> {
             if (listsOnlyAuthServer(servers, authServerName)) {
                 logger.warn("Velocity forced host '{}' lists only the auth server '{}'; with"
                                 + " connection.strict-forced-hosts: true players joining through '{}'"

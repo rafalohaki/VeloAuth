@@ -13,7 +13,7 @@ import java.util.regex.Pattern;
 final class YamlStructureGuard {
 
     private static final Pattern NULL_OR_CONTAINER = Pattern.compile(
-            "^([ \\t]*)([A-Za-z0-9_-]+)[ \\t]*:[ \\t]*"
+            "^([ \\t]*)([\"']?)([A-Za-z0-9_-]+)\\2[ \\t]*:[ \\t]*"
                     + "(?:(?:~|null|Null|NULL)[ \\t]*)?(?:#.*)?$");
     private static final Set<String> MAP_KEYS = Set.of(
             "database", "postgresql", "cache", "auth-server", "embedded", "picolimbo",
@@ -30,10 +30,10 @@ final class YamlStructureGuard {
         for (int index = 0; index < lines.size(); index++) {
             Matcher candidate = NULL_OR_CONTAINER.matcher(lines.get(index));
             if (candidate.matches()
-                    && isGuardedKey(candidate.group(2))
+                    && isGuardedKey(candidate.group(3))
                     && !hasNestedValue(lines, index + 1, candidate.group(1).length())) {
                 throw new IllegalArgumentException(
-                        "Config key '" + candidate.group(2) + "' must not be an explicit YAML null");
+                        "Config key '" + candidate.group(3) + "' must not be an explicit YAML null");
             }
         }
     }

@@ -354,6 +354,39 @@ class BackendSelectorTest {
                 logArguments(FORCED_HOST, AUTH, FORCED_HOST));
     }
 
+    @Test
+    void startup_LogsEffectiveRoutingIncludingDefaults() {
+        verify(logger).info("Backend routing: strict forced hosts {}, global fallback {}", false, true);
+    }
+
+    @Test
+    void strictForcedHosts_NoForcedHostsAtAll_IsReportedWhenRoutingStarts() {
+        enableStrictForcedHosts();
+
+        newSelector();
+
+        verify(logger).warn(startsWith("connection.strict-forced-hosts is true but Velocity has no [forced-hosts]"));
+    }
+
+    @Test
+    void legacy_NoForcedHostsAtAll_IsNotReported() {
+        newSelector();
+
+        verify(logger, never()).warn(startsWith("connection.strict-forced-hosts is true"));
+    }
+
+    @Test
+    void strictForcedHosts_AuthOnlyEntry_IgnoresCaseOfAuthServerName() {
+        enableStrictForcedHosts();
+        RegisteredServer auth = server("AUTH", true);
+        forcedHosts.put(FORCED_HOST, List.of("AUTH"));
+
+        assertTrue(select(SelectionPath.RETRY).isEmpty());
+        verify(auth, never()).ping();
+        verify(logger).warn(startsWith("Forced host '{}' {} lists only the auth server"),
+                logArguments(FORCED_HOST, List.of("AUTH"), PLAYER_NAME));
+    }
+
     private void legacyRouting() {
         when(settings.isGlobalFallbackEnabled()).thenReturn(true);
         when(settings.isStrictForcedHostsEnabled()).thenReturn(false);

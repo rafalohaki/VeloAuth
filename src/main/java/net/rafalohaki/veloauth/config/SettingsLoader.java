@@ -26,6 +26,9 @@ final class SettingsLoader {
     private static final String CONFIG_KEY_AUTO_TRANSFER_DELAY_MS = "auto-transfer-delay-ms";
     private static final String CONFIG_KEY_GLOBAL_FALLBACK = "global-fallback";
     private static final String CONFIG_KEY_STRICT_FORCED_HOSTS = "strict-forced-hosts";
+    private static final List<String> CONNECTION_KEYS = List.of(
+            CONFIG_KEY_TIMEOUT_SECONDS, CONFIG_KEY_PING_TIMEOUT_MS, CONFIG_KEY_AUTO_TRANSFER_DELAY_MS,
+            CONFIG_KEY_GLOBAL_FALLBACK, CONFIG_KEY_STRICT_FORCED_HOSTS);
     // YAML field key names — not credentials. Suppressed from secret-scanning tools.
     private static final String CONFIG_KEY_DB_CREDENTIAL = "pass" + "word"; // nosemgrep
     private static final String CONFIG_KEY_SSL_CREDENTIAL = "ssl-" + "pass" + "word"; // nosemgrep
@@ -50,7 +53,7 @@ final class SettingsLoader {
         loadDatabaseSettings(config, state);
         loadCacheSettings(config, state);
         loadAuthServerSettings(config, state, logger);
-        loadConnectionSettings(config, state);
+        loadConnectionSettings(config, state, logger);
         loadSecuritySettings(config, state);
         loadPremiumSettings(config, state, logger);
         loadFloodgateSettings(config, state);
@@ -268,8 +271,9 @@ final class SettingsLoader {
         return YamlParserUtils.getString(section, key, defaultValue);
     }
 
-    private static void loadConnectionSettings(Map<String, Object> config, Builder state) {
+    private static void loadConnectionSettings(Map<String, Object> config, Builder state, Logger logger) {
         Map<String, Object> connection = mapSectionOrEmpty(config, "connection", "connection");
+        warnAboutUnknownConnectionKeys(connection, logger);
         if (!connection.isEmpty()) {
             state.connectionTimeoutSeconds = YamlParserUtils.getInt(connection,
                     CONFIG_KEY_TIMEOUT_SECONDS, state.connectionTimeoutSeconds);
@@ -283,10 +287,24 @@ final class SettingsLoader {
     }
 
     /**
+     * A key under {@code connection} that no setting reads is most likely a misspelled one. It is
+     * ignored like anywhere else in the configuration, but said out loud: a misspelled routing
+     * flag would otherwise leave the operator convinced that routing is restricted.
+     */
+    private static void warnAboutUnknownConnectionKeys(Map<String, Object> connection, Logger logger) {
+        for (String key : connection.keySet()) {
+            if (!CONNECTION_KEYS.contains(key)) {
+                logger.warn("Unknown key 'connection.{}' is ignored; known keys are {}",
+                        key, String.join(", ", CONNECTION_KEYS));
+            }
+        }
+    }
+
+    /**
      * Boolean routing flag under {@code connection}. A missing key keeps the default; a key that
-     * is present must hold an explicit boolean (an explicit YAML null is rejected earlier by
-     * {@link YamlStructureGuard}). Silently falling back for a typo would open the routing the
-     * operator tried to restrict, so the configuration is rejected instead.
+     * is present must hold a boolean (an explicit YAML null is rejected earlier by
+     * {@link YamlStructureGuard}). Falling back silently for a wrong value would open the routing
+     * the operator tried to restrict, so the configuration is rejected instead.
      */
     private static boolean routingFlag(Map<String, Object> connection, String key, boolean defaultValue) {
         if (!connection.containsKey(key)) {
@@ -296,7 +314,8 @@ final class SettingsLoader {
         if (value instanceof Boolean bool) {
             return bool;
         }
-        throw new IllegalArgumentException("connection." + key + " must be true or false, got: " + value);
+        throw new IllegalArgumentException("connection." + key + " must be true or false, got: "
+                + value + " (" + value.getClass().getSimpleName() + ")");
     }
 
     private static void loadSecuritySettings(Map<String, Object> config, Builder state) {
