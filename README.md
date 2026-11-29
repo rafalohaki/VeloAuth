@@ -341,8 +341,8 @@ premium:
 
 Upgraded files are not rewritten to add `auto-transfer-delay-ms`; when it is absent, 1.5 still uses
 the new 1500 ms default. The same holds for `connection.global-fallback` and
-`connection.strict-forced-hosts`: without them, routing works as described above. Connection tuning
-is restart-scoped, so changing it requires a full proxy restart rather than `/vauth reload`.
+`connection.strict-forced-hosts`: without them, routing works as described above. Connection
+tuning is restart-scoped, so changing it requires a full proxy restart rather than `/vauth reload`.
 
 Player-facing messages use the Minecraft client language when `detect-client-language` is
 enabled and a locale is available. Missing translations fall back to `language`, then English.
