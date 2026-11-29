@@ -68,7 +68,8 @@ public class AuthCache {
                 config.sessionTimeoutMinutes() > 0 ? config.sessionTimeoutMinutes() : 60,
                 messages);
 
-        this.maintenance = new CacheMaintenance(logger, messages, settings,
+        this.maintenance = new CacheMaintenance(
+                new CacheMaintenance.Reporting(messages, logger), settings,
                 authorizedPlayerCache, premiumStatusCache, bruteForceTracker, sessionManager, config);
 
         if (logger.isDebugEnabled()) {
