@@ -2,6 +2,7 @@ package net.rafalohaki.veloauth.command;
 
 import com.velocitypowered.api.proxy.Player;
 import net.rafalohaki.veloauth.database.DatabaseManager;
+import net.rafalohaki.veloauth.lifecycle.ConnectionLifecycleRegistry;
 import net.rafalohaki.veloauth.model.CachedAuthUser;
 import net.rafalohaki.veloauth.model.RegisteredPlayer;
 import net.rafalohaki.veloauth.util.PlayerAddressUtils;
@@ -41,15 +42,11 @@ final class PostAuthFlow {
         DatabaseManager.DbResult<Boolean> premiumResult =
                 ctx.checkPremiumStatus(authContext.username(), authContext.player(),
                         "Premium status check during " + operationName, connectionOperation);
-        if (premiumResult.isDatabaseError()) {
-            return false;
-        }
-        if (!ctx.isConnectionCurrent(connectionOperation)) {
+        if (premiumResult.isDatabaseError() || !ctx.isConnectionCurrent(connectionOperation)) {
             return false;
         }
 
         boolean isPremium = Boolean.TRUE.equals(premiumResult.getValue());
-
         // Offline auth paths (/login and /register) prove only password ownership for the
         // offline backend UUID. They must never persist or cache a resolver-sourced Mojang UUID
         // as authoritative premium identity. Reuse only an already-stored AUTH.PREMIUMUUID,
@@ -57,34 +54,50 @@ final class PostAuthFlow {
         CachedAuthUser cachedUser = CachedAuthUser.fromRegisteredPlayer(
                 player, isPremium, storedPremiumUuid(player, isPremium));
 
-        Player p = authContext.player();
-        boolean authorized = ctx.runIfConnectionCurrent(connectionOperation, () -> {
-            ctx.authCache().authorize(p.getUniqueId(), cachedUser, authContext.username(),
-                    PlayerAddressUtils.getPlayerIp(p));
-            ctx.resetSecurityCounters(authContext.playerAddress(), authContext.username());
-            // Cancel the auth-server timeout: player has successfully authenticated.
-            ctx.plugin().getAuthTimeoutScheduler().cancel(p.getUniqueId());
-        });
-        if (!authorized) {
+        if (!authorizePlayer(ctx, authContext, cachedUser, connectionOperation)) {
             return false;
         }
-
         if (ctx.logger().isDebugEnabled()) {
             ctx.logger().debug(AUTH_MARKER, "Player {} {} successfully from IP {}",
-                    authContext.username(), operationName, PlayerAddressUtils.getPlayerIp(p));
+                    authContext.username(), operationName,
+                    PlayerAddressUtils.getPlayerIp(authContext.player()));
         }
+        return transferToBackend(ctx, authContext, player, operationName);
+    }
 
-        if (!ctx.isConnectionCurrent(connectionOperation)) {
+    /** Authorizes the connection and cancels its auth-server timeout while it is still current. */
+    private static boolean authorizePlayer(CommandContext ctx, AuthenticationContext authContext,
+                                           CachedAuthUser cachedUser,
+                                           ConnectionLifecycleRegistry.Operation operation) {
+        Player connectingPlayer = authContext.player();
+        return ctx.runIfConnectionCurrent(operation, () -> {
+            ctx.authCache().authorize(connectingPlayer.getUniqueId(), cachedUser,
+                    authContext.username(), PlayerAddressUtils.getPlayerIp(connectingPlayer));
+            ctx.resetSecurityCounters(authContext.playerAddress(), authContext.username());
+            // Cancel the auth-server timeout: player has successfully authenticated.
+            ctx.plugin().getAuthTimeoutScheduler().cancel(connectingPlayer.getUniqueId());
+        });
+    }
+
+    /**
+     * Transfers the player to a backend. A hard transfer failure rolls the authorization back so
+     * the next /login attempt does not skip auth on a stale cache entry; success clears any
+     * lingering CONFLICT_MODE so the next connection runs full UUID verification.
+     */
+    private static boolean transferToBackend(
+            CommandContext ctx, AuthenticationContext authContext,
+            RegisteredPlayer player, String operationName) {
+        var operation = authContext.connectionOperation();
+        Player connectingPlayer = authContext.player();
+        if (!ctx.isConnectionCurrent(operation)) {
             return false;
         }
-        boolean transferred = ctx.plugin().getConnectionManager().transferToBackend(p);
-        if (!transferred) {
-            // Hard transfer failure: roll back authorization so the next /login attempt
-            // does not skip auth on a stale cache entry. Background retry path returns true,
-            // so reaching this branch means a real error (connection cancelled, retry limit, etc.).
-            ctx.runIfConnectionCurrent(connectionOperation, () -> {
-                ctx.authCache().removeAuthorizedPlayer(p.getUniqueId());
-                ctx.authCache().endSession(p.getUniqueId());
+        if (!ctx.plugin().getConnectionManager().transferToBackend(connectingPlayer)) {
+            // The background retry path returns true, so a failure here means a real error
+            // (connection cancelled, retry limit, etc.).
+            ctx.runIfConnectionCurrent(operation, () -> {
+                ctx.authCache().removeAuthorizedPlayer(connectingPlayer.getUniqueId());
+                ctx.authCache().endSession(connectingPlayer.getUniqueId());
             });
             if (ctx.logger().isWarnEnabled()) {
                 ctx.logger().warn(AUTH_MARKER,
@@ -93,21 +106,19 @@ final class PostAuthFlow {
             }
             return false;
         }
-        if (!ctx.isConnectionCurrent(connectionOperation)) {
+        if (!ctx.isConnectionCurrent(operation)) {
             return false;
         }
-
-        // Successful offline auth: clear any lingering CONFLICT_MODE so the next connection
-        // runs full UUID verification. Without this, a single conflict mark would relax UUID
-        // verification forever (the pre-1.3.3 hole). Persistence happens asynchronously with
-        // one retry; ConflictModeService restores the in-memory state if both saves fail.
+        // Without this, a single conflict mark would relax UUID verification forever
+        // (the pre-1.3.3 hole). Persistence happens asynchronously with one retry;
+        // ConflictModeService restores the in-memory state if both saves fail.
         ctx.conflictModeService().clearIfPresent(player, operationName)
                 .exceptionally(throwable -> {
                     ctx.logger().error(AUTH_MARKER,
                             "Unexpected conflict-state cleanup failure for {} after {}",
                             authContext.username(), operationName, throwable);
                     return false;
-        });
+                });
         return true;
     }
 
