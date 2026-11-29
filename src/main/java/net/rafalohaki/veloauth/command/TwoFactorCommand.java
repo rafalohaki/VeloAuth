@@ -147,9 +147,8 @@ class TwoFactorCommand implements SimpleCommand {
         if (dbPlayer == null) {
             return;
         }
-        if (hasTotp(dbPlayer)) {
-            sendIfCurrent(operation, () -> player.sendMessage(ctx.playerComponent(
-                    player, "2fa.setup.already_enabled", NamedTextColor.YELLOW)));
+        if (sendTotpEnabledNotice(player, dbPlayer, operation,
+                "2fa.setup.already_enabled", NamedTextColor.YELLOW)) {
             return;
         }
 
@@ -273,14 +272,8 @@ class TwoFactorCommand implements SimpleCommand {
 
         ctx.runIfConnectionCurrent(operation, () -> {
             ctx.pendingTotpStore().invalidate(player.getUniqueId());
-            emit(AuditEventType.TWO_FACTOR_ENABLED, dbPlayer.getNickname(),
-                    PlayerAddressUtils.getPlayerIp(player), null);
-            player.sendMessage(ctx.playerComponent(
-                    player, "2fa.verify.setup_success", NamedTextColor.GREEN));
-            if (ctx.logger().isInfoEnabled()) {
-                ctx.logger().info(AUTH_MARKER, "Player {} enabled 2FA from IP {}",
-                        dbPlayer.getNickname(), PlayerAddressUtils.getPlayerIp(player));
-            }
+            announceTotpChange(player, dbPlayer.getNickname(), AuditEventType.TWO_FACTOR_ENABLED,
+                    null, "2fa.verify.setup_success", "Player {} enabled 2FA from IP {}");
         });
     }
 
@@ -377,16 +370,10 @@ class TwoFactorCommand implements SimpleCommand {
     private void announceTotpDisabled(
             Player player, RegisteredPlayer dbPlayer,
             ConnectionLifecycleRegistry.Operation operation) {
-        ctx.runIfConnectionCurrent(operation, () -> {
-            emit(AuditEventType.TWO_FACTOR_DISABLED, dbPlayer.getNickname(),
-                    PlayerAddressUtils.getPlayerIp(player), "self-disable");
-            player.sendMessage(ctx.playerComponent(
-                    player, "2fa.disable.success", NamedTextColor.GREEN));
-            if (ctx.logger().isInfoEnabled()) {
-                ctx.logger().info(AUTH_MARKER, "Player {} disabled 2FA from IP {}",
-                        dbPlayer.getNickname(), PlayerAddressUtils.getPlayerIp(player));
-            }
-        });
+        ctx.runIfConnectionCurrent(operation, () ->
+                announceTotpChange(player, dbPlayer.getNickname(), AuditEventType.TWO_FACTOR_DISABLED,
+                        "self-disable", "2fa.disable.success",
+                        "Player {} disabled 2FA from IP {}"));
     }
 
     private boolean saveTotpChange(
@@ -443,13 +430,12 @@ class TwoFactorCommand implements SimpleCommand {
         if (dbPlayer == null) {
             return;
         }
-        if (hasTotp(dbPlayer)) {
-            sendIfCurrent(operation, () -> player.sendMessage(
-                    ctx.playerComponent(player, "2fa.status.enabled", NamedTextColor.GREEN)));
-        } else {
-            sendIfCurrent(operation, () -> player.sendMessage(
-                    ctx.playerComponent(player, "2fa.status.disabled", NamedTextColor.GRAY)));
+        if (sendTotpEnabledNotice(player, dbPlayer, operation,
+                "2fa.status.enabled", NamedTextColor.GREEN)) {
+            return;
         }
+        sendIfCurrent(operation, () -> player.sendMessage(
+                ctx.playerComponent(player, "2fa.status.disabled", NamedTextColor.GRAY)));
     }
 
     // ===== helpers =====
@@ -554,6 +540,28 @@ class TwoFactorCommand implements SimpleCommand {
         ctx.authCache().registerFailedLogin(PlayerAddressUtils.getPlayerAddress(player), nickname);
         emit(AuditEventType.TWO_FACTOR_VERIFY_FAIL, nickname,
                 PlayerAddressUtils.getPlayerIp(player), details);
+    }
+
+    private void announceTotpChange(Player player, String nickname, AuditEventType type,
+                                    String details, String messageKey, String logMessage) {
+        emit(type, nickname, PlayerAddressUtils.getPlayerIp(player), details);
+        player.sendMessage(ctx.playerComponent(player, messageKey, NamedTextColor.GREEN));
+        if (ctx.logger().isInfoEnabled()) {
+            ctx.logger().info(AUTH_MARKER, logMessage, nickname,
+                    PlayerAddressUtils.getPlayerIp(player));
+        }
+    }
+
+    private boolean sendTotpEnabledNotice(
+            Player player, RegisteredPlayer dbPlayer,
+            ConnectionLifecycleRegistry.Operation operation,
+            String messageKey, NamedTextColor color) {
+        if (!hasTotp(dbPlayer)) {
+            return false;
+        }
+        sendIfCurrent(operation, () -> player.sendMessage(ctx.playerComponent(
+                player, messageKey, color)));
+        return true;
     }
 
     private static boolean hasTotp(RegisteredPlayer player) {

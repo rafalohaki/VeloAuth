@@ -1,20 +1,16 @@
 package net.rafalohaki.veloauth.integration;
 
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
-import org.geysermc.mcprotocollib.auth.GameProfile;
-import org.geysermc.mcprotocollib.network.ClientSession;
+import net.rafalohaki.veloauth.testsupport.ProxyClientITSupport;
+import net.rafalohaki.veloauth.testsupport.ProxyClientTestSupport;
 import org.geysermc.mcprotocollib.network.Session;
 import org.geysermc.mcprotocollib.network.event.session.ConnectedEvent;
 import org.geysermc.mcprotocollib.network.event.session.DisconnectedEvent;
 import org.geysermc.mcprotocollib.network.event.session.PacketErrorEvent;
 import org.geysermc.mcprotocollib.network.event.session.SessionAdapter;
-import org.geysermc.mcprotocollib.network.factory.ClientNetworkSessionFactory;
 import org.geysermc.mcprotocollib.network.packet.Packet;
-import org.geysermc.mcprotocollib.protocol.MinecraftProtocol;
 import org.geysermc.mcprotocollib.protocol.packet.ingame.clientbound.ClientboundSystemChatPacket;
 import org.geysermc.mcprotocollib.protocol.packet.ingame.serverbound.ServerboundChatCommandPacket;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 import java.util.UUID;
@@ -30,28 +26,23 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Opt-in real external-mode journey. The owning shell script starts Velocity plus two
  * checksum-pinned NanoLimbo processes so auth and backend connections are distinguishable.
  */
-class VelocityExternalJourneyIT {
+class VelocityExternalJourneyIT extends ProxyClientITSupport {
 
     private static final PlainTextComponentSerializer PLAIN = PlainTextComponentSerializer.plainText();
     private static final int CONNECT_TIMEOUT_SECONDS = 20;
     private static final int TRANSFER_TIMEOUT_SECONDS = 30;
 
-    private ClientSession client;
-
-    @AfterEach
-    void disconnectClient() {
-        if (client != null && client.isConnected()) {
-            client.disconnect("external journey complete");
-        }
+    @Override
+    protected String disconnectReason() {
+        return "external journey complete";
     }
 
     @Test
     @SuppressWarnings("PMD.UnitTestShouldIncludeAssert") // Phase helpers own the journey assertions.
     void crackedPlayerCompletesRegisterLogoutLoginAndSessionReconnectJourney() throws Exception {
-        String host = System.getProperty("veloauth.external.host");
-        Assumptions.assumeTrue(host != null && !host.isBlank(),
-                "Run through scripts/test-velocity-external.sh");
-        int port = Integer.getInteger("veloauth.external.port", 25565);
+        ProxyClientTestSupport.OptInServer server = ProxyClientTestSupport.requireOptInServer(
+                "veloauth.external.host", "veloauth.external.port",
+                "scripts/test-velocity-external.sh");
         String username = requiredProperty("veloauth.external.username");
         String password = requiredProperty("veloauth.external.password");
         String authMarker = requiredProperty("veloauth.external.auth-marker");
@@ -60,7 +51,8 @@ class VelocityExternalJourneyIT {
         UUID playerId = UUID.nameUUIDFromBytes(("OfflinePlayer:" + username)
                 .getBytes(java.nio.charset.StandardCharsets.UTF_8));
 
-        JourneyConnection connection = connect(host, port, playerId, username, authMarker, backendMarker);
+        JourneyConnection connection = connect(server.host(), server.port(), playerId, username,
+                authMarker, backendMarker);
         switch (phase) {
             case "register" -> exerciseRegistration(connection, password);
             case "login" -> exerciseLogin(connection, password);
@@ -70,45 +62,57 @@ class VelocityExternalJourneyIT {
     }
 
     private void exerciseRegistration(JourneyConnection connection, String password) throws InterruptedException {
-        assertTrue(connection.authReached().await(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS),
-                () -> "A new cracked player must reach auth; state=" + connection.connectionFailure().get());
-        assertFalse(connection.backendBeforeCredentials().get(),
+        beginAuthenticatedPhase(connection, "A new cracked player must reach auth; state=",
                 "An unauthenticated cracked player must never reach a backend first");
-        connection.credentialsSent().set(true);
         client.send(new ServerboundChatCommandPacket("register " + password + " " + password));
-        assertTrue(connection.backendReached().await(TRANSFER_TIMEOUT_SECONDS, TimeUnit.SECONDS),
+        assertBackendReached(connection,
                 "Successful /register must transfer the same real connection to a backend");
         assertTrue(client.isConnected(), "The registered player must remain connected on the backend");
         client.send(new ServerboundChatCommandPacket("logout"));
-        assertTrue(connection.disconnected().await(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS),
-                "/logout must terminate the concrete proxy connection");
+        assertDisconnected(connection, "/logout must terminate the concrete proxy connection");
     }
 
     private void exerciseLogin(JourneyConnection connection, String password) throws InterruptedException {
-        assertTrue(connection.authReached().await(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS),
-                () -> "Reconnect after /logout must reach auth; state=" + connection.connectionFailure().get());
-        assertFalse(connection.backendBeforeCredentials().get(),
+        beginAuthenticatedPhase(connection, "Reconnect after /logout must reach auth; state=",
                 "Logout must prevent session resurrection before /login");
-        connection.credentialsSent().set(true);
-        client.send(new ServerboundChatCommandPacket("login " + password));
-        assertTrue(connection.backendReached().await(TRANSFER_TIMEOUT_SECONDS, TimeUnit.SECONDS),
-                "Successful /login must transfer the player to a backend");
-        assertTrue(client.isConnected(), "The logged-in player must remain connected on the backend");
+        loginAndAssertReached(connection, password,
+                "Successful /login must transfer the player to a backend",
+                "The logged-in player must remain connected on the backend");
         client.disconnect("exercise connection-bound session cleanup");
-        assertTrue(connection.disconnected().await(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS),
-                "The proxy must observe the deliberate reconnect boundary");
+        assertDisconnected(connection, "The proxy must observe the deliberate reconnect boundary");
     }
 
     private void exerciseReconnect(JourneyConnection connection, String password) throws InterruptedException {
-        assertTrue(connection.authReached().await(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS),
-                () -> "A normal reconnect must return to auth; state=" + connection.connectionFailure().get());
-        assertFalse(connection.backendBeforeCredentials().get(),
+        beginAuthenticatedPhase(connection, "A normal reconnect must return to auth; state=",
                 "Connection-bound authorization must not survive disconnect");
-        connection.credentialsSent().set(true);
+        loginAndAssertReached(connection, password,
+                "A fresh /login after reconnect must return the player to the backend",
+                "The reauthenticated player must remain connected");
+    }
+
+    private void loginAndAssertReached(JourneyConnection connection, String password,
+            String backendMessage, String connectedMessage) throws InterruptedException {
         client.send(new ServerboundChatCommandPacket("login " + password));
-        assertTrue(connection.backendReached().await(TRANSFER_TIMEOUT_SECONDS, TimeUnit.SECONDS),
-                "A fresh /login after reconnect must return the player to the backend");
-        assertTrue(client.isConnected(), "The reauthenticated player must remain connected");
+        assertBackendReached(connection, backendMessage);
+        assertTrue(client.isConnected(), connectedMessage);
+    }
+
+    private void beginAuthenticatedPhase(JourneyConnection connection, String authFailurePrefix,
+            String backendGuardMessage) throws InterruptedException {
+        assertTrue(connection.authReached().await(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS),
+                () -> authFailurePrefix + connection.connectionFailure().get());
+        assertFalse(connection.backendBeforeCredentials().get(), backendGuardMessage);
+        connection.credentialsSent().set(true);
+    }
+
+    private void assertBackendReached(JourneyConnection connection, String message)
+            throws InterruptedException {
+        assertTrue(connection.backendReached().await(TRANSFER_TIMEOUT_SECONDS, TimeUnit.SECONDS), message);
+    }
+
+    private void assertDisconnected(JourneyConnection connection, String message)
+            throws InterruptedException {
+        assertTrue(connection.disconnected().await(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS), message);
     }
 
     private JourneyConnection connect(String host, int port, UUID playerId, String username,
@@ -120,12 +124,7 @@ class VelocityExternalJourneyIT {
         AtomicBoolean credentialsSent = new AtomicBoolean();
         AtomicBoolean backendBeforeCredentials = new AtomicBoolean();
         AtomicReference<String> connectionFailure = new AtomicReference<>("no connection event received");
-        MinecraftProtocol protocol = new MinecraftProtocol(new GameProfile(playerId, username), null);
-        client = ClientNetworkSessionFactory.factory()
-                .setAddress(host, port)
-                .setProtocol(protocol)
-                .setPacketHandlerExecutor(Runnable::run)
-                .create();
+        client = ProxyClientTestSupport.createClient(host, port, playerId, username);
         client.addListener(new SessionAdapter() {
             @Override
             public void connected(ConnectedEvent event) {

@@ -495,11 +495,8 @@ public class PremiumResolverService {
             return null;
         }
         PremiumResolution offline = nonMojang.get(0);
-        if (logger.isDebugEnabled()) {
-            logger.debug(PREMIUM_MARKER,
-                    "[PARALLEL] {} resolved as OFFLINE by mirror quorum ({} resolvers agreed)",
-                    trimmed, nonMojang.size());
-        }
+        debug("[PARALLEL] {} resolved as OFFLINE by mirror quorum ({} resolvers agreed)",
+                trimmed, nonMojang.size());
         return offline;
     }
 
@@ -677,10 +674,14 @@ public class PremiumResolverService {
     }
 
     private PremiumResolution logMemoryCacheHit(String trimmed, PremiumResolution cached) {
-        if (logger.isDebugEnabled()) {
-            logger.debug(PREMIUM_MARKER, "[PremiumResolver] memory cache hit {} -> {}", trimmed, cached.status());
-        }
+        debug("[PremiumResolver] memory cache hit {} -> {}", trimmed, cached.status());
         return cached;
+    }
+
+    private void debug(String format, Object... arguments) {
+        if (logger.isDebugEnabled()) {
+            logger.debug(PREMIUM_MARKER, format, arguments);
+        }
     }
 
     private PremiumResolution resolveFromDatabaseCache(String trimmed, String cacheKey) {

@@ -50,13 +50,8 @@ public final class DatabaseErrorHandler {
     public static boolean handleError(
             DbResult<?> result, Player player, String operation, Logger logger, Messages messages,
             Settings settings, java.util.function.Consumer<Component> messageSender) {
-        if (!result.isDatabaseError()) {
-            return false;
-        }
-        return handleErrorCore(result, player.getUsername(), operation, logger,
-                () -> playerMessage(player, settings, messages, DEFAULT_ERROR_KEY,
-                        NamedTextColor.RED),
-                messageSender);
+        return handleError(result, player.getUsername(), operation, logger, messages,
+                settings, player, messageSender);
     }
 
     /**

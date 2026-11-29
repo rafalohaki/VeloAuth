@@ -80,6 +80,7 @@ public class AuthListener {
     private static final Marker AUTH_MARKER = MarkerFactory.getMarker("AUTH");
     private static final Marker SECURITY_MARKER = MarkerFactory.getMarker("SECURITY");
     private static final Marker PREMIUM_MARKER = MarkerFactory.getMarker("PREMIUM");
+    private static final Duration PENDING_LOGIN_TTL = Duration.ofSeconds(30);
     private static final String MSG_CONNECTION_ERROR_DATABASE = "connection.error.database";
     private static final String MSG_CONNECTION_ERROR_GENERIC = "connection.error.generic";
     private static final String MSG_CONNECTION_ERROR_NO_SERVERS = "connection.error.no_servers";
@@ -89,13 +90,13 @@ public class AuthListener {
     // The TTL remains a bounded fallback for connections that never finish cleanly.
     private final Cache<String, PendingLoginAttempt> pendingLogins = Caffeine.newBuilder()
             .maximumSize(10_000)
-            .expireAfterWrite(Duration.ofSeconds(30))
+            .expireAfterWrite(PENDING_LOGIN_TTL)
             .build();
 
     /** Fail-secure hand-off from GameProfileRequestEvent to LoginEvent. */
     private final Cache<String, Boolean> rejectedProfileBindings = Caffeine.newBuilder()
             .maximumSize(10_000)
-            .expireAfterWrite(Duration.ofSeconds(30))
+            .expireAfterWrite(PENDING_LOGIN_TTL)
             .build();
 
     private final VeloAuth plugin;
@@ -380,9 +381,7 @@ public class AuthListener {
     private boolean validatePluginInitialized(PreLoginEvent event, String username) {
         if (!plugin.isInitialized()) {
             logger.warn("STARTUP BLOCK: Player {} tried to connect before VeloAuth fully initialized - PreLogin block", username);
-            event.setResult(PreLoginEvent.PreLoginComponentResult.denied(localizedOrFallback(
-                    "system.starting", "VeloAuth is starting. Please wait.", NamedTextColor.RED)));
-            return false;
+            return denyPreLogin(event, "system.starting", "VeloAuth is starting. Please wait.");
         }
         return true;
     }
@@ -390,11 +389,15 @@ public class AuthListener {
     private boolean validateHandlerInitialized(PreLoginEvent event, String username) {
         if (preLoginHandler == null) {
             logger.error("CRITICAL: PreLoginHandler is null during event processing for player {}", username);
-            event.setResult(PreLoginEvent.PreLoginComponentResult.denied(localizedOrFallback(
-                    "system.init_error", "System initialization error.", NamedTextColor.RED)));
-            return false;
+            return denyPreLogin(event, "system.init_error", "System initialization error.");
         }
         return true;
+    }
+
+    private boolean denyPreLogin(PreLoginEvent event, String key, String fallback) {
+        event.setResult(PreLoginEvent.PreLoginComponentResult.denied(
+                localizedOrFallback(key, fallback, NamedTextColor.RED)));
+        return false;
     }
 
     private boolean validateUsername(PreLoginEvent event, String username) {

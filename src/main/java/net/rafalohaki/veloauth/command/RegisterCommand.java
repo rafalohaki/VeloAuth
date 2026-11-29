@@ -1,7 +1,6 @@
 package net.rafalohaki.veloauth.command;
 
 import at.favre.lib.crypto.bcrypt.BCrypt;
-import com.velocitypowered.api.command.SimpleCommand;
 import com.velocitypowered.api.proxy.Player;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.rafalohaki.veloauth.audit.AuditEventType;
@@ -14,8 +13,6 @@ import net.rafalohaki.veloauth.util.PlayerAddressUtils;
 
 import java.net.InetAddress;
 import java.util.concurrent.CompletionException;
-import org.slf4j.Marker;
-import org.slf4j.MarkerFactory;
 
 /**
  * Handles the /register command.
@@ -24,15 +21,10 @@ import org.slf4j.MarkerFactory;
  * This command is hidden from players who are already authenticated
  * and not on the auth server (via {@link #hasPermission}).
  */
-class RegisterCommand implements SimpleCommand {
-
-    private static final String ERROR_DATABASE_QUERY = "error.database.query";
-    private static final Marker DB_MARKER = MarkerFactory.getMarker("DATABASE");
-
-    private final CommandContext ctx;
+class RegisterCommand extends AbstractPasswordCommand {
 
     RegisterCommand(CommandContext ctx) {
-        this.ctx = ctx;
+        super(ctx, "auth.register.usage", 0, true);
     }
 
     @Override
@@ -41,34 +33,16 @@ class RegisterCommand implements SimpleCommand {
     }
 
     @Override
-    @SuppressWarnings("FutureReturnValueIgnored")
-    public void execute(Invocation invocation) {
-        CommandHelper.CommandInputs inputs = CommandHelper.requirePlayerAndArgs(
-                invocation, ctx.messages(), ctx.settings(), 2, "auth.register.usage");
-        if (inputs == null) {
-            return;
-        }
-        Player player = inputs.player();
-        String password = inputs.args()[0];
-        String confirmPassword = inputs.args()[1];
-        var passwordSettings = ctx.settings().captureOperationSettings().password();
-
-        if (!CommandHelper.requireValidPassword(player, password, ctx.settings(), ctx.messages())
-                || !CommandHelper.requirePasswordsMatch(
-                        player, password, confirmPassword, ctx.settings(), ctx.messages())) {
-            return;
-        }
-
-        ConnectionLifecycleRegistry.Operation operation = ctx.captureConnectionOperation(player);
-        if (operation == null) {
-            return;
-        }
+    void beginPasswordFlow(
+            Player player, String password, String confirmPassword,
+            Settings.PasswordSettings passwordSettings,
+            ConnectionLifecycleRegistry.Operation operation) {
         var commitPermit = new DatabaseManager.RegistrationCommitPermit();
         ctx.runRegistrationCommandWithTimeout(
                 player, operation, commitPermit,
                 () -> processRegistration(
                         player, password, operation, passwordSettings, commitPermit),
-                ERROR_DATABASE_QUERY);
+                CommandHelper.ERROR_DATABASE_QUERY);
     }
 
     private void processRegistration(
@@ -99,7 +73,7 @@ class RegisterCommand implements SimpleCommand {
         } catch (CompletionException e) {
             if (commitPermit.tryCompleteWithoutCommit()
                     || !commitPermit.isCancelled()) {
-                ctx.logger().error(DB_MARKER,
+                ctx.logger().error(CommandHelper.DB_MARKER,
                         "Database error during registration for player {}",
                         player.getUsername(), e);
                 ctx.runIfConnectionCurrent(
@@ -125,7 +99,7 @@ class RegisterCommand implements SimpleCommand {
         if (playerAddress != null || passwordSettings.ipLimitRegistrations() <= 0) {
             return true;
         }
-        ctx.logger().warn(DB_MARKER,
+        ctx.logger().warn(CommandHelper.DB_MARKER,
                 "Refusing registration of {} — cannot resolve remote IP (ip-limit-registrations enabled)",
                 player.getUsername());
         ctx.completeRegistrationWithoutCommit(

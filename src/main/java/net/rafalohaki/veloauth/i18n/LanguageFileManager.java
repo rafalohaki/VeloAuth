@@ -154,12 +154,27 @@ public final class LanguageFileManager {
     }
 
     /**
+     * Opens a bundled language file, logging a standard diagnostic when the resource is absent.
+     * Callers keep their own early return so the log level/message stays method-specific.
+     */
+    private InputStream openBundledLanguageFile(String filename, boolean required) {
+        InputStream stream = getClass().getResourceAsStream(LANG_RESOURCE_PATH + filename);
+        if (stream == null) {
+            if (required) {
+                logger.error("Default language file not found in JAR: {}", filename);
+            } else {
+                logger.warn("Cannot merge - JAR language file not found: {}", filename);
+            }
+        }
+        return stream;
+    }
+
+    /**
      * Copies a language file from JAR to target path.
      */
     private void copyFromJar(String filename, Path targetFile) throws IOException {
-        try (InputStream is = getClass().getResourceAsStream(LANG_RESOURCE_PATH + filename)) {
+        try (InputStream is = openBundledLanguageFile(filename, true)) {
             if (is == null) {
-                logger.error("Default language file not found in JAR: {}", filename);
                 return;
             }
             Files.copy(is, targetFile);
@@ -177,9 +192,8 @@ public final class LanguageFileManager {
      * @throws IOException if merge fails
      */
     private void mergeLanguageFile(String filename, Path targetFile) throws IOException {
-        try (InputStream jarStream = getClass().getResourceAsStream(LANG_RESOURCE_PATH + filename)) {
+        try (InputStream jarStream = openBundledLanguageFile(filename, false)) {
             if (jarStream == null) {
-                logger.warn("Cannot merge - JAR language file not found: {}", filename);
                 return;
             }
 
@@ -412,23 +426,7 @@ public final class LanguageFileManager {
      * non-whitespace character determines key/value separation, which is the {@code =} we write).
      */
     static String escapePropertyValue(String value) {
-        if (value == null) {
-            return "";
-        }
-        StringBuilder sb = new StringBuilder(value.length() + 4);
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            String controlEscape = controlEscape(c);
-            if (controlEscape != null) {
-                sb.append(controlEscape);
-            } else if (c == ' ' && i == 0) {
-                // Leading space in a value must be escaped to survive Properties.load.
-                sb.append("\\ ");
-            } else {
-                sb.append(c);
-            }
-        }
-        return sb.toString();
+        return escapeProperty(value, (c, i) -> c == ' ' && i == 0 ? "\\ " : null);
     }
 
     /**
@@ -437,22 +435,34 @@ public final class LanguageFileManager {
      * but this guards against future renames into more exotic shapes.
      */
     static String escapePropertyKey(String key) {
-        if (key == null) {
+        return escapeProperty(key, (c, i) -> isKeyDelimiter(c) ? "\\" + c : null);
+    }
+
+    private static String escapeProperty(String input, CharEscape extraEscape) {
+        if (input == null) {
             return "";
         }
-        StringBuilder sb = new StringBuilder(key.length() + 4);
-        for (int i = 0; i < key.length(); i++) {
-            char c = key.charAt(i);
+        StringBuilder sb = new StringBuilder(input.length() + 4);
+        for (int i = 0; i < input.length(); i++) {
+            char c = input.charAt(i);
             String controlEscape = controlEscape(c);
             if (controlEscape != null) {
                 sb.append(controlEscape);
-            } else if (isKeyDelimiter(c)) {
-                sb.append('\\').append(c);
             } else {
-                sb.append(c);
+                String escaped = extraEscape.escape(c, i);
+                if (escaped != null) {
+                    sb.append(escaped);
+                } else {
+                    sb.append(c);
+                }
             }
         }
         return sb.toString();
+    }
+
+    @FunctionalInterface
+    private interface CharEscape {
+        String escape(char c, int index);
     }
 
     private static String controlEscape(char c) {

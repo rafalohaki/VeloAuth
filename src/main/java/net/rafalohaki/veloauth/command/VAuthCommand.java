@@ -53,8 +53,10 @@ class VAuthCommand implements SimpleCommand {
             case "reload" -> ctx.runAsyncCommand(
                     source, () -> handleReloadCommand(source), "admin.reload.failed");
             case "cache-reset" -> handleCacheResetCommand(source, args);
-            case "stats" -> handleStatsCommand(source);
-            case "conflicts" -> handleConflictsCommand(source);
+            case "stats" -> ctx.runAsyncCommand(
+                    source, () -> processStatsCommand(source), ERROR_DATABASE_QUERY);
+            case "conflicts" -> ctx.runAsyncCommand(
+                    source, () -> processConflictsCommand(source), ERROR_DATABASE_QUERY);
             case "2fa-remove" -> handleTwoFactorRemoveCommand(source, args);
             case "report" -> handleReportCommand(source);
             default -> {
@@ -98,19 +100,13 @@ class VAuthCommand implements SimpleCommand {
     }
 
     private RegisteredPlayer findRemovableTwoFactorPlayer(CommandSource source, String nickname) {
-        DatabaseManager.DbResult<RegisteredPlayer> lookupResult;
-        try {
-            lookupResult = ctx.databaseManager().findPlayerByNickname(nickname).join();
-        } catch (CompletionException e) {
-            ctx.logger().error(DB_MARKER, "Admin 2fa-remove lookup failed for {}", nickname, e);
-            ctx.sendDatabaseErrorMessage(source);
-            return null;
-        }
-        if (ctx.handleDatabaseError(lookupResult, source, nickname, "Admin 2fa-remove lookup")) {
+        NicknameLookup lookup = lookupByNickname(source, nickname,
+                "Admin 2fa-remove lookup failed for {}", "Admin 2fa-remove lookup");
+        if (lookup.failed()) {
             return null;
         }
 
-        RegisteredPlayer registered = lookupResult.getValue();
+        RegisteredPlayer registered = lookup.player();
         if (registered == null) {
             source.sendMessage(ctx.messages().component(
                     "admin.2fa.remove.not_found", NamedTextColor.RED, nickname));
@@ -122,6 +118,22 @@ class VAuthCommand implements SimpleCommand {
             return null;
         }
         return registered;
+    }
+
+    private NicknameLookup lookupByNickname(
+            CommandSource source, String nickname, String logMessage, String operation) {
+        DatabaseManager.DbResult<RegisteredPlayer> lookupResult;
+        try {
+            lookupResult = ctx.databaseManager().findPlayerByNickname(nickname).join();
+        } catch (CompletionException e) {
+            ctx.logger().error(DB_MARKER, logMessage, nickname, e);
+            ctx.sendDatabaseErrorMessage(source);
+            return new NicknameLookup(null, true);
+        }
+        if (ctx.handleDatabaseError(lookupResult, source, nickname, operation)) {
+            return new NicknameLookup(null, true);
+        }
+        return new NicknameLookup(lookupResult.getValue(), false);
     }
 
     private boolean saveTwoFactorRemoval(
@@ -175,10 +187,6 @@ class VAuthCommand implements SimpleCommand {
         }
     }
 
-    private void handleConflictsCommand(CommandSource source) {
-        ctx.runAsyncCommand(source, () -> processConflictsCommand(source), ERROR_DATABASE_QUERY);
-    }
-
     private void handleCacheResetCommand(CommandSource source, String[] args) {
         if (args.length == 2) {
             String nickname = args[1];
@@ -187,10 +195,6 @@ class VAuthCommand implements SimpleCommand {
             ctx.authCache().clearAll();
             source.sendMessage(ctx.messages().component("admin.cache_reset.success", NamedTextColor.GREEN));
         }
-    }
-
-    private void handleStatsCommand(CommandSource source) {
-        ctx.runAsyncCommand(source, () -> processStatsCommand(source), ERROR_DATABASE_QUERY);
     }
 
     private void handleReportCommand(CommandSource source) {
@@ -224,13 +228,16 @@ class VAuthCommand implements SimpleCommand {
     }
 
     private void sendAdminHelp(CommandSource source) {
-        source.sendMessage(ctx.messages().component("admin.help.header", NamedTextColor.YELLOW));
-        source.sendMessage(ctx.messages().component("admin.help.reload", NamedTextColor.YELLOW));
-        source.sendMessage(ctx.messages().component("admin.help.cache", NamedTextColor.YELLOW));
-        source.sendMessage(ctx.messages().component("admin.help.stats", NamedTextColor.YELLOW));
-        source.sendMessage(ctx.messages().component("admin.help.conflicts", NamedTextColor.YELLOW));
-        source.sendMessage(ctx.messages().component("admin.help.2fa_remove", NamedTextColor.YELLOW));
-        source.sendMessage(ctx.messages().component("admin.help.report", NamedTextColor.YELLOW));
+        sendMessages(source, NamedTextColor.YELLOW,
+                "admin.help.header", "admin.help.reload", "admin.help.cache",
+                "admin.help.stats", "admin.help.conflicts", "admin.help.2fa_remove",
+                "admin.help.report");
+    }
+
+    private void sendMessages(CommandSource source, NamedTextColor color, String... keys) {
+        for (String key : keys) {
+            source.sendMessage(ctx.messages().component(key, color));
+        }
     }
 
     @Override
@@ -307,10 +314,9 @@ class VAuthCommand implements SimpleCommand {
 
     private void sendConflictTips(CommandSource source) {
         source.sendMessage(ValidationUtils.createWarningComponent(""));
-        source.sendMessage(ctx.messages().component("admin.conflicts.tips_header", NamedTextColor.YELLOW));
-        source.sendMessage(ctx.messages().component("admin.conflicts.tip_premium", NamedTextColor.YELLOW));
-        source.sendMessage(ctx.messages().component("admin.conflicts.tip_offline", NamedTextColor.YELLOW));
-        source.sendMessage(ctx.messages().component("admin.conflicts.tip_admin", NamedTextColor.YELLOW));
+        sendMessages(source, NamedTextColor.YELLOW,
+                "admin.conflicts.tips_header", "admin.conflicts.tip_premium",
+                "admin.conflicts.tip_offline", "admin.conflicts.tip_admin");
     }
 
     private void processSinglePlayerCacheReset(CommandSource source, String nickname) {
@@ -389,19 +395,13 @@ class VAuthCommand implements SimpleCommand {
     }
 
     private PlayerLookupResult resolveRegisteredPlayerUuid(CommandSource source, String nickname) {
-        DatabaseManager.DbResult<RegisteredPlayer> dbResult;
-        try {
-            dbResult = ctx.databaseManager().findPlayerByNickname(nickname).join();
-        } catch (CompletionException e) {
-            ctx.logger().error(DB_MARKER, "Failed to look up player {} for cache reset", nickname, e);
-            ctx.sendDatabaseErrorMessage(source);
-            return new PlayerLookupResult(null, true);
-        }
-        if (ctx.handleDatabaseError(dbResult, source, nickname, "Admin cache reset lookup")) {
+        NicknameLookup lookup = lookupByNickname(source, nickname,
+                "Failed to look up player {} for cache reset", "Admin cache reset lookup");
+        if (lookup.failed()) {
             return new PlayerLookupResult(null, true);
         }
 
-        RegisteredPlayer registeredPlayer = dbResult.getValue();
+        RegisteredPlayer registeredPlayer = lookup.player();
         if (registeredPlayer == null) {
             return new PlayerLookupResult(null, false);
         }
@@ -425,4 +425,7 @@ class VAuthCommand implements SimpleCommand {
     }
 
     private record PlayerLookupResult(UUID playerUuid, boolean handledError) {}
+
+    /** Outcome of a nickname lookup: {@code failed} means the error was already reported. */
+    private record NicknameLookup(RegisteredPlayer player, boolean failed) {}
 }

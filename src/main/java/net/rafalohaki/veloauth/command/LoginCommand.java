@@ -220,24 +220,30 @@ class LoginCommand implements SimpleCommand {
     }
 
     private void handleFailedLogin(AuthenticationContext authContext, boolean blocked) {
+        if (blocked) {
+            reportFailedLogin(authContext, true, "security.brute_force.blocked",
+                    "brute-force-blocked", "Player {} blocked for brute force from IP {}");
+        } else {
+            reportFailedLogin(authContext, false, "auth.login.incorrect_password",
+                    "wrong-password", "Failed login attempt for player {} from IP {}");
+        }
+    }
+
+    private void reportFailedLogin(
+            AuthenticationContext authContext, boolean blocked, String messageKey,
+            String auditReason, String logMessage) {
         ctx.runIfConnectionCurrent(authContext.connectionOperation(), () -> {
+            Player player = authContext.player();
+            player.sendMessage(ctx.playerComponent(player, messageKey, NamedTextColor.RED));
+            String playerIp = PlayerAddressUtils.getPlayerIp(player);
             if (blocked) {
-                authContext.player().sendMessage(ctx.playerComponent(
-                        authContext.player(), "security.brute_force.blocked", NamedTextColor.RED));
                 if (ctx.logger().isWarnEnabled()) {
-                    ctx.logger().warn("Player {} blocked for brute force from IP {}",
-                            authContext.username(), PlayerAddressUtils.getPlayerIp(authContext.player()));
+                    ctx.logger().warn(logMessage, authContext.username(), playerIp);
                 }
-                emitAudit(AuditEventType.LOGIN_FAIL, authContext, "brute-force-blocked");
-            } else {
-                authContext.player().sendMessage(ctx.playerComponent(
-                        authContext.player(), "auth.login.incorrect_password", NamedTextColor.RED));
-                if (ctx.logger().isDebugEnabled()) {
-                    ctx.logger().debug("Failed login attempt for player {} from IP {}",
-                            authContext.username(), PlayerAddressUtils.getPlayerIp(authContext.player()));
-                }
-                emitAudit(AuditEventType.LOGIN_FAIL, authContext, "wrong-password");
+            } else if (ctx.logger().isDebugEnabled()) {
+                ctx.logger().debug(logMessage, authContext.username(), playerIp);
             }
+            emitAudit(AuditEventType.LOGIN_FAIL, authContext, auditReason);
         });
     }
 
