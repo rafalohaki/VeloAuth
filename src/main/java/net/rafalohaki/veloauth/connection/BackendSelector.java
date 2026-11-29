@@ -432,30 +432,47 @@ final class BackendSelector {
         }
 
         private void recordCandidateResult(int index, boolean available) {
-            RegisteredServer selected = null;
-            boolean shouldComplete = false;
+            SelectedCandidate selection = recordUnderLock(index, available);
+            if (selection != null) {
+                completeSelection(selection);
+            }
+        }
+
+        private SelectedCandidate recordUnderLock(int index, boolean available) {
             lock.lock();
             try {
                 if (future.isDone() || results.get(index) != null) {
-                    return;
+                    return null;
                 }
                 results.set(index, available);
-                while (nextResult < candidates.size()
-                        && Boolean.FALSE.equals(results.get(nextResult))) {
-                    nextResult++;
-                }
-                if (nextResult < candidates.size()
-                        && Boolean.TRUE.equals(results.get(nextResult))) {
-                    selected = candidates.get(nextResult);
-                    shouldComplete = true;
-                }
-                if (nextResult == candidates.size()) {
-                    shouldComplete = true;
-                }
+                advancePastUnavailableCandidates();
+                return selectCandidate();
             } finally {
                 lock.unlock();
             }
-            if (shouldComplete && future.complete(Optional.ofNullable(selected)) && selected != null) {
+        }
+
+        private void advancePastUnavailableCandidates() {
+            while (nextResult < candidates.size()
+                    && Boolean.FALSE.equals(results.get(nextResult))) {
+                nextResult++;
+            }
+        }
+
+        private SelectedCandidate selectCandidate() {
+            if (nextResult < candidates.size()
+                    && Boolean.TRUE.equals(results.get(nextResult))) {
+                return new SelectedCandidate(candidates.get(nextResult));
+            }
+            if (nextResult == candidates.size()) {
+                return new SelectedCandidate(null);
+            }
+            return null;
+        }
+
+        private void completeSelection(SelectedCandidate selection) {
+            RegisteredServer selected = selection.server();
+            if (future.complete(Optional.ofNullable(selected)) && selected != null) {
                 logger.debug("Found available server: {}", selected.getServerInfo().getName());
             }
         }
@@ -463,6 +480,9 @@ final class BackendSelector {
         private CompletableFuture<Optional<RegisteredServer>> future() {
             return future;
         }
+    }
+
+    private record SelectedCandidate(RegisteredServer server) {
     }
 
     private record ForcedHostTarget(String name, RegisteredServer server) {

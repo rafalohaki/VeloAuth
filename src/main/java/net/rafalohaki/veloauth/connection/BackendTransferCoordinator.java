@@ -63,47 +63,74 @@ final class BackendTransferCoordinator {
     }
 
     private BackendTransferOutcome transfer(Player player, PlayerTransferState state) {
-        if (isStale(state) || !resetTasksIfCurrent(state, false)) {
+        if (!beginTransfer(state)) {
             return BackendTransferOutcome.REJECTED;
         }
         try {
-            Optional<RegisteredServer> backendServer =
-                    backendSelector.resolveForcedHostTarget(player, state);
-            if (backendServer.isEmpty()) {
-                backendServer = backendSelector.findAvailableBackendServer(state);
-            }
-
-            if (backendServer.isEmpty()) {
-                if (isStale(state)) {
-                    return BackendTransferOutcome.REJECTED;
-                }
-                logger.warn("No available backend servers for {} - starting background retry",
-                        player.getUsername());
-                scheduleBackendWaitRetry(player, state, 0);
-                return BackendTransferOutcome.WAITING_FOR_BACKEND;
-            }
-
-            RegisteredServer targetServer = backendServer.get();
-            String serverName = targetServer.getServerInfo().getName();
-            if (isStale(state)) {
-                return BackendTransferOutcome.REJECTED;
-            }
-
-            player.sendMessage(playerMessage(
-                    player, settings, messages, "connection.connecting", NamedTextColor.YELLOW));
-            if (logger.isDebugEnabled()) {
-                logger.debug(messages.get(
-                        "player.transfer.backend.attempt", player.getUsername(), serverName));
-            }
-            return executeBackendTransfer(player, state, targetServer, serverName);
+            return startBackendTransfer(player, state);
         } catch (RuntimeException failure) {
-            if (isStale(state)) {
-                return BackendTransferOutcome.REJECTED;
-            }
-            logger.error("Error transferring player to backend: {}", player.getUsername(), failure);
-            sendErrorMessageIfCurrent(player, state);
+            return handleBackendTransferFailure(player, state, failure);
+        }
+    }
+
+    private boolean beginTransfer(PlayerTransferState state) {
+        return !isStale(state) && resetTasksIfCurrent(state, false);
+    }
+
+    private BackendTransferOutcome startBackendTransfer(
+            Player player, PlayerTransferState state) {
+        Optional<RegisteredServer> backendServer = resolveBackendServer(player, state);
+        if (backendServer.isEmpty()) {
+            return waitForBackend(player, state);
+        }
+
+        RegisteredServer targetServer = backendServer.get();
+        String serverName = targetServer.getServerInfo().getName();
+        if (isStale(state)) {
             return BackendTransferOutcome.REJECTED;
         }
+
+        announceBackendAttempt(player, serverName);
+        return executeBackendTransfer(player, state, targetServer, serverName);
+    }
+
+    private Optional<RegisteredServer> resolveBackendServer(
+            Player player, PlayerTransferState state) {
+        Optional<RegisteredServer> backendServer =
+                backendSelector.resolveForcedHostTarget(player, state);
+        return backendServer.isEmpty()
+                ? backendSelector.findAvailableBackendServer(state)
+                : backendServer;
+    }
+
+    private BackendTransferOutcome waitForBackend(
+            Player player, PlayerTransferState state) {
+        if (isStale(state)) {
+            return BackendTransferOutcome.REJECTED;
+        }
+        logger.warn("No available backend servers for {} - starting background retry",
+                player.getUsername());
+        scheduleBackendWaitRetry(player, state, 0);
+        return BackendTransferOutcome.WAITING_FOR_BACKEND;
+    }
+
+    private void announceBackendAttempt(Player player, String serverName) {
+        player.sendMessage(playerMessage(
+                player, settings, messages, "connection.connecting", NamedTextColor.YELLOW));
+        if (logger.isDebugEnabled()) {
+            logger.debug(messages.get(
+                    "player.transfer.backend.attempt", player.getUsername(), serverName));
+        }
+    }
+
+    private BackendTransferOutcome handleBackendTransferFailure(
+            Player player, PlayerTransferState state, RuntimeException failure) {
+        if (isStale(state)) {
+            return BackendTransferOutcome.REJECTED;
+        }
+        logger.error("Error transferring player to backend: {}", player.getUsername(), failure);
+        sendErrorMessageIfCurrent(player, state);
+        return BackendTransferOutcome.REJECTED;
     }
 
     private BackendTransferOutcome executeBackendTransfer(
@@ -419,33 +446,46 @@ final class BackendTransferCoordinator {
             int attempt,
             Optional<RegisteredServer> server,
             Throwable failure) {
-        if (isStale(state) || !player.isActive() || !isPlayerOnAuthServer(player)) {
+        if (isStale(state) || !isPlayerActiveOnAuthServer(player)) {
             return;
         }
+        logBackendSelectionFailure(player, failure);
+        if (failure == null && server.isPresent()) {
+            transferToWaitedBackend(player, state, server.get());
+            return;
+        }
+        sendWaitReminderIfDue(player, state, attempt);
+        scheduleBackendWaitRetry(player, state, attempt + 1);
+    }
+
+    private void logBackendSelectionFailure(Player player, Throwable failure) {
         if (failure != null) {
             logger.warn("Backend selection failed while {} was waiting; retrying",
                     player.getUsername(), failure);
         }
-        if (failure == null && server.isPresent()) {
-            RegisteredServer target = server.get();
-            String targetName = target.getServerInfo().getName();
-            logger.info("Backend server available for {} after waiting - transferring to {}",
-                    player.getUsername(), targetName);
-            sendIfNotEmptyIfCurrent(player, state, "connection.connecting", NamedTextColor.GREEN);
-            VirtualThreadExecutorProvider.submitTask(() -> {
-                // The player may have been delivered by a newer transfer while this callback
-                // was queued; only a player still on the auth server may be sent to a backend.
-                if (!isStale(state) && player.isActive() && isPlayerOnAuthServer(player)) {
-                    executeBackendTransfer(player, state, target, targetName);
-                }
-            });
-            return;
-        }
+    }
+
+    private void transferToWaitedBackend(
+            Player player, PlayerTransferState state, RegisteredServer target) {
+        String targetName = target.getServerInfo().getName();
+        logger.info("Backend server available for {} after waiting - transferring to {}",
+                player.getUsername(), targetName);
+        sendIfNotEmptyIfCurrent(player, state, "connection.connecting", NamedTextColor.GREEN);
+        VirtualThreadExecutorProvider.submitTask(() -> {
+            // The player may have been delivered by a newer transfer while this callback
+            // was queued; only a player still on the auth server may be sent to a backend.
+            if (!isStale(state) && isPlayerActiveOnAuthServer(player)) {
+                executeBackendTransfer(player, state, target, targetName);
+            }
+        });
+    }
+
+    private void sendWaitReminderIfDue(
+            Player player, PlayerTransferState state, int attempt) {
         if (attempt % BACKEND_WAIT_REMINDER_INTERVAL == BACKEND_WAIT_REMINDER_INTERVAL - 1) {
             sendIfNotEmptyIfCurrent(
                     player, state, "connection.waiting_for_server", NamedTextColor.YELLOW);
         }
-        scheduleBackendWaitRetry(player, state, attempt + 1);
     }
 
     private void sendIfNotEmptyIfCurrent(
@@ -465,7 +505,7 @@ final class BackendTransferCoordinator {
             PlayerTransferState state,
             RegisteredServer targetServer,
             String serverName) {
-        if (isStale(state) || !player.isActive() || !isPlayerOnAuthServer(player)) {
+        if (isStale(state) || !isPlayerActiveOnAuthServer(player)) {
             return;
         }
         if (!claimBackendConnection(state)) {
@@ -474,33 +514,54 @@ final class BackendTransferCoordinator {
             return;
         }
         try {
-            if (isStale(state) || !player.isActive() || !isPlayerOnAuthServer(player)) {
-                return;
-            }
-            CompletableFuture<ConnectionRequestBuilder.Result> connection =
-                    startConnectionIfCurrent(player, state, targetServer);
-            if (connection == null) {
-                return;
-            }
-            ConnectionRequestBuilder.Result retry = connection.join();
-            if (!retry.isSuccessful()) {
-                if (isStale(state)) {
-                    return;
-                }
-                logger.warn("Retry to connect {} to {} after auth server failed: {}",
-                        player.getUsername(), serverName, KickReasonRenderer.renderPlain(retry));
-                sendErrorMessageIfCurrent(player, state);
-            }
+            executeClaimedLimboRetry(player, state, targetServer, serverName);
         } catch (CompletionException failure) {
-            if (isStale(state)) {
-                return;
-            }
-            logger.error("Error while retrying backend transfer for {}: {}",
-                    player.getUsername(), failure.getMessage(), failure);
-            sendErrorMessageIfCurrent(player, state);
+            handleLimboRetryFailure(player, state, failure);
         } finally {
             releaseBackendConnection(state);
         }
+    }
+
+    private void executeClaimedLimboRetry(
+            Player player,
+            PlayerTransferState state,
+            RegisteredServer targetServer,
+            String serverName) {
+        if (isStale(state) || !isPlayerActiveOnAuthServer(player)) {
+            return;
+        }
+        CompletableFuture<ConnectionRequestBuilder.Result> connection =
+                startConnectionIfCurrent(player, state, targetServer);
+        if (connection == null) {
+            return;
+        }
+        ConnectionRequestBuilder.Result retry = connection.join();
+        if (!retry.isSuccessful()) {
+            handleFailedLimboRetry(player, state, serverName, retry);
+        }
+    }
+
+    private void handleFailedLimboRetry(
+            Player player,
+            PlayerTransferState state,
+            String serverName,
+            ConnectionRequestBuilder.Result retry) {
+        if (isStale(state)) {
+            return;
+        }
+        logger.warn("Retry to connect {} to {} after auth server failed: {}",
+                player.getUsername(), serverName, KickReasonRenderer.renderPlain(retry));
+        sendErrorMessageIfCurrent(player, state);
+    }
+
+    private void handleLimboRetryFailure(
+            Player player, PlayerTransferState state, CompletionException failure) {
+        if (isStale(state)) {
+            return;
+        }
+        logger.error("Error while retrying backend transfer for {}: {}",
+                player.getUsername(), failure.getMessage(), failure);
+        sendErrorMessageIfCurrent(player, state);
     }
 
     private BackendTransferOutcome handleCompletionException(
@@ -603,47 +664,62 @@ final class BackendTransferCoordinator {
             if (isStale(state)) {
                 return;
             }
-            if (!player.isActive() || !isPlayerOnAuthServer(player)) {
+            if (!isPlayerActiveOnAuthServer(player)) {
                 state.timeoutRetryActive().set(false);
                 return;
             }
             if (!claimBackendConnection(state)) {
-                if (!isStale(state)) {
-                    state.timeoutRetryActive().set(false);
-                }
+                resetTimeoutRetryIfCurrent(state);
                 logger.debug("Backend transfer already active for {} - skipping timeout retry",
                         player.getUsername());
                 return;
             }
-            if (isStale(state) || !player.isActive() || !isPlayerOnAuthServer(player)) {
-                if (!isStale(state)) {
-                    state.timeoutRetryActive().set(false);
-                }
-                releaseBackendConnection(state);
-                return;
-            }
-            CompletableFuture<ConnectionRequestBuilder.Result> connection =
-                    startConnectionIfCurrent(player, state, targetServer);
-            if (connection == null) {
-                releaseBackendConnection(state);
-                return;
-            }
-            connection.whenComplete((result, failure) -> {
-                try {
-                    handleTimeoutRetryResult(player, state, serverName, result, failure);
-                } finally {
-                    releaseBackendConnection(state);
-                }
-            });
+            executeClaimedTimeoutRetry(player, state, targetServer, serverName);
         } catch (RuntimeException failure) {
             releaseBackendConnection(state);
-            if (isStale(state)) {
-                return;
-            }
-            state.timeoutRetryActive().set(false);
-            logger.error("Error scheduling retry after timeout for {}: {}",
-                    player.getUsername(), failure.getMessage());
+            handleTimeoutRetryFailure(player, state, failure);
         }
+    }
+
+    private void executeClaimedTimeoutRetry(
+            Player player,
+            PlayerTransferState state,
+            RegisteredServer targetServer,
+            String serverName) {
+        if (isStale(state) || !isPlayerActiveOnAuthServer(player)) {
+            resetTimeoutRetryIfCurrent(state);
+            releaseBackendConnection(state);
+            return;
+        }
+        CompletableFuture<ConnectionRequestBuilder.Result> connection =
+                startConnectionIfCurrent(player, state, targetServer);
+        if (connection == null) {
+            releaseBackendConnection(state);
+            return;
+        }
+        connection.whenComplete((result, failure) -> {
+            try {
+                handleTimeoutRetryResult(player, state, serverName, result, failure);
+            } finally {
+                releaseBackendConnection(state);
+            }
+        });
+    }
+
+    private void resetTimeoutRetryIfCurrent(PlayerTransferState state) {
+        if (!isStale(state)) {
+            state.timeoutRetryActive().set(false);
+        }
+    }
+
+    private void handleTimeoutRetryFailure(
+            Player player, PlayerTransferState state, RuntimeException failure) {
+        if (isStale(state)) {
+            return;
+        }
+        state.timeoutRetryActive().set(false);
+        logger.error("Error scheduling retry after timeout for {}: {}",
+                player.getUsername(), failure.getMessage());
     }
 
     private void handleTimeoutRetryResult(
@@ -690,32 +766,43 @@ final class BackendTransferCoordinator {
         String playerIp = getPlayerIp(player);
         CachedAuthUser cachedUser = authCache.getAuthorizedPlayer(playerUuid);
 
-        if (cachedUser == null || !cachedUser.matchesIp(playerIp) || isStale(state)) {
-            if (logger.isDebugEnabled()) {
-                logger.debug("Auto-transfer: gracz {} nie jest zweryfikowany w cache",
-                        player.getUsername());
-            }
+        if (!isVerifiedForAutoTransfer(player, state, cachedUser, playerUuid, playerIp)) {
             return;
+        }
+
+        debugAutoTransfer(player, "Auto-transfer: gracz {} jest zweryfikowany - planowanie transferu na backend");
+
+        scheduleOwnedTask(state, state.pendingTransfer(),
+                settings.getAutoTransferDelayMillis(), TimeUnit.MILLISECONDS,
+                () -> runDelayedAutoTransfer(player, state));
+    }
+
+    private boolean isVerifiedForAutoTransfer(
+            Player player,
+            PlayerTransferState state,
+            CachedAuthUser cachedUser,
+            UUID playerUuid,
+            String playerIp) {
+        if (cachedUser == null || !cachedUser.matchesIp(playerIp) || isStale(state)) {
+            debugAutoTransfer(
+                    player, "Auto-transfer: gracz {} nie jest zweryfikowany w cache");
+            return false;
         }
         // Defense in depth: the delayed transfer runs after the listener's gate, so the
         // session may have expired in between. An authorization entry without an active
         // session must never reach a backend on its own.
         if (!authCache.hasActiveSession(playerUuid, player.getUsername(), playerIp)) {
-            if (logger.isDebugEnabled()) {
-                logger.debug("Auto-transfer: gracz {} nie ma aktywnej sesji - wymagane ponowne logowanie",
-                        player.getUsername());
-            }
-            return;
+            debugAutoTransfer(
+                    player, "Auto-transfer: gracz {} nie ma aktywnej sesji - wymagane ponowne logowanie");
+            return false;
         }
+        return true;
+    }
 
+    private void debugAutoTransfer(Player player, String message) {
         if (logger.isDebugEnabled()) {
-            logger.debug("Auto-transfer: gracz {} jest zweryfikowany - planowanie transferu na backend",
-                    player.getUsername());
+            logger.debug(message, player.getUsername());
         }
-
-        scheduleOwnedTask(state, state.pendingTransfer(),
-                settings.getAutoTransferDelayMillis(), TimeUnit.MILLISECONDS,
-                () -> runDelayedAutoTransfer(player, state));
     }
 
     private void runDelayedAutoTransfer(Player player, PlayerTransferState state) {
@@ -786,6 +873,10 @@ final class BackendTransferCoordinator {
 
     private boolean isPlayerOnAuthServer(Player player) {
         return lifecycle.isPlayerOnAuthServer(player);
+    }
+
+    private boolean isPlayerActiveOnAuthServer(Player player) {
+        return player.isActive() && isPlayerOnAuthServer(player);
     }
 
     private boolean scheduleOwnedTask(

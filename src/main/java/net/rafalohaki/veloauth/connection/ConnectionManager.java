@@ -309,17 +309,7 @@ public class ConnectionManager {
             return false;
         }
         if (throwable != null) {
-            if (logger.isErrorEnabled()) {
-                logger.error("Error transferring player {} to auth server: {}",
-                        player.getUsername(), throwable.getMessage(), throwable);
-            }
-
-            if (!isStale(state)) {
-                player.sendMessage(playerMessage(
-                        player, settings, messages,
-                        "connection.error.auth_server", NamedTextColor.RED));
-            }
-            return false;
+            return handleAuthServerTransferFailure(player, state, throwable);
         }
 
         if (result != null && result.isSuccessful()) {
@@ -335,12 +325,26 @@ public class ConnectionManager {
                     KickReasonRenderer.renderPlain(result));
         }
 
+        sendAuthServerTransferError(player, state, "connection.error.auth_connect");
+        return false;
+    }
+
+    private boolean handleAuthServerTransferFailure(
+            Player player, PlayerTransferState state, Throwable throwable) {
+        if (logger.isErrorEnabled()) {
+            logger.error("Error transferring player {} to auth server: {}",
+                    player.getUsername(), throwable.getMessage(), throwable);
+        }
+        sendAuthServerTransferError(player, state, "connection.error.auth_server");
+        return false;
+    }
+
+    private void sendAuthServerTransferError(
+            Player player, PlayerTransferState state, String messageKey) {
         if (!isStale(state)) {
             player.sendMessage(playerMessage(
-                    player, settings, messages,
-                    "connection.error.auth_connect", NamedTextColor.RED));
+                    player, settings, messages, messageKey, NamedTextColor.RED));
         }
-        return false;
     }
 
     private CompletableFuture<Boolean> waitForAuthServerReadyAsync(
