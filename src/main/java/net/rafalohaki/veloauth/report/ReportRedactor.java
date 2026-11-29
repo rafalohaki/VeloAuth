@@ -140,14 +140,8 @@ final class ReportRedactor {
         int copied = 0;
         int searchFrom = 0;
         while (searchFrom < input.length()) {
-            matcher.region(searchFrom, input.length());
-            if (!matcher.find()) {
+            if (!findNextSecretKey(matcher, input, searchFrom)) {
                 break;
-            }
-            if (!isSecretKey(matcher.group(2))) {
-                // Resume after the key: the rest of the line may contain a secret pair.
-                searchFrom = matcher.end(2);
-                continue;
             }
             int valueStart = matcher.end(3);
             int end = lineEnd(input, valueStart);
@@ -162,6 +156,28 @@ final class ReportRedactor {
             return input;
         }
         return redacted.append(input, copied, input.length()).toString();
+    }
+
+    /**
+     * Positions {@code matcher} on the next flow-mapping key whose value is a secret.
+     * Non-secret keys are skipped by resuming after the key name so a secret pair later on the
+     * same line is still found; the secret key's own match is left for the caller to copy.
+     *
+     * @return {@code true} when the matcher is positioned on a secret key
+     */
+    private static boolean findNextSecretKey(Matcher matcher, String input, int from) {
+        int searchFrom = from;
+        while (searchFrom < input.length()) {
+            matcher.region(searchFrom, input.length());
+            if (!matcher.find()) {
+                return false;
+            }
+            if (isSecretKey(matcher.group(2))) {
+                return true;
+            }
+            searchFrom = matcher.end(2);
+        }
+        return false;
     }
 
     /**

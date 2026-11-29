@@ -49,6 +49,8 @@ final class JdbcAuthDao {
     private static final String COL_ORIGINAL_NICKNAME = "ORIGINAL_NICKNAME";
 
     // SQL fragment constants
+    private static final String UPDATE_CLAUSE = "UPDATE ";
+    private static final String SET_CLAUSE = " SET ";
     private static final String WHERE_CLAUSE = " WHERE ";
     private static final String COMMA_SPACE_EQUALS_QUESTION = " = ?, ";
     private static final String SPACE_EQUALS_QUESTION = " = ?";
@@ -59,6 +61,9 @@ final class JdbcAuthDao {
     private static final int MYSQL_LOCK_WAIT_TIMEOUT_ERROR_CODE = 1205;
     private static final int MYSQL_DEADLOCK_ERROR_CODE = 1213;
     private static final int MAX_UPSERT_ATTEMPTS = 3;
+
+    // Validation message constants
+    private static final String PLAYER_MUST_NOT_BE_NULL = "player must not be null";
 
     private final DatabaseConfig config;
     private final boolean postgres;
@@ -125,7 +130,7 @@ final class JdbcAuthDao {
                 column(COL_CONFLICT_TIMESTAMP),
                 column(COL_ORIGINAL_NICKNAME)) + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
-        this.updatePlayerSql = "UPDATE " + authTable + " SET " +
+        this.updatePlayerSql = UPDATE_CLAUSE + authTable + SET_CLAUSE +
                 nicknameColumn + COMMA_SPACE_EQUALS_QUESTION +
                 hashColumn + COMMA_SPACE_EQUALS_QUESTION +
                 ipColumn + COMMA_SPACE_EQUALS_QUESTION +
@@ -143,12 +148,12 @@ final class JdbcAuthDao {
 
         this.deletePlayerSql = "DELETE FROM " + authTable + WHERE_CLAUSE + lowercaseNicknameColumn + " = ?";
 
-        this.updateLoginDataSql = "UPDATE " + authTable + " SET "
+        this.updateLoginDataSql = UPDATE_CLAUSE + authTable + SET_CLAUSE
                 + loginIpColumn + COMMA_SPACE_EQUALS_QUESTION
                 + loginDateColumn + SPACE_EQUALS_QUESTION + WHERE_CLAUSE + lowercaseNicknameColumn
                 + SPACE_EQUALS_QUESTION;
 
-        this.markNicknameConflictSql = "UPDATE " + authTable + " SET "
+        this.markNicknameConflictSql = UPDATE_CLAUSE + authTable + SET_CLAUSE
                 + column(COL_CONFLICT_MODE) + COMMA_SPACE_EQUALS_QUESTION
                 + column(COL_CONFLICT_TIMESTAMP) + COMMA_SPACE_EQUALS_QUESTION
                 + column(COL_ORIGINAL_NICKNAME) + SPACE_EQUALS_QUESTION
@@ -192,7 +197,7 @@ final class JdbcAuthDao {
     DatabaseManager.RegistrationResult insertPlayerIfAbsent(
             RegisteredPlayer player,
             DatabaseManager.RegistrationCommitPermit permit) throws SQLException {
-        Objects.requireNonNull(player, "player must not be null");
+        Objects.requireNonNull(player, PLAYER_MUST_NOT_BE_NULL);
         Objects.requireNonNull(permit, "permit must not be null");
         if (permit.isCancelled()) {
             return DatabaseManager.RegistrationResult.CANCELLED;
@@ -263,7 +268,7 @@ final class JdbcAuthDao {
     }
 
     public boolean upsertPlayer(RegisteredPlayer player) throws SQLException {
-        Objects.requireNonNull(player, "player must not be null");
+        Objects.requireNonNull(player, PLAYER_MUST_NOT_BE_NULL);
 
         for (int attempt = 1; attempt <= MAX_UPSERT_ATTEMPTS; attempt++) {
             try {
@@ -314,7 +319,7 @@ final class JdbcAuthDao {
      * @return {@code true} when a row was updated, {@code false} when the account no longer exists
      */
     public boolean updateLoginData(RegisteredPlayer player) throws SQLException {
-        Objects.requireNonNull(player, "player must not be null");
+        Objects.requireNonNull(player, PLAYER_MUST_NOT_BE_NULL);
         try (Connection connection = openConnection();
                 PreparedStatement statement = connection.prepareStatement(updateLoginDataSql)) {
 
@@ -332,7 +337,7 @@ final class JdbcAuthDao {
      * @return {@code true} when a row was updated, {@code false} when the account no longer exists
      */
     public boolean markNicknameConflict(RegisteredPlayer player) throws SQLException {
-        Objects.requireNonNull(player, "player must not be null");
+        Objects.requireNonNull(player, PLAYER_MUST_NOT_BE_NULL);
         try (Connection connection = openConnection();
                 PreparedStatement statement = connection.prepareStatement(markNicknameConflictSql)) {
 
