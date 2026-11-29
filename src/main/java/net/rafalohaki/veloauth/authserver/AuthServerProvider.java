@@ -46,12 +46,8 @@ public final class AuthServerProvider implements AutoCloseable {
     }
 
     private AuthServerProvider(
-            ProxyServer proxyServer,
-            Logger logger,
-            Messages messages,
-            Settings.AuthServerMode mode,
-            String serverName,
-            EmbeddedWiring embedded) {
+            ProxyServer proxyServer, Logger logger, Messages messages,
+            Settings.AuthServerMode mode, String serverName, EmbeddedWiring embedded) {
         this.proxyServer = Objects.requireNonNull(proxyServer, "proxyServer");
         this.logger = Objects.requireNonNull(logger, "logger");
         this.messages = messages;
@@ -64,23 +60,16 @@ public final class AuthServerProvider implements AutoCloseable {
 
     /** Creates a provider from the validated restart-scoped configuration. */
     public static AuthServerProvider create(
-            ProxyServer proxyServer,
-            Settings settings,
-            Messages messages,
-            Logger logger,
-            Path dataDirectory) {
+            ProxyServer proxyServer, Settings settings, Messages messages,
+            Logger logger, Path dataDirectory) {
         return create(proxyServer, settings, messages, logger, dataDirectory,
                 (directory, runtimeLogger) -> ManagedProtocolRuntime.open(
                         directory, runtimeLogger, BuildConstants.VERSION));
     }
 
     static AuthServerProvider create(
-            ProxyServer proxyServer,
-            Settings settings,
-            Messages messages,
-            Logger logger,
-            Path dataDirectory,
-            RuntimeFactory runtimeFactory) {
+            ProxyServer proxyServer, Settings settings, Messages messages, Logger logger,
+            Path dataDirectory, RuntimeFactory runtimeFactory) {
         Objects.requireNonNull(settings, "settings");
         Settings.AuthServerMode configuredMode = settings.getAuthServerMode();
         if (configuredMode == Settings.AuthServerMode.EXTERNAL) {
@@ -89,8 +78,7 @@ public final class AuthServerProvider implements AutoCloseable {
 
         Settings.EmbeddedAuthServerSettings embedded = settings.getEmbeddedAuthServerSettings();
         EmbeddedConfig snapshot = new EmbeddedConfig(
-                embedded.getPort(),
-                embedded.getMaxConnections(),
+                embedded.getPort(), embedded.getMaxConnections(),
                 Duration.ofSeconds(embedded.getHandshakeTimeoutSeconds()),
                 Duration.ofSeconds(embedded.getLoginTimeoutSeconds()),
                 embedded.isReviewedRuntimeUpdatesEnabled());
@@ -108,12 +96,9 @@ public final class AuthServerProvider implements AutoCloseable {
 
     /** Compatibility factory used by existing external-mode integrations and tests. */
     public static AuthServerProvider forExternal(
-            ProxyServer proxyServer,
-            String serverName,
-            Logger logger) {
-        if (serverName == null || serverName.isBlank()) {
-            throw new IllegalArgumentException("external auth server name must not be empty");
-        }
+            ProxyServer proxyServer, String serverName, Logger logger) {
+        if (serverName == null || serverName.isBlank()) throw new IllegalArgumentException(
+                "external auth server name must not be empty");
         return new AuthServerProvider(
                 proxyServer, logger, null, Settings.AuthServerMode.EXTERNAL, serverName,
                 EmbeddedWiring.NONE);
@@ -134,7 +119,10 @@ public final class AuthServerProvider implements AutoCloseable {
             }
             return;
         }
+        startEmbedded();
+    }
 
+    private void startEmbedded() {
         ProtocolRuntime unopenedRuntime = null;
         EmbeddedLimboServer unpublishedServer = null;
         try {
@@ -166,15 +154,7 @@ public final class AuthServerProvider implements AutoCloseable {
                 unopenedRuntime = null;
                 unpublishedServer = null;
 
-                RegisteredServer registration = proxyServer.registerServer(serverInfo);
-                Optional<RegisteredServer> published = proxyServer.getServer(serverName);
-                if (registration == null || published.isEmpty()
-                        || !serverInfo.equals(published.get().getServerInfo())) {
-                    throw new IllegalStateException(
-                            "Velocity did not publish the embedded auth-server registration");
-                }
-                runtime.confirmOperational();
-                requireStarting();
+                requirePublishedTopology(runtime, serverInfo);
                 state.set(State.READY);
             } finally {
                 lifecycleLock.unlock();
@@ -195,6 +175,18 @@ public final class AuthServerProvider implements AutoCloseable {
         }
     }
 
+    private void requirePublishedTopology(ProtocolRuntime runtime, ServerInfo serverInfo) {
+        RegisteredServer registration = proxyServer.registerServer(serverInfo);
+        Optional<RegisteredServer> published = proxyServer.getServer(serverName);
+        if (registration == null || published.isEmpty()
+                || !serverInfo.equals(published.get().getServerInfo())) {
+            throw new IllegalStateException(
+                    "Velocity did not publish the embedded auth-server registration");
+        }
+        runtime.confirmOperational();
+        requireStarting();
+    }
+
     private void requireStarting() {
         State current = state.get();
         if (current != State.STARTING) {
@@ -204,17 +196,23 @@ public final class AuthServerProvider implements AutoCloseable {
     }
 
     private static void verifyProtocolRuntime(ProtocolRuntime runtime) {
-        if (runtime.minimumProtocol() != MIN_SUPPORTED_PROTOCOL
-                || runtime.maximumProtocol() < MIN_SUPPORTED_PROTOCOL
-                || !runtime.supportsProtocol(MIN_SUPPORTED_PROTOCOL)
-                || !runtime.supportsProtocol(runtime.maximumProtocol())
-                || runtime.minimumVersionName() == null
-                || runtime.minimumVersionName().isBlank()
-                || runtime.maximumVersionName() == null
-                || runtime.maximumVersionName().isBlank()) {
+        if (!coversProtocolMatrix(runtime)
+                || !isNamed(runtime.minimumVersionName())
+                || !isNamed(runtime.maximumVersionName())) {
             throw new IllegalStateException(
                     "Embedded protocol runtime does not provide the required Minecraft 1.8+ matrix");
         }
+    }
+
+    private static boolean coversProtocolMatrix(ProtocolRuntime runtime) {
+        return runtime.minimumProtocol() == MIN_SUPPORTED_PROTOCOL
+                && runtime.maximumProtocol() >= MIN_SUPPORTED_PROTOCOL
+                && runtime.supportsProtocol(MIN_SUPPORTED_PROTOCOL)
+                && runtime.supportsProtocol(runtime.maximumProtocol());
+    }
+
+    private static boolean isNamed(String versionName) {
+        return versionName != null && !versionName.isBlank();
     }
 
     private void ensureReservedNameIsAvailable() {
@@ -272,7 +270,7 @@ public final class AuthServerProvider implements AutoCloseable {
 
         EmbeddedLimboServer engine = embeddedServer;
         ProtocolRuntime runtime = protocolRuntime;
-        if (state.get() != State.READY || engine == null || runtime == null || !engine.isListening()) {
+        if (!acceptsRedirects(engine, runtime)) {
             return Preparation.UNAVAILABLE;
         }
         if (player.getProtocolVersion() == null
@@ -289,13 +287,16 @@ public final class AuthServerProvider implements AutoCloseable {
         }
     }
 
-    public String serverName() {
-        return serverName;
+    private boolean acceptsRedirects(EmbeddedLimboServer engine, ProtocolRuntime runtime) {
+        return state.get() == State.READY
+                && engine != null
+                && runtime != null
+                && engine.isListening();
     }
 
-    public Settings.AuthServerMode mode() {
-        return mode;
-    }
+    public String serverName() { return serverName; }
+
+    public Settings.AuthServerMode mode() { return mode; }
 
     public String compatibilityDescription() {
         if (mode == Settings.AuthServerMode.EXTERNAL) {
@@ -334,13 +335,10 @@ public final class AuthServerProvider implements AutoCloseable {
 
     /** Returns whether this restart-scoped provider opted into reviewed runtime staging. */
     public boolean isProtocolRuntimeUpdateEnabled() {
-        return mode == Settings.AuthServerMode.EMBEDDED
-                && embeddedConfig.reviewedRuntimeUpdatesEnabled();
+        return mode == Settings.AuthServerMode.EMBEDDED && embeddedConfig.reviewedRuntimeUpdatesEnabled();
     }
 
-    public boolean isReady() {
-        return state.get() == State.READY && resolve().isPresent();
-    }
+    public boolean isReady() { return state.get() == State.READY && resolve().isPresent(); }
 
     @Override
     public void close() {
@@ -405,13 +403,7 @@ public final class AuthServerProvider implements AutoCloseable {
         protocolRuntime = null;
         RuntimeIo.closeSafely(current, logger, "embedded protocol runtime");
     }
-
-    public enum Preparation {
-        READY,
-        UNAVAILABLE,
-        UNSUPPORTED_PROTOCOL,
-        CAPACITY_REACHED
-    }
+    public enum Preparation { READY, UNAVAILABLE, UNSUPPORTED_PROTOCOL, CAPACITY_REACHED }
 
     @FunctionalInterface
     interface RuntimeFactory {
@@ -419,10 +411,7 @@ public final class AuthServerProvider implements AutoCloseable {
     }
 
     private record EmbeddedConfig(
-            int port,
-            int maxConnections,
-            Duration handshakeTimeout,
-            Duration loginTimeout,
+            int port, int maxConnections, Duration handshakeTimeout, Duration loginTimeout,
             boolean reviewedRuntimeUpdatesEnabled) {
         private EmbeddedConfig {
             Objects.requireNonNull(handshakeTimeout, "handshakeTimeout");
@@ -430,12 +419,5 @@ public final class AuthServerProvider implements AutoCloseable {
         }
     }
 
-    private enum State {
-        NEW,
-        STARTING,
-        READY,
-        STOPPING,
-        FAILED,
-        CLOSED
-    }
+    private enum State { NEW, STARTING, READY, STOPPING, FAILED, CLOSED }
 }

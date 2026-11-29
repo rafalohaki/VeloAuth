@@ -42,9 +42,7 @@ final class RuntimeIo {
     }
 
     static HttpResponse<InputStream> send(
-            HttpClient client,
-            HttpRequest request,
-            String interruptedMessage) throws IOException {
+            HttpClient client, HttpRequest request, String interruptedMessage) throws IOException {
         try {
             return client.send(request, HttpResponse.BodyHandlers.ofInputStream());
         } catch (InterruptedException e) {
@@ -53,10 +51,7 @@ final class RuntimeIo {
         }
     }
 
-    static byte[] readBounded(
-            InputStream input,
-            int maximumBytes,
-            String exceededMessage) throws IOException {
+    static byte[] readBounded(InputStream input, int maximumBytes, String exceededMessage) throws IOException {
         validateMaximum(maximumBytes);
         ByteArrayOutputStream output = new ByteArrayOutputStream(
                 Math.min(maximumBytes, BUFFER_BYTES));
@@ -65,10 +60,7 @@ final class RuntimeIo {
     }
 
     static void copyBounded(
-            InputStream input,
-            Path target,
-            long maximumBytes,
-            String exceededMessage) throws IOException {
+            InputStream input, Path target, long maximumBytes, String exceededMessage) throws IOException {
         validateMaximum(maximumBytes);
         try (OutputStream output = Files.newOutputStream(
                 Objects.requireNonNull(target, "target"),
@@ -84,12 +76,8 @@ final class RuntimeIo {
      * so a repository that stalls mid-body must not be able to block plugin initialization.
      */
     static void copyBoundedWithTimeout(
-            InputStream input,
-            Path target,
-            long maximumBytes,
-            String exceededMessage,
-            Duration timeout,
-            String timeoutMessage) throws IOException {
+            InputStream input, Path target, long maximumBytes, String exceededMessage,
+            Duration timeout, String timeoutMessage) throws IOException {
         Objects.requireNonNull(timeout, "timeout");
         Objects.requireNonNull(timeoutMessage, "timeoutMessage");
         CompletableFuture<Void> copy = new CompletableFuture<>();
@@ -175,10 +163,8 @@ final class RuntimeIo {
     }
 
     private static void copyBounded(
-            InputStream input,
-            OutputStream output,
-            long maximumBytes,
-            String exceededMessage) throws IOException {
+            InputStream input, OutputStream output, long maximumBytes, String exceededMessage)
+            throws IOException {
         Objects.requireNonNull(input, "input");
         Objects.requireNonNull(output, "output");
         Objects.requireNonNull(exceededMessage, "exceededMessage");

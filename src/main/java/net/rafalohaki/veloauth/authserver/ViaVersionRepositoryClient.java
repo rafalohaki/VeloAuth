@@ -65,14 +65,20 @@ final class ViaVersionRepositoryClient {
         if (requireHttps && !HTTPS_SCHEME.equalsIgnoreCase(uri.getScheme())) {
             throw new IllegalStateException("ViaVersion runtime transport must use HTTPS");
         }
-        if (!Objects.equals(repository.getScheme(), uri.getScheme())
-                || !Objects.equals(repository.getHost(), uri.getHost())
-                || effectivePort(repository) != effectivePort(uri)
-                || uri.getUserInfo() != null || uri.getQuery() != null || uri.getFragment() != null
-                || !uri.normalize().equals(uri)
-                || !uri.getPath().startsWith(repository.getPath())) {
+        if (!insideRepository(uri)) {
             throw new IllegalStateException("ViaVersion runtime URI is outside the configured repository");
         }
+    }
+
+    private boolean insideRepository(URI uri) {
+        return Objects.equals(repository.getScheme(), uri.getScheme())
+                && Objects.equals(repository.getHost(), uri.getHost())
+                && effectivePort(repository) == effectivePort(uri)
+                && uri.getUserInfo() == null
+                && uri.getQuery() == null
+                && uri.getFragment() == null
+                && uri.normalize().equals(uri)
+                && uri.getPath().startsWith(repository.getPath());
     }
 
     private void validateRepositoryTransport() {
