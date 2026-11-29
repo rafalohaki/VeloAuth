@@ -360,17 +360,42 @@ class PreLoginHandlerTest {
     }
 
     @Test
-    void detectNicknameConflict_checksANicknameOncePerRecheckInterval() {
+    void detectNicknameConflict_confirmedOffline_isCachedAsNoNamesake() {
         String username = "ReassignedName";
         RegisteredPlayer offlineOwner = offlineOwner(username);
         when(settings.isPremiumCheckEnabled()).thenReturn(true);
         when(premiumResolverService.resolve(username)).thenReturn(
                 PremiumResolution.offline(username, "mojang", "not-found"));
 
-        handler.detectNicknameConflict(username, null, offlineOwner).join();
-        handler.detectNicknameConflict(username, null, offlineOwner).join();
+        java.util.Optional<UUID> first = handler.detectNicknameConflict(username, null, offlineOwner).join();
+        java.util.Optional<UUID> second = handler.detectNicknameConflict(username, null, offlineOwner).join();
 
+        assertTrue(first.isEmpty());
+        assertTrue(second.isEmpty(), "A confirmed OFFLINE answer is cached as no premium namesake");
+        assertFalse(offlineOwner.getConflictMode());
         verify(premiumResolverService, times(1)).resolve(username);
+    }
+
+    @Test
+    void detectNicknameConflict_premiumNamesake_isCachedWithItsUuid() {
+        String username = "ReassignedName";
+        UUID namesakeUuid = UUID.randomUUID();
+        RegisteredPlayer offlineOwner = offlineOwner(username);
+        when(settings.isPremiumCheckEnabled()).thenReturn(true);
+        when(premiumResolverService.resolve(username)).thenReturn(
+                PremiumResolution.premium(namesakeUuid, username, "mojang"));
+        when(databaseManager.markNicknameConflict(offlineOwner)).thenReturn(
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(true)));
+
+        java.util.Optional<UUID> first = handler.detectNicknameConflict(username, null, offlineOwner).join();
+        java.util.Optional<UUID> second = handler.detectNicknameConflict(username, null, offlineOwner).join();
+
+        assertEquals(java.util.Optional.of(namesakeUuid), first);
+        assertEquals(java.util.Optional.of(namesakeUuid), second,
+                "The cached premium UUID must be reused for the next login");
+        assertTrue(offlineOwner.getConflictMode());
+        verify(premiumResolverService, times(1)).resolve(username);
+        verify(databaseManager, times(1)).markNicknameConflict(offlineOwner);
     }
 
     @Test
@@ -471,6 +496,35 @@ class PreLoginHandlerTest {
         assertTrue(elapsed.compareTo(java.time.Duration.ofSeconds(4)) < 0,
                 "The login must not wait for the full resolver timeout");
         slowLookup.complete(PremiumResolution.offline(username, "mojang", "not-found"));
+    }
+
+    @Test
+    void resolvePremiumStatusForSignedKeyClientAsync_inconclusiveNamesakeCheck_isNotCachedAndRetried() {
+        String username = "ReassignedName";
+        UUID namesakeUuid = UUID.randomUUID();
+        RegisteredPlayer offlineOwner = offlineOwner(username);
+        stubOfflineAuthRow(username, offlineOwner);
+        when(premiumResolverService.resolve(username)).thenReturn(
+                PremiumResolution.unknown("mojang", "upstream outage"),
+                PremiumResolution.premium(namesakeUuid, username, "mojang"));
+        when(databaseManager.markNicknameConflict(offlineOwner)).thenReturn(
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(true)));
+
+        // The same check an unsigned connection starts: inconclusive, so it must not be cached.
+        java.util.Optional<UUID> inconclusive =
+                handler.detectNicknameConflict(username, null, offlineOwner).join();
+        assertTrue(inconclusive.isEmpty());
+        assertFalse(offlineOwner.getConflictMode(), "An UNKNOWN answer proves nothing about the nickname");
+
+        // Once the resolver recovers, the next signed-key login must see the premium namesake.
+        PreLoginHandler.PremiumResolutionResult result = handler
+                .resolvePremiumStatusForSignedKeyClientAsync(username, null).join();
+
+        assertTrue(result.premium(),
+                "An UNKNOWN answer must not keep the Mojang owner on the password flow");
+        assertEquals(namesakeUuid, result.premiumUuid());
+        assertTrue(offlineOwner.getConflictMode(), "The conflict is listed once the answer is conclusive");
+        verify(premiumResolverService, times(2)).resolve(username);
     }
 
     @Test

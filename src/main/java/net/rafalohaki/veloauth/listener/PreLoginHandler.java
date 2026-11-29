@@ -263,19 +263,41 @@ public class PreLoginHandler {
                         ? premiumResolverService.resolve(username)
                         : premiumResolverService.resolve(username, sourceAddress),
                         VirtualThreadExecutorProvider.getVirtualExecutor())
-                .thenApply(resolution -> resolution != null && resolution.isPremium()
-                        ? java.util.Optional.ofNullable(resolution.uuid())
-                        : java.util.Optional.<UUID>empty())
-                .thenApply(namesake -> {
-                    namesakeChecks.put(key, namesake);
-                    markNicknameConflictIfPresent(namesake, authPlayer, username);
-                    return namesake;
-                })
+                .thenApply(resolution -> cacheConclusiveNamesake(key, username, authPlayer, resolution))
                 .exceptionally(throwable -> {
                     logger.warn(SECURITY_MARKER, "Nickname conflict check failed for {}: {}",
                             username, describeThrowable(throwable));
                     return java.util.Optional.empty();
                 });
+    }
+
+    /**
+     * Records a namesake answer for the next login only when the resolver was conclusive.
+     * {@code UNKNOWN} (upstream outage, rate limit, exhausted lookup budget) says nothing about
+     * the nickname, so caching it as "no premium namesake" would keep a signed-key client on the
+     * password flow for the whole recheck interval after the resolver recovers. An inconclusive
+     * answer is returned for this call only; the next login asks again.
+     */
+    private java.util.Optional<UUID> cacheConclusiveNamesake(
+            String key, String username, RegisteredPlayer authPlayer, PremiumResolution resolution) {
+        java.util.Optional<UUID> namesake;
+        if (resolution != null && resolution.isPremium() && resolution.uuid() != null) {
+            namesake = java.util.Optional.of(resolution.uuid());
+        } else if (resolution != null && resolution.isOffline()) {
+            namesake = java.util.Optional.empty();
+        } else {
+            if (logger.isDebugEnabled()) {
+                logger.debug(SECURITY_MARKER,
+                        "Nickname conflict check for {} was inconclusive ({}: {}) - not cached",
+                        username,
+                        resolution == null ? "no resolution" : resolution.status(),
+                        resolution == null ? "resolver returned nothing" : resolution.message());
+            }
+            return java.util.Optional.empty();
+        }
+        namesakeChecks.put(key, namesake);
+        markNicknameConflictIfPresent(namesake, authPlayer, username);
+        return namesake;
     }
 
     /**

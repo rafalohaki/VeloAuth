@@ -38,6 +38,10 @@ All notable user-visible changes to VeloAuth are documented in this file.
 
 ### Fixed
 
+- An inconclusive premium namesake lookup (Mojang outage, rate limit or exhausted lookup budget)
+  is no longer cached as "no Mojang account" for six hours. A Mojang-verified owner of a nickname
+  that also has a password account can now join as soon as the resolver answers again, instead of
+  being sent down the password flow until the negative entry expires.
 - A Mojang-verified player who shares a nickname with a password account can no longer manage
   that account's password or two-factor settings.
 - Premium accounts are no longer flagged as nickname conflicts with themselves when the resolver
