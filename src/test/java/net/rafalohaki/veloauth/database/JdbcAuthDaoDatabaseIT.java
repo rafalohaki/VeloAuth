@@ -169,11 +169,14 @@ class JdbcAuthDaoDatabaseIT {
             return observedStatement;
         }).when(observedConnection).prepareStatement(
                 org.mockito.ArgumentMatchers.anyString());
-        DataSource dataSource = mock(DataSource.class);
-        org.mockito.Mockito.doReturn(observedConnection).when(dataSource).getConnection();
-        DatabaseConfig observedConfig = mock(DatabaseConfig.class);
-        org.mockito.Mockito.doReturn(database.type()).when(observedConfig).getStorageType();
-        org.mockito.Mockito.doReturn(dataSource).when(observedConfig).getDataSource();
+        DataSource dataSource = mock(DataSource.class, invocation -> observedConnection);
+        DatabaseConfig observedConfig = mock(DatabaseConfig.class, invocation -> {
+            String method = invocation.getMethod().getName();
+            if ("getStorageType".equals(method)) {
+                return database.type();
+            }
+            return "getDataSource".equals(method) ? dataSource : null;
+        });
         return new JdbcAuthDao(observedConfig);
     }
 
