@@ -95,11 +95,12 @@ final class RuntimeIo {
         CompletableFuture<Void> copy = new CompletableFuture<>();
         Thread worker = Thread.ofVirtual()
                 .name("VeloAuth-bounded-copy")
+                .uncaughtExceptionHandler((_, failure) -> copy.completeExceptionally(failure))
                 .start(() -> {
                     try {
                         copyBounded(input, target, maximumBytes, exceededMessage);
                         copy.complete(null);
-                    } catch (IOException | RuntimeException | Error failure) {
+                    } catch (Exception failure) {
                         copy.completeExceptionally(failure);
                     }
                 });
@@ -117,10 +118,11 @@ final class RuntimeIo {
         }
     }
 
+    @SuppressWarnings("PMD.EmptyCatchBlock") // Best-effort close; the read is already failing.
     private static void abortCopy(InputStream input, Thread worker) {
         try {
             input.close();
-        } catch (IOException ignored) {
+        } catch (IOException _) {
             // Closing is the best-effort way to release a read blocked on the response body.
         }
         worker.interrupt();
@@ -128,7 +130,7 @@ final class RuntimeIo {
             // Let the worker release the target before the caller deletes it, so an aborted
             // copy cannot recreate the temporary file after cleanup.
             worker.join(TimeUnit.SECONDS.toMillis(1));
-        } catch (InterruptedException interrupted) {
+        } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
         }
     }
