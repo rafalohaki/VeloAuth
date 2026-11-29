@@ -24,7 +24,6 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.nio.file.WatchEvent;
 import java.nio.file.WatchKey;
 import java.nio.file.WatchService;
 import java.time.Duration;
@@ -204,7 +203,7 @@ final class VelocityEmbeddedCapacityProfile {
                 if (key == null) {
                     throw new TimeoutException("Timed out waiting for capacity sampler at " + target);
                 }
-                for (WatchEvent<?> _ : key.pollEvents()) {
+                for (var _ : key.pollEvents()) {
                     // Recheck the exact regular-file path after every directory event.
                 }
                 if (!key.reset()) {

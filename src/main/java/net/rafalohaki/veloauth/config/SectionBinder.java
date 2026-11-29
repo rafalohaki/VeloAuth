@@ -14,6 +14,10 @@ import java.util.Set;
 final class SectionBinder {
 
     private static final Object ABSENT = new Object();
+    private static final String CONFIG_SECTION = "Config section '";
+    private static final Map<Class<?>, Class<?>> WRAPPERS = Map.of(
+            int.class, Integer.class, long.class, Long.class,
+            double.class, Double.class, boolean.class, Boolean.class);
 
     private SectionBinder() {}
 
@@ -24,7 +28,7 @@ final class SectionBinder {
         if (!parent.containsKey(key)) {
             return Map.of();
         }
-        return requireMap(parent.get(key), "Config section '" + path + ":'");
+        return requireMap(parent.get(key), sectionLocation(path));
     }
 
     @SuppressWarnings("unchecked")
@@ -138,7 +142,7 @@ final class SectionBinder {
             return fallback;
         }
         String nestedPath = path + '.' + yamlKey;
-        Map<String, Object> section = requireMap(value, "Config section '" + nestedPath + ":'");
+        Map<String, Object> section = requireMap(value, sectionLocation(nestedPath));
         return section.isEmpty() ? fallback : bind(type, (Record) fallback, section, nestedPath, strictBooleans);
     }
 
@@ -149,24 +153,37 @@ final class SectionBinder {
             String path,
             Object fallback,
             Set<String> strictBooleans) {
-        if (type == String.class) {
-            return YamlParserUtils.parseString(value, key, (String) fallback);
-        }
-        if (type == int.class || type == Integer.class) {
-            return YamlParserUtils.parseInt(value, key, (Integer) fallback);
-        }
-        if (type == long.class || type == Long.class) {
-            return YamlParserUtils.parseLong(value, key, (Long) fallback);
-        }
-        if (type == double.class || type == Double.class) {
-            return YamlParserUtils.parseDouble(value, key, (Double) fallback);
-        }
-        if (type == boolean.class || type == Boolean.class) {
+        if (is(type, boolean.class)) {
             return strictBooleans.contains(key)
                     ? strictBoolean(value, key, path)
                     : YamlParserUtils.parseBoolean(value, key, (Boolean) fallback);
         }
+        return coerce(type, value, key, fallback);
+    }
+
+    private static Object coerce(Class<?> type, Object value, String key, Object fallback) {
+        if (type == String.class) {
+            return YamlParserUtils.parseString(value, key, (String) fallback);
+        }
+        if (is(type, int.class)) {
+            return YamlParserUtils.parseInt(value, key, (Integer) fallback);
+        }
+        if (is(type, long.class)) {
+            return YamlParserUtils.parseLong(value, key, (Long) fallback);
+        }
+        if (is(type, double.class)) {
+            return YamlParserUtils.parseDouble(value, key, (Double) fallback);
+        }
         throw new IllegalStateException("Unsupported configuration value type: " + type.getName());
+    }
+
+    /** A primitive component or its wrapper class. */
+    private static boolean is(Class<?> type, Class<?> primitive) {
+        return type == primitive || type == WRAPPERS.get(primitive);
+    }
+
+    private static String sectionLocation(String path) {
+        return CONFIG_SECTION + path + ":'";
     }
 
     private static boolean strictBoolean(Object value, String key, String path) {
@@ -180,7 +197,7 @@ final class SectionBinder {
     private static Object lookup(Map<String, Object> values, String key, String path) {
         String[] parts = key.split("\\.");
         Map<String, Object> current = values;
-        String currentPath = path;
+        StringBuilder currentPath = new StringBuilder(path);
         for (int index = 0; index < parts.length; index++) {
             String part = parts[index];
             if (!current.containsKey(part)) {
@@ -190,8 +207,8 @@ final class SectionBinder {
             if (index == parts.length - 1) {
                 return value;
             }
-            currentPath = currentPath + '.' + part;
-            current = requireMap(value, "Config section '" + currentPath + ":'");
+            currentPath.append('.').append(part);
+            current = requireMap(value, sectionLocation(currentPath.toString()));
         }
         return ABSENT;
     }

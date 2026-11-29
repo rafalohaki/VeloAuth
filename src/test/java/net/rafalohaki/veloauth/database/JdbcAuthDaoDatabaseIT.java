@@ -20,10 +20,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Opt-in integration coverage for the production AUTH DAO on PostgreSQL and MySQL.
@@ -170,10 +169,10 @@ class JdbcAuthDaoDatabaseIT {
         }).when(observedConnection).prepareStatement(
                 org.mockito.ArgumentMatchers.anyString());
         DataSource dataSource = mock(DataSource.class);
-        org.mockito.Mockito.when(dataSource.getConnection()).thenReturn(observedConnection);
+        when(dataSource.getConnection()).thenReturn(observedConnection);
         DatabaseConfig observedConfig = mock(DatabaseConfig.class);
-        org.mockito.Mockito.when(observedConfig.getStorageType()).thenReturn(database.type());
-        org.mockito.Mockito.when(observedConfig.getDataSource()).thenReturn(dataSource);
+        when(observedConfig.getStorageType()).thenReturn(database.type());
+        when(observedConfig.getDataSource()).thenReturn(dataSource);
         return new JdbcAuthDao(observedConfig);
     }
 

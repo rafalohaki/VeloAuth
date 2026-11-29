@@ -27,6 +27,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
@@ -55,7 +58,7 @@ class EarlyLoginBlockerTest {
     @Test
     void testOnPreLogin_WhenInitializationCompletes_RunsQueuedEventThroughAuthPipeline() throws Exception {
         AuthListener authListener = mock(AuthListener.class);
-        org.mockito.Mockito.when(authListener.onPreLogin(org.mockito.Mockito.any(PreLoginEvent.class)))
+        when(authListener.onPreLogin(any(PreLoginEvent.class)))
                 .thenAnswer(invocation -> {
                     PreLoginEvent delegated = invocation.getArgument(0);
                     delegated.setResult(PreLoginEvent.PreLoginComponentResult.forceOnlineMode());
@@ -70,7 +73,7 @@ class EarlyLoginBlockerTest {
         setPluginInitialized(true);
         getInitializationFuture().complete(null);
         await(task);
-        org.mockito.Mockito.verify(authListener).onPreLogin(event);
+        verify(authListener).onPreLogin(event);
         assertTrue(event.getResult().isAllowed(),
                 "The released event must carry the auth pipeline's verdict");
         assertEquals(PreLoginEvent.PreLoginComponentResult.forceOnlineMode().toString(),
@@ -82,7 +85,7 @@ class EarlyLoginBlockerTest {
     void testOnPreLogin_DelegatedEventTask_IsAwaitedBeforeRelease() throws Exception {
         CompletableFuture<Void> pipelineWork = new CompletableFuture<>();
         AuthListener authListener = mock(AuthListener.class);
-        org.mockito.Mockito.when(authListener.onPreLogin(org.mockito.Mockito.any(PreLoginEvent.class)))
+        when(authListener.onPreLogin(any(PreLoginEvent.class)))
                 .thenReturn(EventTask.resumeWhenComplete(pipelineWork));
         setAuthListener(authListener);
         PreLoginEvent event = new PreLoginEvent(createConnection("192.0.2.52"), "QueuedAsync");
@@ -141,7 +144,7 @@ class EarlyLoginBlockerTest {
 
     private InboundConnection createConnection(String address) {
         InboundConnection connection = mock(InboundConnection.class);
-        org.mockito.Mockito.when(connection.getRemoteAddress()).thenReturn(new InetSocketAddress(address, 25565));
+        when(connection.getRemoteAddress()).thenReturn(new InetSocketAddress(address, 25565));
         return connection;
     }
 

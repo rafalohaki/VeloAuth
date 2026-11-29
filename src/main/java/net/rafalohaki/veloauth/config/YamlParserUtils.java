@@ -107,8 +107,8 @@ final class YamlParserUtils {
         try {
             return parser.apply(value.toString());
         } catch (NumberFormatException _) {
-            logger.warn("Invalid " + valueName + " value for key '{}': {}, using default: {}",
-                    key, value, defaultValue);
+            logger.warn("Invalid {} value for key '{}': {}, using default: {}",
+                    valueName, key, value, defaultValue);
             return defaultValue;
         }
     }

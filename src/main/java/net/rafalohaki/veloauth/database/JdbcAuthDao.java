@@ -330,10 +330,10 @@ final class JdbcAuthDao {
      */
     @SuppressWarnings("java:S2077")
     public long countRegistrationsByIp(String ip) throws SQLException {
-        String sql = "SELECT COUNT(*) FROM " + table(TABLE_AUTH)
+        String countSql = "SELECT COUNT(*) FROM " + table(TABLE_AUTH)
                 + WHERE_CLAUSE + column(COL_IP) + " = ?";
         try (Connection connection = openConnection();
-                PreparedStatement statement = connection.prepareStatement(sql)) {
+                PreparedStatement statement = connection.prepareStatement(countSql)) {
             statement.setString(1, ip);
             try (ResultSet resultSet = statement.executeQuery()) {
                 if (resultSet.next()) {

@@ -21,6 +21,8 @@ final class SettingsLoader {
     private static final String CONFIG_KEY_AUTH_SERVER = "auth-server";
     private static final String CONFIG_KEY_PICOLIMBO = "picolimbo";
     private static final String CONFIG_KEY_TIMEOUT_SECONDS = "timeout-seconds";
+    private static final String CONFIG_KEY_SECURITY = "security";
+    private static final String CONFIG_KEY_ALERTS = "alerts";
     private static final List<String> CONNECTION_KEYS = List.of(
             CONFIG_KEY_TIMEOUT_SECONDS, "ping-timeout-ms", "auto-transfer-delay-ms",
             "global-fallback", "strict-forced-hosts");
@@ -173,11 +175,11 @@ final class SettingsLoader {
 
     private static void loadSecuritySettings(Map<String, Object> config, Builder state) {
         Map<String, Object> security = SectionBinder.mapSectionOrEmpty(
-                config, "security", "security");
+                config, CONFIG_KEY_SECURITY, CONFIG_KEY_SECURITY);
         state.bruteForce = SectionBinder.readValues(
-                Settings.BruteForceSettings.class, state.bruteForce, security, "security");
+                Settings.BruteForceSettings.class, state.bruteForce, security, CONFIG_KEY_SECURITY);
         state.password = SectionBinder.readValues(
-                Settings.PasswordSettings.class, state.password, security, "security");
+                Settings.PasswordSettings.class, state.password, security, CONFIG_KEY_SECURITY);
     }
 
     private static void loadPremiumSettings(Map<String, Object> config, Builder state, Logger logger) {
@@ -211,7 +213,7 @@ final class SettingsLoader {
     }
 
     private static void loadAlertSettings(Map<String, Object> config, Builder state) {
-        Map<String, Object> alerts = SectionBinder.mapSectionOrEmpty(config, "alerts", "alerts");
+        Map<String, Object> alerts = SectionBinder.mapSectionOrEmpty(config, CONFIG_KEY_ALERTS, CONFIG_KEY_ALERTS);
         if (alerts.isEmpty()) {
             return;
         }
@@ -219,7 +221,7 @@ final class SettingsLoader {
         // read order so a malformed nested section is reported first.
         SectionBinder.mapSectionOrEmpty(alerts, "discord", "alerts.discord");
         state.alerts = SectionBinder.readValues(
-                Settings.AlertSettings.class, state.alerts, alerts, "alerts");
+                Settings.AlertSettings.class, state.alerts, alerts, CONFIG_KEY_ALERTS);
     }
 
     private static void processDatabaseSettings(Builder state, Logger logger) {

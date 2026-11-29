@@ -341,20 +341,29 @@ class DatabaseMigrationService {
             }
             connection.executeStatement(sql, DatabaseConnection.DEFAULT_RESULT_FLAGS);
         } catch (SQLException e) {
-            String normalizedMessage = normalizeSqlMessage(e);
-            if (normalizedMessage.contains("already exists") || normalizedMessage.contains("duplicate")) {
-                logger.debug(DB_MARKER, "Index already exists: {}", e.getMessage());
-            } else {
-                logger.error(DB_MARKER, "Index creation FAILED (not a duplicate): {}", sql, e);
-            }
+            logIndexFailure(e, sql);
         } finally {
-            if (connection != null) {
-                try {
-                    connectionSource.releaseConnection(connection);
-                } catch (SQLException e) {
-                    logger.error(DB_MARKER, "Failed to release connection after index creation", e);
-                }
-            }
+            releaseIndexConnection(connectionSource, connection);
+        }
+    }
+
+    private void logIndexFailure(SQLException e, String sql) {
+        String normalizedMessage = normalizeSqlMessage(e);
+        if (normalizedMessage.contains("already exists") || normalizedMessage.contains("duplicate")) {
+            logger.debug(DB_MARKER, "Index already exists: {}", e.getMessage());
+        } else {
+            logger.error(DB_MARKER, "Index creation FAILED (not a duplicate): {}", sql, e);
+        }
+    }
+
+    private void releaseIndexConnection(ConnectionSource connectionSource, DatabaseConnection connection) {
+        if (connection == null) {
+            return;
+        }
+        try {
+            connectionSource.releaseConnection(connection);
+        } catch (SQLException e) {
+            logger.error(DB_MARKER, "Failed to release connection after index creation", e);
         }
     }
 
