@@ -286,15 +286,24 @@ public class PreLoginHandler {
         } else if (resolution != null && resolution.isOffline()) {
             namesake = java.util.Optional.empty();
         } else {
-            if (logger.isDebugEnabled()) {
-                logger.debug(SECURITY_MARKER,
-                        "Nickname conflict check for {} was inconclusive ({}: {}) - not cached",
-                        username,
-                        resolution == null ? "no resolution" : resolution.status(),
-                        resolution == null ? "resolver returned nothing" : resolution.message());
-            }
+            logInconclusiveNamesake(username, resolution);
             return java.util.Optional.empty();
         }
+        return storeAndMarkNamesake(key, namesake, authPlayer, username);
+    }
+
+    private void logInconclusiveNamesake(String username, PremiumResolution resolution) {
+        if (logger.isDebugEnabled()) {
+            logger.debug(SECURITY_MARKER,
+                    "Nickname conflict check for {} was inconclusive ({}: {}) - not cached",
+                    username,
+                    resolution == null ? "no resolution" : resolution.status(),
+                    resolution == null ? "resolver returned nothing" : resolution.message());
+        }
+    }
+
+    private java.util.Optional<UUID> storeAndMarkNamesake(
+            String key, java.util.Optional<UUID> namesake, RegisteredPlayer authPlayer, String username) {
         namesakeChecks.put(key, namesake);
         markNicknameConflictIfPresent(namesake, authPlayer, username);
         return namesake;
