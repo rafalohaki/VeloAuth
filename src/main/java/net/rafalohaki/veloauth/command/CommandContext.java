@@ -10,9 +10,11 @@ import net.rafalohaki.veloauth.config.Settings;
 import net.rafalohaki.veloauth.database.DatabaseManager;
 import net.rafalohaki.veloauth.i18n.Messages;
 import net.rafalohaki.veloauth.lifecycle.ConnectionLifecycleRegistry;
+import net.rafalohaki.veloauth.model.RegisteredPlayer;
 import net.rafalohaki.veloauth.util.DatabaseErrorHandler;
 import net.rafalohaki.veloauth.util.PlayerAddressUtils;
 import net.rafalohaki.veloauth.util.SecurityUtils;
+import net.rafalohaki.veloauth.util.UuidUtils;
 import static net.rafalohaki.veloauth.util.PlayerMessages.playerMessage;
 import org.slf4j.Logger;
 import org.slf4j.Marker;
@@ -39,6 +41,7 @@ class CommandContext {
     private static final Marker DB_MARKER = MarkerFactory.getMarker("DATABASE");
     private static final String MSG_BRUTE_FORCE_BLOCKED = "security.brute_force.blocked";
     private static final String MSG_DATABASE_QUERY_ERROR = "error.database.query";
+    private static final String MSG_NAME_SNIPE_DENIED = "security.name_snipe.denied";
 
     private final VeloAuth plugin;
     private final DatabaseManager databaseManager;
@@ -186,7 +189,7 @@ class CommandContext {
         }
 
         String username = player.getUsername();
-        DatabaseManager.DbResult<net.rafalohaki.veloauth.model.RegisteredPlayer> dbResult;
+        DatabaseManager.DbResult<RegisteredPlayer> dbResult;
         try {
             dbResult = databaseManager.findPlayerByNickname(username).join();
         } catch (CompletionException e) {
@@ -202,10 +205,44 @@ class CommandContext {
             return null;
         }
 
+        RegisteredPlayer registeredPlayer = dbResult.getValue();
+        if (registeredPlayer != null && isForeignNamesake(player, registeredPlayer)) {
+            messageSender.accept(playerComponent(player, MSG_NAME_SNIPE_DENIED, NamedTextColor.RED));
+            if (logger.isWarnEnabled()) {
+                logger.warn(SECURITY_MARKER,
+                        "Refused {} for {}: password account {} belongs to a different identity",
+                        commandName, username, registeredPlayer.getNickname());
+            }
+            return null;
+        }
+
         if (!isConnectionCurrent(operation)) {
             return null;
         }
-        return new AuthenticationContext(player, username, playerAddress, dbResult.getValue(), operation);
+        return new AuthenticationContext(player, username, playerAddress, registeredPlayer, operation);
+    }
+
+    /**
+     * A password account without a premium identity belongs to whoever can prove the offline
+     * UUID stored on it. A Mojang-verified session under the same nickname is a different
+     * identity, even though it is legitimately allowed to play; it must never reach the
+     * account's password or two-factor commands.
+     *
+     * <p>Only online-mode sessions can be namesakes: an offline-mode session can only be
+     * authorized through this account's password, and its UUID legitimately differs from the
+     * stored one when the nickname case changed after registration. A row with a premium
+     * identity or a preserved UUID is not a bare password account and is left to its owner's
+     * other checks. {@code PREMIUMUUID} is deliberately not compared: the restricted rows are
+     * exactly those whose {@code PREMIUMUUID} does not parse.
+     */
+    private static boolean isForeignNamesake(Player player, RegisteredPlayer registeredPlayer) {
+        if (!player.isOnlineMode()
+                || !DatabaseManager.isPasswordAccountWithoutPremiumIdentity(registeredPlayer)) {
+            return false;
+        }
+        UUID connectionUuid = player.getUniqueId();
+        return connectionUuid == null
+                || !connectionUuid.equals(UuidUtils.parseUuidSafely(registeredPlayer.getUuid()));
     }
 
     /**

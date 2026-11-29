@@ -520,8 +520,11 @@ public class DatabaseManager {
     /**
      * A password account belongs to whoever knows its password and has no Mojang identity bound
      * to it; a preserved UUID marks a migrated premium account instead.
+     *
+     * <p>Public because command flows must distinguish the password owner from a Mojang-verified
+     * player who merely shares the nickname: only the former may manage the account.
      */
-    private boolean isPasswordAccountWithoutPremiumIdentity(RegisteredPlayer player) {
+    public static boolean isPasswordAccountWithoutPremiumIdentity(RegisteredPlayer player) {
         return parseUuid(player.getPremiumUuid()) == null
                 && player.hasPassword() && !player.isPreserveUuid();
     }
@@ -603,7 +606,7 @@ public class DatabaseManager {
         }
     }
 
-    private UUID parseUuid(String value) {
+    private static UUID parseUuid(String value) {
         if (value == null || value.isBlank()) {
             return null;
         }
