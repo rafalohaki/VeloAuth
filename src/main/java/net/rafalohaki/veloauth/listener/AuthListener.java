@@ -81,6 +81,8 @@ public class AuthListener {
     private static final Marker SECURITY_MARKER = MarkerFactory.getMarker("SECURITY");
     private static final Marker PREMIUM_MARKER = MarkerFactory.getMarker("PREMIUM");
     private static final String MSG_CONNECTION_ERROR_DATABASE = "connection.error.database";
+    private static final String MSG_CONNECTION_ERROR_GENERIC = "connection.error.generic";
+    private static final String MSG_CONNECTION_ERROR_NO_SERVERS = "connection.error.no_servers";
 
     // Guard against duplicate concurrent PreLogin events from the same (username|ip) pair.
     // Each entry retains the owning connection so a reconnect can replace an abandoned attempt.
@@ -1015,10 +1017,11 @@ public class AuthListener {
                         if (throwable != null) {
                             logger.error(marker, "Failed to select initial backend for {} player {}",
                                     bypassType, player.getUsername(), throwable);
+                            denyInitialConnection(event, player, MSG_CONNECTION_ERROR_GENERIC);
+                        } else if (!player.isActive()) {
                             event.setResult(ServerPreConnectEvent.ServerResult.denied());
-                        } else if (!player.isActive()
-                                || !isInitialBypassStillAllowed(bypassStillAllowed)) {
-                            event.setResult(ServerPreConnectEvent.ServerResult.denied());
+                        } else if (!isInitialBypassStillAllowed(bypassStillAllowed)) {
+                            denyInitialConnection(event, player, MSG_CONNECTION_ERROR_GENERIC);
                         } else if (backend != null && backend.isPresent()) {
                             RegisteredServer target = backend.get();
                             logger.info(marker, "{} player {} -> {} (skipping auth server)",
@@ -1028,7 +1031,7 @@ public class AuthListener {
                             logger.error(marker,
                                     "No backend available for {} player {} while bypassing auth server",
                                     bypassType, player.getUsername());
-                            event.setResult(ServerPreConnectEvent.ServerResult.denied());
+                            denyInitialConnection(event, player, MSG_CONNECTION_ERROR_NO_SERVERS);
                         }
                     });
                     if (!applied) {
@@ -1045,6 +1048,26 @@ public class AuthListener {
             logger.error(SECURITY_MARKER,
                     "Failed to revalidate auth-server bypass after backend selection", exception);
             return false;
+        }
+    }
+
+    /**
+     * Denies the initial connection of a bypassing player and closes it with a localized reason.
+     *
+     * <p>Velocity maps a denied {@link ServerPreConnectEvent} on the initial connection to
+     * {@code CONNECTION_CANCELLED} and ignores that status ("the plugin probably already handled
+     * this"), so {@code ServerResult.denied()} alone leaves the client connected to the proxy
+     * without any server until the read timeout.
+     *
+     * @param event initial pre-connect event being handled
+     * @param player bypassing player; left alone when the connection is already gone
+     * @param messageKey i18n key shown on the disconnect screen
+     */
+    private void denyInitialConnection(
+            ServerPreConnectEvent event, Player player, String messageKey) {
+        event.setResult(ServerPreConnectEvent.ServerResult.denied());
+        if (player.isActive()) {
+            player.disconnect(playerMessage(player, settings, messages, messageKey, NamedTextColor.RED));
         }
     }
 

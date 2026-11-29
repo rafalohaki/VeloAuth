@@ -59,6 +59,11 @@ All notable user-visible changes to VeloAuth are documented in this file.
   no longer holds a lookup permit.
 - ORMLite transactions on the local H2 and SQLite backends run one at a time, so concurrent
   premium logins can no longer commit or roll back each other's statements.
+- The premium/Floodgate auth-server bypass disconnects the player with the localized
+  `connection.error.no_servers` message when no backend can be selected, instead of leaving the
+  client connected to the proxy without a server until the read timeout.
+- The "forced host target is offline" warning is rate-limited while a player waits for a backend
+  instead of repeating every 5 seconds per waiting player.
 
 ## [1.6.3] - 2026-11-28
 

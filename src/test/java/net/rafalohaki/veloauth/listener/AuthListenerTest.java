@@ -71,6 +71,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.atLeastOnce;
@@ -424,7 +425,7 @@ class AuthListenerTest {
     }
 
     @Test
-    void onServerPreConnect_premiumBypassEnabled_withoutAvailableBackendDeniesFailSecure() {
+    void onServerPreConnect_premiumBypassEnabled_withoutAvailableBackendDisconnectsWithLocalizedReason() {
         Player player = org.mockito.Mockito.mock(Player.class);
         RegisteredServer authServer = org.mockito.Mockito.mock(RegisteredServer.class);
         when(settings.isPremiumBypassAuthServerEnabled()).thenReturn(true);
@@ -444,6 +445,37 @@ class AuthListenerTest {
         assertNotNull(task);
         await(task);
         assertFalse(event.getResult().isAllowed(), "Missing backend must never fall through to limbo as a fake bypass");
+        assertDisconnectedWith(player, "No game servers available. Please try again.");
+    }
+
+    @Test
+    void onServerPreConnect_premiumBypassRevokedWhileSelectingBackend_disconnectsInsteadOfParking() {
+        Player player = org.mockito.Mockito.mock(Player.class);
+        RegisteredServer authServer = org.mockito.Mockito.mock(RegisteredServer.class);
+        RegisteredServer backendServer = org.mockito.Mockito.mock(RegisteredServer.class);
+        CompletableFuture<Optional<RegisteredServer>> pendingBackend = new CompletableFuture<>();
+        when(settings.isPremiumBypassAuthServerEnabled()).thenReturn(true);
+        when(player.getUsername()).thenReturn("PremiumBypassRevokedWhileSelecting");
+        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+        // Verified when the bypass starts, no longer verified when the selection completes.
+        when(player.isOnlineMode()).thenReturn(true, false);
+        when(player.isActive()).thenReturn(true);
+        when(authServer.getServerInfo()).thenReturn(
+                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
+        when(backendServer.getServerInfo()).thenReturn(
+                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
+        when(connectionManager.findAvailableBackendServerForInitialConnectionAsync(player))
+                .thenReturn(pendingBackend);
+        activateConnection(player);
+        ServerPreConnectEvent event = new ServerPreConnectEvent(player, authServer);
+
+        EventTask task = authListener.onServerPreConnect(event);
+        pendingBackend.complete(Optional.of(backendServer));
+
+        assertNotNull(task);
+        await(task);
+        assertFalse(event.getResult().isAllowed(), "A revoked bypass must never reach the backend");
+        assertDisconnectedWith(player, "An error occurred while connecting. Please try again.");
     }
 
     @Test
@@ -467,6 +499,7 @@ class AuthListenerTest {
         assertNotNull(task);
         await(task);
         assertFalse(event.getResult().isAllowed(), "Selection errors must deny the connection fail-secure");
+        assertDisconnectedWith(player, "An error occurred while connecting. Please try again.");
     }
 
     @Test
@@ -590,6 +623,33 @@ class AuthListenerTest {
         await(task);
         assertSame(backendServer, event.getResult().getServer().orElse(null));
         verify(connectionManager, never()).setForcedHostTarget(any(Player.class), anyString());
+    }
+
+    @Test
+    void onServerPreConnect_floodgateConfirmedUuid_withoutAvailableBackendDisconnectsWithLocalizedReason() {
+        UUID bedrockUuid = UUID.randomUUID();
+        FloodgateApi.install(".", Set.of(bedrockUuid), List.of());
+        when(settings.isFloodgateIntegrationEnabled()).thenReturn(true);
+        when(settings.isFloodgateBypassAuthServerEnabled()).thenReturn(true);
+
+        Player player = org.mockito.Mockito.mock(Player.class);
+        RegisteredServer authServer = org.mockito.Mockito.mock(RegisteredServer.class);
+        when(player.getUsername()).thenReturn(".BedrockWithoutBackend");
+        when(player.getUniqueId()).thenReturn(bedrockUuid);
+        when(player.isActive()).thenReturn(true);
+        when(authServer.getServerInfo()).thenReturn(
+                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
+        when(connectionManager.findAvailableBackendServerForInitialConnectionAsync(player))
+                .thenReturn(CompletableFuture.completedFuture(Optional.empty()));
+        activateConnection(player);
+        ServerPreConnectEvent event = new ServerPreConnectEvent(player, authServer);
+
+        EventTask task = authListener.onServerPreConnect(event);
+
+        assertNotNull(task, "Floodgate bypass must not leave a trusted player parked on auth");
+        await(task);
+        assertFalse(event.getResult().isAllowed(), "Missing backend must never fall through to limbo as a fake bypass");
+        assertDisconnectedWith(player, "No game servers available. Please try again.");
     }
 
     @Test
@@ -1369,6 +1429,11 @@ class AuthListenerTest {
     private void activateConnection(Player player) {
         assertNotNull(plugin.getConnectionLifecycleRegistry().activate(player,
                 ignored -> connectionManager.beginTransferSession(player)));
+    }
+
+    private void assertDisconnectedWith(Player player, String expectedText) {
+        verify(player).disconnect(argThat(component ->
+                expectedText.equals(PLAIN_TEXT.serialize(component))));
     }
 
     private void setPluginInitialized(boolean value) throws Exception {
