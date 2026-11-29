@@ -1,5 +1,6 @@
 package net.rafalohaki.veloauth;
 
+import net.rafalohaki.veloauth.update.UpdateCheckService;
 import net.rafalohaki.veloauth.util.VirtualThreadExecutorProvider;
 
 import java.util.concurrent.ScheduledExecutorService;
@@ -25,6 +26,8 @@ final class VeloAuthShutdown {
         try {
             plugin.logger.info("Initiating VeloAuth graceful shutdown...");
 
+            // Started last during initialization, so stop it before the older components.
+            shutdownUpdateChecker(plugin);
             plugin.shutdownMetricsSafely();
             unregisterListeners(plugin);
 
@@ -40,6 +43,7 @@ final class VeloAuthShutdown {
             // schedulers and the VT executor get closed — close them here as a last resort.
             plugin.logger.error("Error during graceful shutdown - forcing remaining components closed", e);
             plugin.getConnectionLifecycleRegistry().close();
+            shutdownUpdateChecker(plugin);
             closeAuthServerProviderSafely(plugin);
             if (plugin.databaseManager != null) {
                 try {
@@ -71,6 +75,21 @@ final class VeloAuthShutdown {
         shutdownCleanupScheduler(plugin, plugin.auditLogCleanupScheduler, "Audit log cleanup scheduler");
         shutdownServices(plugin);
         shutdownStorage(plugin);
+    }
+
+    private static void shutdownUpdateChecker(VeloAuth plugin) {
+        UpdateCheckService service = plugin.updateCheckService;
+        if (service == null) {
+            return;
+        }
+        try {
+            service.shutdown();
+            plugin.logger.debug("Modrinth update checker shut down");
+        } catch (RuntimeException exception) {
+            plugin.logger.warn("Modrinth update checker shutdown failed", exception);
+        } finally {
+            plugin.updateCheckService = null;
+        }
     }
 
     private static void shutdownConnections(VeloAuth plugin) {

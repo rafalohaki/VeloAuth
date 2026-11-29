@@ -3,12 +3,14 @@ package net.rafalohaki.veloauth.report;
 import com.velocitypowered.api.proxy.ProxyServer;
 import net.rafalohaki.veloauth.VeloAuth;
 import net.rafalohaki.veloauth.config.Settings;
+import net.rafalohaki.veloauth.update.ModrinthVersionClient;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -118,6 +120,40 @@ class ReportGeneratorTest {
                 entry.key().equals("pending_restart_changes")
                         && "connection".equals(entry.value())),
                 "Report metadata must identify the valid configured change waiting for restart");
+    }
+
+    @Test
+    void generate_noSuccessfulReleaseComparison_omitsUpdateMetadata() throws Exception {
+        Path dataDirectory = createProxyLayout("normal log line");
+        Settings settings = new Settings(dataDirectory);
+        VeloAuth plugin = pluginMock(dataDirectory);
+        when(plugin.getLatestPluginRelease()).thenReturn(Optional.empty());
+
+        ReportGenerator.ReportContent report = new ReportGenerator(plugin, settings).generate();
+
+        assertFalse(report.metadata().stream().anyMatch(entry ->
+                entry.key().equals("latest_version") || entry.key().equals("update_available")));
+    }
+
+    @Test
+    void generate_successfulReleaseComparison_exposesLatestVersionMetadata() throws Exception {
+        Path dataDirectory = createProxyLayout("normal log line");
+        Settings settings = new Settings(dataDirectory);
+        VeloAuth plugin = pluginMock(dataDirectory);
+        when(plugin.getLatestPluginRelease()).thenReturn(Optional.of(
+                new ModrinthVersionClient.Release("1.4.0", true)));
+
+        ReportGenerator.ReportContent report = new ReportGenerator(plugin, settings).generate();
+
+        assertTrue(report.metadata().stream().anyMatch(entry ->
+                        entry.key().equals("latest_version")
+                                && "1.4.0".equals(entry.value())
+                                && entry.visible()),
+                "A successful comparison should expose the observed latest release");
+        assertTrue(report.metadata().stream().anyMatch(entry ->
+                        entry.key().equals("update_available")
+                                && Boolean.TRUE.equals(entry.value())),
+                "A successful comparison should expose whether an update is available");
     }
 
     private Path createProxyLayout(String logLine) throws Exception {

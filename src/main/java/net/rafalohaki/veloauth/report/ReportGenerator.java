@@ -7,6 +7,7 @@ import net.rafalohaki.veloauth.BuildConstants;
 import net.rafalohaki.veloauth.VeloAuth;
 import net.rafalohaki.veloauth.authserver.AuthServerProvider;
 import net.rafalohaki.veloauth.config.Settings;
+import net.rafalohaki.veloauth.update.ModrinthVersionClient;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -139,6 +140,11 @@ final class ReportGenerator {
                         ? "none"
                         : String.join(",", operationSettings.pendingRestartChanges()),
                 "Pending restart");
+        Optional<ModrinthVersionClient.Release> latestRelease = plugin.getLatestPluginRelease();
+        latestRelease.ifPresent(release -> {
+            addVisible(meta, "latest_version", release.latestVersion(), "Latest release");
+            addVisible(meta, "update_available", release.updateAvailable(), "Update available");
+        });
         // Hidden metadata — useful for support but not displayed on the public page.
         AuthServerProvider authServerProvider = plugin.getAuthServerProvider();
         String authServerName = authServerProvider == null
