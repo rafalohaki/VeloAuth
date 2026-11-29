@@ -130,7 +130,7 @@ final class JdbcAuthDao {
                 column(COL_CONFLICT_TIMESTAMP),
                 column(COL_ORIGINAL_NICKNAME)) + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
-        this.updatePlayerSql = UPDATE_CLAUSE + authTable + SET_CLAUSE +
+        this.updatePlayerSql = updateStatement(authTable,
                 nicknameColumn + COMMA_SPACE_EQUALS_QUESTION +
                 hashColumn + COMMA_SPACE_EQUALS_QUESTION +
                 ipColumn + COMMA_SPACE_EQUALS_QUESTION +
@@ -144,20 +144,24 @@ final class JdbcAuthDao {
                 issuedTimeColumn + COMMA_SPACE_EQUALS_QUESTION +
                 column(COL_CONFLICT_MODE) + COMMA_SPACE_EQUALS_QUESTION +
                 column(COL_CONFLICT_TIMESTAMP) + COMMA_SPACE_EQUALS_QUESTION +
-                column(COL_ORIGINAL_NICKNAME) + " = ?" + WHERE_CLAUSE + lowercaseNicknameColumn + " = ?";
+                column(COL_ORIGINAL_NICKNAME) + SPACE_EQUALS_QUESTION, lowercaseNicknameColumn);
 
         this.deletePlayerSql = "DELETE FROM " + authTable + WHERE_CLAUSE + lowercaseNicknameColumn + " = ?";
 
-        this.updateLoginDataSql = UPDATE_CLAUSE + authTable + SET_CLAUSE
-                + loginIpColumn + COMMA_SPACE_EQUALS_QUESTION
-                + loginDateColumn + SPACE_EQUALS_QUESTION + WHERE_CLAUSE + lowercaseNicknameColumn
-                + SPACE_EQUALS_QUESTION;
+        this.updateLoginDataSql = updateStatement(authTable,
+                loginIpColumn + COMMA_SPACE_EQUALS_QUESTION + loginDateColumn + SPACE_EQUALS_QUESTION,
+                lowercaseNicknameColumn);
 
-        this.markNicknameConflictSql = UPDATE_CLAUSE + authTable + SET_CLAUSE
-                + column(COL_CONFLICT_MODE) + COMMA_SPACE_EQUALS_QUESTION
+        this.markNicknameConflictSql = updateStatement(authTable,
+                column(COL_CONFLICT_MODE) + COMMA_SPACE_EQUALS_QUESTION
                 + column(COL_CONFLICT_TIMESTAMP) + COMMA_SPACE_EQUALS_QUESTION
-                + column(COL_ORIGINAL_NICKNAME) + SPACE_EQUALS_QUESTION
-                + WHERE_CLAUSE + lowercaseNicknameColumn + SPACE_EQUALS_QUESTION;
+                + column(COL_ORIGINAL_NICKNAME) + SPACE_EQUALS_QUESTION, lowercaseNicknameColumn);
+    }
+
+    /** {@code UPDATE table SET assignments WHERE keyColumn = ?}; every value is bound. */
+    private static String updateStatement(String table, String assignments, String keyColumn) {
+        return UPDATE_CLAUSE + table + SET_CLAUSE + assignments + WHERE_CLAUSE + keyColumn
+                + SPACE_EQUALS_QUESTION;
     }
 
     public RegisteredPlayer findPlayerByLowercaseNickname(String lowercaseNickname) throws SQLException {
