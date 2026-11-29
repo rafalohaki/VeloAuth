@@ -2,22 +2,18 @@ package net.rafalohaki.veloauth.i18n;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
-import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
-import java.text.MessageFormat;
 import java.util.Locale;
 import java.util.Map;
-import java.util.MissingResourceException;
 import java.util.Properties;
 import java.util.ResourceBundle;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.regex.Pattern;
 
 /**
  * Internationalization manager for VeloAuth messages.
@@ -28,28 +24,20 @@ import java.util.regex.Pattern;
 public class Messages {
 
     private static final Logger logger = LoggerFactory.getLogger(Messages.class);
+    private static final String UNSUPPORTED_LANGUAGE_MESSAGE =
+            "Unsupported language '{}', falling back to 'en'";
     private static final Map<String, String> DEPRECATED_KEY_ALIASES = Map.of(
             "auth.register.password_too_short", "validation.password.too_short",
             "error.connection.generic", "connection.error.generic"
     );
-    private static final Pattern MINIMESSAGE_HEX_COLOR = Pattern.compile("(?i)<#([0-9a-f]{6})>");
-    private static final Pattern SECTION_LEGACY_CODE = Pattern.compile("(?i)§([0-9a-fk-orx#])");
-    private static final Pattern AMPERSAND_LEGACY_CODE = Pattern.compile(
-            "(?i)&(?:#[0-9a-f]{6}|x(?:&[0-9a-f]){6}|[0-9a-fk-or])");
-    private static final String LITERAL_AMPERSAND_MARKER = "\uFDD0";
-    private static final String LITERAL_SECTION_MARKER = "\uFDD1";
-    private static final String LITERAL_MINIMESSAGE_HEX_MARKER = "\uFDD2";
-    private static final LegacyComponentSerializer LEGACY_COMPONENT_SERIALIZER =
-            LegacyComponentSerializer.builder().character('&').hexColors().build();
 
     // Cache for loaded message files (legacy support)
     private static final Map<String, Properties> messageCache = new ConcurrentHashMap<>();
-    private static final Map<String, String> normalizedPatternCache = new ConcurrentHashMap<>();
 
     // One immutable language generation; reload publishes a fully loaded replacement.
     // Readers capture this volatile reference once per render so a concurrent reload can
     // never mix an old language code with newly published bundles.
-    private volatile LanguageSnapshot snapshot;
+    private volatile LanguageGeneration snapshot;
 
     // Serializes generation builds so a slower older load cannot overwrite a newer one.
     private final ReentrantLock reloadLock = new ReentrantLock();
@@ -72,11 +60,12 @@ public class Messages {
         String initialLanguage = language != null ? language.toLowerCase(Locale.ROOT) : "en";
         // Publish a bootstrap generation so getCurrentLanguage() is already readable while
         // the first bundles load.
-        this.snapshot = new LanguageSnapshot(initialLanguage, null, null);
+        this.snapshot = new LanguageGeneration(initialLanguage, null, null,
+                languageFileManager, logger, this::loadMessages);
         try {
             languageFileManager.initializeLanguageFiles();
-            if (!isSupportedLanguage(initialLanguage)) {
-                logger.warn("Unsupported language '{}', falling back to 'en'", initialLanguage);
+            if (!snapshot.isSupportedLanguage(initialLanguage)) {
+                logger.warn(UNSUPPORTED_LANGUAGE_MESSAGE, initialLanguage);
                 initialLanguage = "en";
             }
             loadLanguage(initialLanguage);
@@ -92,7 +81,8 @@ public class Messages {
     public Messages() {
         this.languageFileManager = null;
         this.useExternalFiles = false;
-        this.snapshot = new LanguageSnapshot("en", null, null);
+        this.snapshot = new LanguageGeneration("en", null, null, null, logger,
+                this::loadMessages);
     }
 
     /**
@@ -107,7 +97,7 @@ public class Messages {
             targetLanguage = "en";
         } else if (!isLanguageSupported(language)) {
             // Validate language is supported
-            logger.warn("Unsupported language '{}', falling back to 'en'", language);
+            logger.warn(UNSUPPORTED_LANGUAGE_MESSAGE, language);
             targetLanguage = "en";
         } else {
             targetLanguage = language.toLowerCase(Locale.ROOT);
@@ -136,7 +126,8 @@ public class Messages {
             }
         }
 
-        this.snapshot = new LanguageSnapshot(language, null, null);
+        this.snapshot = new LanguageGeneration(language, null, null, null, logger,
+                this::loadMessages);
         // Pre-load messages for the new language (legacy mode)
         loadMessages(language);
         return true;
@@ -153,7 +144,7 @@ public class Messages {
         if (!useExternalFiles) {
             logger.warn("Cannot reload - not using external files");
             // Clear legacy cache anyway
-            clearCache();
+            clearStaticCaches();
             return;
         }
 
@@ -161,7 +152,7 @@ public class Messages {
         // change cannot be overwritten by a reload that started earlier.
         reloadLock.lock();
         try {
-            loadLanguageLocked(snapshot.language);
+            loadLanguageLocked(snapshot.language());
         } finally {
             reloadLock.unlock();
         }
@@ -200,7 +191,8 @@ public class Messages {
         // that captured them before this point; the new generation starts with an empty
         // per-locale cache so no bundle from an older generation is reused.
         clearStaticCaches();
-        this.snapshot = new LanguageSnapshot(language, activeBundle, fallbackBundle);
+        this.snapshot = new LanguageGeneration(language, activeBundle, fallbackBundle,
+                languageFileManager, logger, this::loadMessages);
         logger.info("Reloaded language files for: {} (external files enabled)", language);
     }
 
@@ -228,12 +220,13 @@ public class Messages {
         if (!useExternalFiles) {
             // Preserve legacy (JAR) mode semantics: the language changes even though an
             // external reload is a no-op.
-            LanguageSnapshot current = snapshot;
-            String targetLanguage = resolveTargetLanguage(current.language, newLanguage);
-            this.snapshot = new LanguageSnapshot(targetLanguage, null, null);
+            LanguageGeneration current = snapshot;
+            String targetLanguage = resolveTargetLanguage(current.language(), newLanguage);
+            this.snapshot = new LanguageGeneration(targetLanguage, null, null, null, logger,
+                    this::loadMessages);
             loadMessages(targetLanguage);
             reload();
-            logLanguageChange(current.language, targetLanguage);
+            logLanguageChange(current.language(), targetLanguage);
             return;
         }
 
@@ -241,13 +234,13 @@ public class Messages {
         // that is active at publication time rather than a stale pre-reload value.
         reloadLock.lock();
         try {
-            LanguageSnapshot current = snapshot;
-            String targetLanguage = resolveTargetLanguage(current.language, newLanguage);
+            LanguageGeneration current = snapshot;
+            String targetLanguage = resolveTargetLanguage(current.language(), newLanguage);
 
             // Publish only after every bundle loaded successfully; on failure `current`
             // remains active with its language and caches.
             loadLanguageLocked(targetLanguage);
-            logLanguageChange(current.language, targetLanguage);
+            logLanguageChange(current.language(), targetLanguage);
         } finally {
             reloadLock.unlock();
         }
@@ -258,12 +251,12 @@ public class Messages {
             return currentLanguage;
         }
         String normalized = requestedLanguage.toLowerCase(Locale.ROOT);
-        if (isSupportedLanguage(normalized)) {
+        if (snapshot.isSupportedLanguage(normalized)) {
             return normalized;
         }
         // Unknown codes must fall back like setLanguage() rather than creating a custom file
         // or reporting a false current language while serving English text from the JAR.
-        logger.warn("Unsupported language '{}', falling back to 'en'", normalized);
+        logger.warn(UNSUPPORTED_LANGUAGE_MESSAGE, normalized);
         return "en";
     }
 
@@ -279,7 +272,7 @@ public class Messages {
      * @return Current language code
      */
     public String getCurrentLanguage() {
-        return snapshot.language;
+        return snapshot.language();
     }
 
     /**
@@ -290,19 +283,12 @@ public class Messages {
      * @return Formatted message or the key if not found
      */
     public String get(String key, Object... args) {
-        return get(snapshot, key, args);
-    }
-
-    /**
-     * Renders against one captured generation, so a concurrent reload cannot mix the old
-     * language code with newly published bundles.
-     */
-    private String get(LanguageSnapshot current, String key, Object... args) {
+        LanguageGeneration current = snapshot;
         String resolvedKey = resolveMessageKey(key);
         if (useExternalFiles) {
-            return getFromBundle(current, resolvedKey, args);
+            return current.getFromBundle(resolvedKey, args);
         }
-        return getForLanguage(current.language, resolvedKey, args);
+        return getForLanguage(current.language(), resolvedKey, args);
     }
 
     /**
@@ -318,8 +304,9 @@ public class Messages {
     public Component component(String key, NamedTextColor fallbackColor, Object... args) {
         // Resolves through the overridable get(String, Object...) so text supplied by a
         // subclass is rendered here too.
-        String text = get(key, protectFormattingArguments(args));
-        return restoreFormattingArguments(parseWithColors(text, fallbackColor));
+        String text = get(key, MessageFormatting.protectArguments(args));
+        return MessageFormatting.restoreArguments(
+                MessageFormatting.parseWithColors(text, fallbackColor));
     }
 
     /**
@@ -333,57 +320,7 @@ public class Messages {
      * @return supported language code, never {@code null}
      */
     public String resolvePlayerLanguage(@javax.annotation.Nullable Locale clientLocale) {
-        return resolvePlayerLanguage(snapshot, clientLocale);
-    }
-
-    private String resolvePlayerLanguage(LanguageSnapshot current,
-                                         @javax.annotation.Nullable Locale clientLocale) {
-        if (clientLocale == null) {
-            return current.language;
-        }
-        String lang = clientLocale.getLanguage().toLowerCase(Locale.ROOT);
-        String country = clientLocale.getCountry().toLowerCase(Locale.ROOT);
-        String exactVariant = exactSupportedVariant(lang, country);
-        if (exactVariant != null) {
-            return exactVariant;
-        }
-        String baseLanguage = supportedBaseLanguage(lang);
-        if (baseLanguage != null) {
-            return baseLanguage;
-        }
-        // Language-family fallback: a client reporting e.g. pt_PT should land on pt_br
-        // rather than the default when Portuguese has exactly one bundled variant.
-        // Ambiguous families (zh_cn + zh_hk) keep the configured default — no guessing.
-        String familyVariant = singleBuiltInVariantOf(lang);
-        return familyVariant == null ? current.language : familyVariant;
-    }
-
-    @javax.annotation.Nullable
-    private String exactSupportedVariant(String lang, String country) {
-        if (lang.isEmpty() || country.isEmpty()) {
-            return null;
-        }
-        String full = lang + "_" + country;
-        return isSupportedLanguage(full) ? full : null;
-    }
-
-    @javax.annotation.Nullable
-    private String supportedBaseLanguage(String lang) {
-        return !lang.isEmpty() && isSupportedLanguage(lang) ? lang : null;
-    }
-
-    @javax.annotation.Nullable
-    private String singleBuiltInVariantOf(String lang) {
-        String match = null;
-        for (String code : BuiltInLanguages.codes()) {
-            if (code.startsWith(lang + "_") && isSupportedLanguage(code)) {
-                if (match != null) {
-                    return null;
-                }
-                match = code;
-            }
-        }
-        return match;
+        return snapshot.resolvePlayerLanguage(clientLocale);
     }
 
     /**
@@ -394,15 +331,16 @@ public class Messages {
      */
     public Component componentForLocale(@javax.annotation.Nullable Locale clientLocale,
                                         String key, NamedTextColor fallbackColor, Object... args) {
-        LanguageSnapshot current = snapshot;
-        String language = resolvePlayerLanguage(current, clientLocale);
-        if (language.equals(current.language)) {
+        LanguageGeneration current = snapshot;
+        String language = current.resolvePlayerLanguage(clientLocale);
+        if (language.equals(current.language())) {
             return component(key, fallbackColor, args);
         }
         String resolvedKey = resolveMessageKey(key);
-        String text = getForPlayerLanguage(current, language, resolvedKey,
-                protectFormattingArguments(args));
-        return restoreFormattingArguments(parseWithColors(text, fallbackColor));
+        String text = current.getForPlayerLanguage(language, resolvedKey,
+                MessageFormatting.protectArguments(args));
+        return MessageFormatting.restoreArguments(
+                MessageFormatting.parseWithColors(text, fallbackColor));
     }
 
     /**
@@ -420,172 +358,20 @@ public class Messages {
     public String getForLocale(@javax.annotation.Nullable Locale clientLocale,
                                String key, Object... args) {
         String resolvedKey = resolveMessageKey(key);
-        LanguageSnapshot current = snapshot;
-        String language = resolvePlayerLanguage(current, clientLocale);
-        if (language.equals(current.language)) {
+        LanguageGeneration current = snapshot;
+        String language = current.resolvePlayerLanguage(clientLocale);
+        if (language.equals(current.language())) {
             return get(resolvedKey, args);
         }
-        return getForPlayerLanguage(current, language, resolvedKey, args);
+        return current.getForPlayerLanguage(language, resolvedKey, args);
     }
 
-    private String getForPlayerLanguage(LanguageSnapshot current, String language,
-                                        String resolvedKey, Object... args) {
-        String message = useExternalFiles
-                ? getMessageFromPlayerBundle(current, language, resolvedKey)
-                : getMessageFromJar(current.language, language, resolvedKey);
-        if (message == null) {
-            logger.warn("Missing translation key '{}' in all available languages", resolvedKey);
-            return "Missing: " + resolvedKey;
-        }
-        return formatMessageSafely(message, resolvedKey, args);
-    }
-
-    /**
-     * Per-key hierarchy for client-locale messages: requested translation, then the
-     * configured server language, then English. The player bundle is loaded without the
-     * eager English backfill so a key absent from the operator's translation is not
-     * silently replaced by an English value before this resolution runs.
-     */
-    @javax.annotation.Nullable
-    private String getMessageFromPlayerBundle(LanguageSnapshot current, String language,
-                                              String resolvedKey) {
-        ResourceBundle playerBundle = current.playerBundles.computeIfAbsent(
-                language, code -> loadPlayerBundleSafely(current, code));
-
-        String message = findInBundle(playerBundle, resolvedKey);
-        if (message != null) {
-            return message;
-        }
-
-        if (!language.equals(current.language)) {
-            message = findInBundle(current.bundle, resolvedKey);
-            if (message != null) {
-                logger.debug("Missing translation key '{}' in language '{}' — using configured language '{}'",
-                        resolvedKey, language, current.language);
-                return message;
-            }
-        }
-
-        if (!BuiltInLanguages.englishCode().equals(language)) {
-            message = findInBundle(current.englishBundle, resolvedKey);
-            if (message != null && !BuiltInLanguages.englishCode().equals(current.language)) {
-                logger.warn("Missing translation key '{}' in language '{}' and configured language '{}' "
-                                + "— falling back to English",
-                        resolvedKey, language, current.language);
-            }
-        }
-        return message;
-    }
-
-    @javax.annotation.Nullable
-    private String getMessageFromJar(String configuredLanguage, String language, String resolvedKey) {
-        String message = loadMessages(language).getProperty(resolvedKey);
-        if (message != null) {
-            return message;
-        }
-
-        if (!language.equals(configuredLanguage)) {
-            message = loadMessages(configuredLanguage).getProperty(resolvedKey);
-            if (message != null) {
-                logger.debug("Missing translation key '{}' in language '{}' — using configured language '{}'",
-                        resolvedKey, language, configuredLanguage);
-                return message;
-            }
-        }
-
-        if (!BuiltInLanguages.englishCode().equals(language)) {
-            message = loadMessages(BuiltInLanguages.englishCode()).getProperty(resolvedKey);
-        }
-        return message;
-    }
-
-    @javax.annotation.Nullable
-    private static String findInBundle(@javax.annotation.Nullable ResourceBundle resourceBundle, String key) {
-        if (resourceBundle == null) {
-            return null;
-        }
-        try {
-            return resourceBundle.getString(key);
-        } catch (MissingResourceException _) {
-            return null;
-        }
-    }
-
-    private ResourceBundle loadPlayerBundleSafely(LanguageSnapshot current, String language) {
-        try {
-            return languageFileManager.loadLanguageBundle(language, false);
-        } catch (IOException | IllegalArgumentException e) {
-            logger.warn("Cannot load language '{}' for client-locale messages, using default: {}",
-                    language, e.getMessage());
-            return current.bundle;
-        }
-    }
-
-    /**
-     * Parses a localized message that has already been resolved by a collaborator.
-     * Prefer {@link #component(String, NamedTextColor, Object...)} when the key and
-     * formatting arguments are still available, because that path keeps arguments literal.
-     *
-     * @param resolvedText already localized text
-     * @param fallbackColor color used when the text contains no formatting codes
-     * @return rendered Adventure component
-     */
+    /** Renders already-resolved text; prefer {@link #component} when arguments are still available. */
     public Component componentFromResolvedText(String resolvedText, NamedTextColor fallbackColor) {
-        return parseWithColors(resolvedText, fallbackColor);
+        return MessageFormatting.parseWithColors(resolvedText, fallbackColor);
     }
 
-    private static Component parseWithColors(String text, NamedTextColor fallbackColor) {
-        if (text == null || text.isEmpty()) {
-            return Component.empty();
-        }
-
-        String normalizedText = MINIMESSAGE_HEX_COLOR.matcher(text).replaceAll("&#$1");
-        normalizedText = SECTION_LEGACY_CODE.matcher(normalizedText).replaceAll("&$1");
-        if (AMPERSAND_LEGACY_CODE.matcher(normalizedText).find()) {
-            return LEGACY_COMPONENT_SERIALIZER.deserialize(normalizedText);
-        }
-        return Component.text(normalizedText, fallbackColor);
-    }
-
-    private static Object[] protectFormattingArguments(Object[] args) {
-        if (args.length == 0) {
-            return args;
-        }
-
-        Object[] protectedArgs = args.clone();
-        for (int index = 0; index < protectedArgs.length; index++) {
-            Object argument = protectedArgs[index];
-            if (argument instanceof String stringArgument) {
-                protectedArgs[index] = protectFormattingArgument(stringArgument);
-            } else if (argument instanceof Character characterArgument) {
-                protectedArgs[index] = protectFormattingArgument(characterArgument.toString());
-            }
-        }
-        return protectedArgs;
-    }
-
-    private static String protectFormattingArgument(String argument) {
-        return argument
-                .replace("&", LITERAL_AMPERSAND_MARKER)
-                .replace("§", LITERAL_SECTION_MARKER)
-                .replace("<#", LITERAL_MINIMESSAGE_HEX_MARKER);
-    }
-
-    private static Component restoreFormattingArguments(Component component) {
-        return component
-                .replaceText(builder -> builder.matchLiteral(LITERAL_AMPERSAND_MARKER).replacement("&"))
-                .replaceText(builder -> builder.matchLiteral(LITERAL_SECTION_MARKER).replacement("§"))
-                .replaceText(builder -> builder.matchLiteral(LITERAL_MINIMESSAGE_HEX_MARKER).replacement("<#"));
-    }
-
-    /**
-     * Gets a formatted message for a specific language.
-     *
-     * @param language Language code
-     * @param key      Message key
-     * @param args     Arguments for message formatting
-     * @return Formatted message or the key if not found
-     */
+    /** Gets a formatted message for a specific language, falling back to English then the key. */
     public String getForLanguage(String language, String key, Object... args) {
         String resolvedKey = resolveMessageKey(key);
         Properties messages = loadMessages(language);
@@ -608,127 +394,7 @@ public class Messages {
         }
 
         // Format message with arguments if provided
-        return formatMessageSafely(message, resolvedKey, args);
-    }
-    
-    /**
-     * Gets a message from the external ResourceBundle.
-     * Handles missing keys gracefully by returning a fallback.
-     *
-     * @param key  Message key
-     * @param args Arguments for message formatting
-     * @return Formatted message or fallback if not found
-     */
-    private String getFromBundle(LanguageSnapshot current, String key, Object... args) {
-        String resolvedKey = resolveMessageKey(key);
-        try {
-            String message = current.bundle.getString(resolvedKey);
-            return formatMessageSafely(message, resolvedKey, args);
-        } catch (MissingResourceException _) {
-            // Per-key fallback to English. Triggered when the active language file is
-            // corrupted, manually edited to remove keys, or simply missing newer keys
-            // that fillMissingKeysFromEnglish() failed to backfill. Keeps user-facing
-            // text in a real language instead of leaking "Missing: …" to the player.
-            if (current.englishBundle != null && !"en".equals(current.language)) {
-                try {
-                    String message = current.englishBundle.getString(resolvedKey);
-                    logger.warn("Missing translation key '{}' in language '{}' — falling back to English",
-                            resolvedKey, current.language);
-                    return formatMessageSafely(message, resolvedKey, args);
-                } catch (MissingResourceException _) {
-                    // Both the active language and the English fallback lack this entry, so we
-                    // fall through to the placeholder branch below. A debug line gives
-                    // translators a hint when they add new strings.
-                    logger.debug("English fallback also missing key '{}'", resolvedKey);
-                }
-            }
-            logger.warn("Missing translation key '{}' in all available languages", resolvedKey);
-            return "Missing: " + resolvedKey;
-        }
-    }
-    
-    private String formatMessageSafely(String message, String key, Object... args) {
-        if (args.length == 0) {
-            return message;
-        }
-
-        try {
-            return MessageFormat.format(normalizeMessagePattern(message), args);
-        } catch (IllegalArgumentException e) {
-            logger.warn("Failed to format message '{}': {}", key, e.getMessage());
-            return message;
-        }
-    }
-
-    private String normalizeMessagePattern(String message) {
-        if (message.indexOf('{') < 0 && message.indexOf('\'') < 0) {
-            return message;
-        }
-        return normalizedPatternCache.computeIfAbsent(message, Messages::normalizeMessageFormatPattern);
-    }
-
-    private static String normalizeMessageFormatPattern(String message) {
-        return escapeMessageFormatApostrophes(convertBracePlaceholders(message));
-    }
-
-    private static String convertBracePlaceholders(String message) {
-        if (message.indexOf("{}") < 0 || containsIndexedPlaceholders(message)) {
-            return message;
-        }
-
-        StringBuilder sb = new StringBuilder(message.length() + 8);
-        int start = 0;
-        int index = 0;
-        int pos;
-        while ((pos = message.indexOf("{}", start)) >= 0) {
-            sb.append(message, start, pos);
-            sb.append('{').append(index++).append('}');
-            start = pos + 2;
-        }
-        sb.append(message.substring(start));
-        return sb.toString();
-    }
-
-    private static String escapeMessageFormatApostrophes(String message) {
-        if (message.indexOf('\'') < 0) {
-            return message;
-        }
-
-        StringBuilder sb = new StringBuilder(message.length() + 8);
-        // While loop instead of for: doubled apostrophes ("''") consume two chars in one step,
-        // which the for-loop variable would otherwise have to be reassigned to track.
-        int index = 0;
-        while (index < message.length()) {
-            char character = message.charAt(index);
-            if (character != '\'') {
-                sb.append(character);
-                index++;
-            } else if (index + 1 < message.length() && message.charAt(index + 1) == '\'') {
-                sb.append("''");
-                index += 2;
-            } else {
-                sb.append("''");
-                index++;
-            }
-        }
-        return sb.toString();
-    }
-
-    private static boolean containsIndexedPlaceholders(String message) {
-        for (int index = 0; index < message.length() - 2; index++) {
-            if (message.charAt(index) != '{' || !Character.isDigit(message.charAt(index + 1))) {
-                continue;
-            }
-
-            int end = index + 2;
-            while (end < message.length() && Character.isDigit(message.charAt(end))) {
-                end++;
-            }
-            if (end < message.length() && message.charAt(end) == '}') {
-                return true;
-            }
-        }
-        return false;
+        return MessageFormatting.format(logger, message, resolvedKey, args);
     }
 
     private static String resolveMessageKey(String key) {
@@ -745,52 +411,19 @@ public class Messages {
      * @return true if supported
      */
     public boolean isLanguageSupported(String language) {
-        return isSupportedLanguage(language);
+        return snapshot.isSupportedLanguage(language);
     }
 
-    /**
-     * Non-overridable lookup used while a generation is being built: resolving a language
-     * must not dispatch into a subclass from the constructor or while the reload lock is held.
-     */
-    private boolean isSupportedLanguage(String language) {
-        if (language == null) return false;
-
-        String lang = language.toLowerCase(Locale.ROOT);
-
-        // Pure query — does NOT mutate the filesystem. A typo in the config (e.g. "pll")
-        // must surface as "Unsupported language" + EN fallback, not auto-create a custom file.
-        // Operators who want a real custom language drop messages_<code>.properties into the
-        // lang directory themselves; that file will then be picked up as "supported" on next boot.
-        if (useExternalFiles && languageFileManager != null) {
-            return BuiltInLanguages.isBuiltIn(lang) || languageFileManager.fileExists(lang);
-        }
-        return BuiltInLanguages.isBuiltIn(lang);
-    }
-
-    /**
-     * Gets all supported language codes.
-    * Returns built-in languages bundled with the plugin. Users can still add custom languages by placing
-     * messages_*.properties files in the lang directory.
-     *
-     * @return Array of built-in language codes
-     */
+    /** Gets the built-in language codes; custom languages are added via lang/messages_*.properties. */
     public String[] getSupportedLanguages() {
         return BuiltInLanguages.codes();
-    }
-
-    /**
-     * Clears the message cache.
-     * This should be called during reload to ensure fresh messages are loaded.
-     */
-    public void clearCache() {
-        clearStaticCaches();
     }
 
     /** Clears the JVM-wide caches; also called while the reload lock is held. */
     private void clearStaticCaches() {
         int sizeBefore = messageCache.size();
         messageCache.clear();
-        normalizedPatternCache.clear();
+        MessageFormatting.clearPatternCache();
         if (sizeBefore > 0) {
             logger.info("Message cache cleared ({} entries removed)", sizeBefore);
         }
@@ -830,28 +463,4 @@ public class Messages {
 
         return properties;
     }
-
-    /**
-     * One successfully loaded language generation. Bundles and the lazy per-locale cache are
-     * replaced together; a failed reload never mutates the published generation.
-     */
-    private static final class LanguageSnapshot {
-        private final String language;
-        @javax.annotation.Nullable
-        private final ResourceBundle bundle;
-        @javax.annotation.Nullable
-        private final ResourceBundle englishBundle;
-        // Fresh per generation: a render that captured this snapshot keeps using its own
-        // bundles even if a reload publishes a newer generation concurrently.
-        private final Map<String, ResourceBundle> playerBundles = new ConcurrentHashMap<>();
-
-        private LanguageSnapshot(String language,
-                                 @javax.annotation.Nullable ResourceBundle bundle,
-                                 @javax.annotation.Nullable ResourceBundle englishBundle) {
-            this.language = language;
-            this.bundle = bundle;
-            this.englishBundle = englishBundle;
-        }
-    }
-
 }

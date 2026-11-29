@@ -162,29 +162,35 @@ final class LanguageFileUpdater {
 
         static Document parse(String content, Path source) throws IOException {
             List<PhysicalLine> physicalLines = splitPhysicalLines(content);
-            List<LogicalLine> logicalLines = new ArrayList<>();
-            String detectedNewline = DEFAULT_NEWLINE;
-            boolean newlineDetected = false;
+            return new Document(toLogicalLines(physicalLines, source), detectNewline(physicalLines));
+        }
 
+        private static List<LogicalLine> toLogicalLines(
+                List<PhysicalLine> physicalLines, Path source) throws IOException {
+            List<LogicalLine> logicalLines = new ArrayList<>();
             int index = 0;
             while (index < physicalLines.size()) {
                 int start = index;
-                PhysicalLine current;
-                do {
+                PhysicalLine current = physicalLines.get(index++);
+                while (hasContinuation(current.content()) && index < physicalLines.size()) {
                     current = physicalLines.get(index++);
-                    if (!newlineDetected && !current.terminator().isEmpty()) {
-                        detectedNewline = current.terminator();
-                        newlineDetected = true;
-                    }
-                } while (hasContinuation(current.content()) && index < physicalLines.size());
-
+                }
                 StringBuilder raw = new StringBuilder();
                 for (int lineIndex = start; lineIndex < index; lineIndex++) {
                     raw.append(physicalLines.get(lineIndex).raw());
                 }
                 logicalLines.add(LogicalLine.parse(raw.toString(), current.terminator(), source));
             }
-            return new Document(logicalLines, detectedNewline);
+            return logicalLines;
+        }
+
+        private static String detectNewline(List<PhysicalLine> physicalLines) {
+            for (PhysicalLine line : physicalLines) {
+                if (!line.terminator().isEmpty()) {
+                    return line.terminator();
+                }
+            }
+            return DEFAULT_NEWLINE;
         }
 
         Set<String> applyStockMigrations(List<StockMigration> migrations) {

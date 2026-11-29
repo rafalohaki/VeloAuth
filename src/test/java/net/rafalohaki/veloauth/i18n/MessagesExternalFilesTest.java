@@ -112,6 +112,16 @@ class MessagesExternalFilesTest {
     }
 
     @Test
+    void get_customChoiceWithSupplementaryDigit_stillExpandsUnnumberedPlaceholder() throws IOException {
+        String key = "player.transfer.success";
+        rewriteProperty(tempDir.resolve("lang/messages_en.properties"), key,
+                "{} {0,choice,0#zero|1#one{\uD835\uDFD8}}");
+        messages.reload();
+
+        assertEquals("0 zero", messages.get(key, 0));
+    }
+
+    @Test
     void testReload_ReloadsLanguageFiles() throws IOException {
         // Given
         String originalMessage = messages.get("auth.login.success");
