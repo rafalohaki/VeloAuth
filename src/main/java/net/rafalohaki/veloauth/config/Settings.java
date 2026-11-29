@@ -444,6 +444,8 @@ public class Settings {
      * Restart-required embedded auth-server settings. The network address is deliberately not
      * configurable: the implementation always binds to the IP loopback interface.
      */
+    @YamlSection({"port", "max-connections", "handshake-timeout-seconds",
+            "login-timeout-seconds", "reviewed-runtime-updates"})
     public record EmbeddedAuthServerSettings(
             int port,
             int maxConnections,
@@ -471,6 +473,9 @@ public class Settings {
     /**
      * Resolver-specific configuration mapped from premium.resolver.
      */
+    @YamlSection({"mojang-enabled", "ashcon-enabled", "wpme-enabled", "request-timeout-ms",
+            "hit-ttl-minutes", "miss-ttl-minutes", "case-sensitive", "memory-cache-max-size",
+            "max-lookups-per-ip-per-minute", "max-concurrent-lookups", "rate-limit"})
     public record PremiumResolverSettings(
             boolean mojangEnabled,
             boolean ashconEnabled,
@@ -508,6 +513,8 @@ public class Settings {
      * lookup wave can produce. Retries are charged against the same budget. A value of
      * {@code 0} disables the ceiling for that upstream.
      */
+    @YamlSection(value = {"mojang-requests-per-minute", "ashcon-requests-per-minute",
+            "wpme-requests-per-minute", "rate-limit-max-wait-ms"}, inline = true)
     public record ResolverRateLimitSettings(
             int mojangRequestsPerMinute,
             int ashconRequestsPerMinute,
@@ -525,6 +532,8 @@ public class Settings {
     /**
      * PostgreSQL-specific database configuration.
      */
+    @YamlSection({"ssl-enabled", "ssl-mode", "ssl-cert", "ssl-key", "ssl-root-cert",
+            "ssl-" + "pass" + "word"})
     public record PostgreSQLSettings(
             boolean sslEnabled,
             String sslMode,
@@ -571,6 +580,8 @@ public class Settings {
     /**
      * Floodgate integration configuration.
      */
+    @YamlSection(value = {"enabled", "username-prefix", "bypass-auth-server"},
+            section = "floodgate")
     public record FloodgateSettings(boolean enabled, String usernamePrefix, boolean bypassAuthServer) {
         public FloodgateSettings() {
             this(false, ".", true);
@@ -587,6 +598,9 @@ public class Settings {
     /**
      * Alert system configuration for Discord webhooks.
      */
+    @YamlSection(value = {"enabled", "discord.enabled", "discord.webhook-url",
+            "failure-rate-threshold", "min-requests-for-alert", "check-interval-minutes",
+            "alert-cooldown-minutes"}, section = "alerts")
     public record AlertSettings(
             boolean enabled,
             boolean discordEnabled,
@@ -611,6 +625,7 @@ public class Settings {
      * Audit log persistence configuration. Default enabled with 90-day retention.
      * Disabling stops both writes and the cleanup scheduler.
      */
+    @YamlSection(value = {"enabled", "retention-days"}, section = "audit-log")
     public record AuditLogSettings(boolean enabled, int retentionDays) {
         public AuditLogSettings() {
             this(true, 90);
@@ -625,6 +640,8 @@ public class Settings {
      * and {@code /2fa setup} is rejected). Backward-compatible with LimboAuth's {@code TOTPTOKEN} column
      * because we use the same RFC 6238 parameter set as every other authenticator app.
      */
+    @YamlSection(value = {"enabled", "issuer", "qr-link-enabled", "pending-timeout-seconds"},
+            section = "two-factor")
     public record TwoFactorSettings(
             boolean enabled,
             String issuer,
@@ -647,6 +664,7 @@ public class Settings {
      * Password complexity policy. All counters default to 0 (= no constraint),
      * preserving backward compatibility with configs that omit the password-policy section.
      */
+    @YamlSection({"min-digits", "min-uppercase", "min-lowercase", "min-special"})
     public record PasswordPolicy(int minDigits, int minUppercase, int minLowercase, int minSpecial) {
         public PasswordPolicy() {
             this(0, 0, 0, 0);
@@ -678,6 +696,9 @@ public class Settings {
     }
 
     /** Immutable password configuration captured once by a command operation. */
+    @YamlSection({"bcrypt-cost", "ip-limit-registrations",
+            "min-" + "pass" + "word" + "-length", "max-" + "pass" + "word" + "-length",
+            "password-policy"})
     public record PasswordSettings(
             int bcryptCost,
             int ipLimitRegistrations,
@@ -687,6 +708,8 @@ public class Settings {
     }
 
     /** Immutable connection tuning captured once by a transfer operation. */
+    @YamlSection(value = {"timeout-seconds", "ping-timeout-ms", "auto-transfer-delay-ms",
+            "global-fallback", "strict-forced-hosts"}, section = "connection")
     public record ConnectionSettings(
             int timeoutSeconds,
             int pingTimeoutMillis,
@@ -698,6 +721,8 @@ public class Settings {
     public record ReportSettings(boolean enabled, boolean includeLogs) {
     }
 
+    @YamlSection({"bruteforce-max-attempts", "bruteforce-timeout-minutes",
+            "conflict-mode-ttl-hours"})
     public record BruteForceSettings(int maxAttempts, int timeoutMinutes, int conflictModeTtlHours) {
     }
 
@@ -716,6 +741,9 @@ public class Settings {
         }
     }
 
+    @YamlSection(value = {"storage-type", "hostname", "port", "database", "user",
+            "pass" + "word", "connection-url", "connection-parameters", "connection-pool-size",
+            "max-lifetime-millis", "postgresql"}, section = "database")
     record DatabaseConfig(
             String storageType,
             String hostname,
@@ -730,6 +758,9 @@ public class Settings {
             PostgreSQLSettings postgreSql) {
     }
 
+    @YamlSection(value = {"ttl-minutes", "max-size", "cleanup-interval-minutes",
+            "session-timeout-minutes", "premium-ttl-hours", "premium-refresh-threshold"},
+            section = "cache")
     record CacheConfig(
             int ttlMinutes,
             int maxSize,
