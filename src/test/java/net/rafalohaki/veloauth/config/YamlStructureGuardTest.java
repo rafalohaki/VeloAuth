@@ -29,6 +29,34 @@ class YamlStructureGuardTest {
         assertDoesNotThrow(() -> YamlStructureGuard.validate(config));
     }
 
+    @Test
+    void explicitNullWithTrailingCommentIsRejected() throws IOException {
+        Path config = configFile("database: null # note");
+
+        assertThrows(IllegalArgumentException.class, () -> YamlStructureGuard.validate(config));
+    }
+
+    @Test
+    void tildeNullIsRejected() throws IOException {
+        Path config = configFile("database: ~");
+
+        assertThrows(IllegalArgumentException.class, () -> YamlStructureGuard.validate(config));
+    }
+
+    @Test
+    void nullPrefixedScalarIsAccepted() throws IOException {
+        Path config = configFile("database: nullx");
+
+        assertDoesNotThrow(() -> YamlStructureGuard.validate(config));
+    }
+
+    @Test
+    void quotedKeyWithEmptyValueIsRejectedAgain() throws IOException {
+        Path config = configFile("\"mode\":");
+
+        assertThrows(IllegalArgumentException.class, () -> YamlStructureGuard.validate(config));
+    }
+
     private Path configFile(String content) throws IOException {
         Path config = tempDir.resolve("config.yml");
         Files.writeString(config, content);
