@@ -32,9 +32,10 @@ All notable user-visible changes to VeloAuth are documented in this file.
   unreachable, a mirror can still confirm a premium account, but the login is denied instead of
   trusting the mirror.
 - A nickname that has a password account and a Mojang owner no longer locks the Mojang owner out.
-  A client that presents a session-server signed key (Minecraft 1.19+) goes through the Mojang
-  handshake and plays with its own UUID and data, while the account owner keeps the password
-  login. Both cannot be online under the nickname at the same time.
+  A client that presents a session-server signed key in its login packet (Minecraft 1.19 to
+  1.19.2 only; later versions do not send one) goes through the Mojang handshake and plays with
+  its own UUID and data, while the account owner keeps the password login. Both cannot be online
+  under the nickname at the same time.
 
 ### Fixed
 

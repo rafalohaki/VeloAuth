@@ -535,10 +535,12 @@ public class AuthListener {
     }
 
     /**
-     * Whether the client presented a session-server signed key. Velocity rejects an invalid or
-     * expired key before this event fires, and the key is never treated as proof of identity: it
-     * only routes the connection into online mode, where the encryption handshake proves
-     * possession of the private key and a replayed key fails.
+     * Whether the client presented a session-server signed key in its login packet. Velocity
+     * rejects an invalid or expired key before this event fires, and the key is never treated as
+     * proof of identity: it only routes the connection into online mode, where the encryption
+     * handshake proves possession of the private key and a replayed key fails. Only Minecraft 1.19
+     * to 1.19.2 carry the key in the login packet; {@code getIdentifiedKey()} is null for every
+     * later version, which therefore never takes this branch.
      */
     private static boolean presentsSignedKey(PreLoginEvent event) {
         return event.getConnection() instanceof LoginPhaseConnection login
