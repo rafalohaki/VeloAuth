@@ -327,7 +327,6 @@ final class ManagedProtocolRuntime implements ProtocolRuntime {
         }
     }
 
-    @SuppressWarnings("PMD.EmptyCatchBlock")
     private static void closeLoader(RuntimeClassLoader loader) {
         if (loader == null) {
             return;

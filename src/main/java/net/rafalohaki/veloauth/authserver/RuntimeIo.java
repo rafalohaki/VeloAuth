@@ -118,7 +118,6 @@ final class RuntimeIo {
         }
     }
 
-    @SuppressWarnings("PMD.EmptyCatchBlock") // Best-effort close; the read is already failing.
     private static void abortCopy(InputStream input, Thread worker) {
         try {
             input.close();
