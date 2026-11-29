@@ -16,7 +16,6 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.Marker;
 import org.slf4j.MarkerFactory;
 
-import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
@@ -41,6 +40,7 @@ import java.util.function.Supplier;
  * <ul>
  *   <li>{@link DatabaseHealthCheck} - periodic health check monitoring</li>
  *   <li>{@link DatabaseMigrationService} - schema creation and migration</li>
+ *   <li>{@link PremiumProfileReconciler} - verified premium identity reconciliation</li>
  * </ul>
  * 
  * <h2>Cache Invalidation Strategy</h2>
@@ -69,7 +69,6 @@ public class DatabaseManager {
 
     private static final Marker DB_MARKER = MarkerFactory.getMarker("DATABASE");
     private static final Marker CACHE_MARKER = MarkerFactory.getMarker("CACHE");
-    private static final Marker PREMIUM_MARKER = MarkerFactory.getMarker("PREMIUM");
 
     private static final String DATABASE_NOT_CONNECTED = "Database not connected";
     private static final String EXECUTOR_SHUTTING_DOWN = ": Executor is shutting down";
@@ -106,6 +105,7 @@ public class DatabaseManager {
     private final DatabaseHealthCheck healthCheck;
     private final DatabaseMigrationService migrationService;
     private final DatabaseStatisticsQueryService statisticsQueryService;
+    private final PremiumProfileReconciler premiumReconciler;
 
     private ConnectionSource connectionSource;
     private Dao<RegisteredPlayer, String> playerDao;
@@ -144,6 +144,17 @@ public class DatabaseManager {
             logger,
             DB_MARKER
         );
+        this.premiumReconciler = new PremiumProfileReconciler(
+                new PremiumProfileReconciler.DaoAccess(
+                        () -> jdbcAuthDao, () -> playerDao, () -> premiumUuidDao),
+                playerCache,
+                this::runInOrmTransaction,
+                this::executePlayerSave,
+                this::isPlayerPremiumRuntime,
+                messages,
+                logger,
+                failureLogger
+        );
 
         if (logger.isDebugEnabled()) {
             logger.debug(DB_MARKER, messages.get("database.manager.created"), config.getStorageType());
@@ -168,34 +179,42 @@ public class DatabaseManager {
      * @return CompletableFuture<Boolean> - true jeśli sukces
      */
     public CompletableFuture<Boolean> initialize() {
-        return CompletableFuture.supplyAsync(() -> {
-            if (!initializing.compareAndSet(false, true)) {
-                if (logger.isWarnEnabled()) {
-                    logger.warn(DB_MARKER, "initialize() called concurrently — refusing duplicate call");
-                }
-                return connected;
+        return CompletableFuture.supplyAsync(this::initializeOnce, dbExecutor);
+    }
+
+    private boolean initializeOnce() {
+        if (!initializing.compareAndSet(false, true)) {
+            if (logger.isWarnEnabled()) {
+                logger.warn(DB_MARKER, "initialize() called concurrently — refusing duplicate call");
             }
-            lifecycleLock.lock();
-            try {
-                if (closed) {
-                    if (logger.isWarnEnabled()) {
-                        logger.warn(DB_MARKER,
-                                "initialize() called after shutdown — refusing to reopen database");
-                    }
-                    return false;
-                }
-                return SchemaInitializationRetry.execute(config.getStorageType(),
-                        this::performDatabaseInitialization, this::closeConnectionResources);
-            } catch (SQLException e) {
-                if (logger.isErrorEnabled()) {
-                    logger.error(DB_MARKER, "Error during database initialization", e);
-                }
-                return false;
-            } finally {
-                lifecycleLock.unlock();
-                initializing.set(false);
+            return connected;
+        }
+        lifecycleLock.lock();
+        try {
+            return initializeLocked();
+        } finally {
+            lifecycleLock.unlock();
+            initializing.set(false);
+        }
+    }
+
+    private boolean initializeLocked() {
+        if (closed) {
+            if (logger.isWarnEnabled()) {
+                logger.warn(DB_MARKER,
+                        "initialize() called after shutdown — refusing to reopen database");
             }
-        }, dbExecutor);
+            return false;
+        }
+        try {
+            return SchemaInitializationRetry.execute(config.getStorageType(),
+                    this::performDatabaseInitialization, this::closeConnectionResources);
+        } catch (SQLException e) {
+            if (logger.isErrorEnabled()) {
+                logger.error(DB_MARKER, "Error during database initialization", e);
+            }
+            return false;
+        }
     }
 
     private boolean performDatabaseInitialization() throws SQLException {
@@ -311,23 +330,8 @@ public class DatabaseManager {
     }
 
     private void closeConnectionResources() {
-        if (connectionSource != null) {
-            try {
-                connectionSource.close();
-            } catch (Exception e) {
-                if (logger.isErrorEnabled()) {
-                    logger.error(DB_MARKER, "Error closing database connection", e);
-                }
-            }
-            connectionSource = null;
-        }
-        try {
-            config.closeDataSource();
-        } catch (RuntimeException e) {
-            if (logger.isErrorEnabled()) {
-                logger.error(DB_MARKER, "Error closing database data source", e);
-            }
-        }
+        closeConnectionSource();
+        closeDataSourceQuietly();
         if (logger.isInfoEnabled()) {
             logger.info(DB_MARKER, messages.get("database.manager.connection_closed"));
         }
@@ -335,6 +339,30 @@ public class DatabaseManager {
         playerCache.invalidateAll();
         if (logger.isDebugEnabled()) {
             logger.debug(CACHE_MARKER, "Player cache cleared");
+        }
+    }
+
+    private void closeConnectionSource() {
+        if (connectionSource == null) {
+            return;
+        }
+        try {
+            connectionSource.close();
+        } catch (Exception e) {
+            if (logger.isErrorEnabled()) {
+                logger.error(DB_MARKER, "Error closing database connection", e);
+            }
+        }
+        connectionSource = null;
+    }
+
+    private void closeDataSourceQuietly() {
+        try {
+            config.closeDataSource();
+        } catch (RuntimeException e) {
+            if (logger.isErrorEnabled()) {
+                logger.error(DB_MARKER, "Error closing database data source", e);
+            }
         }
     }
 
@@ -388,49 +416,6 @@ public class DatabaseManager {
         }, dbExecutor);
     }
 
-    private DbResult<RegisteredPlayer> findAndMigrateByPremiumUuid(
-            String normalizedNickname, String originalNickname, UUID premiumUuid) {
-        try {
-            RegisteredPlayer byUuid = playerDao.queryForFirst(
-                    playerDao.queryBuilder().where()
-                            .eq("PREMIUMUUID", premiumUuid.toString())
-                            .prepare());
-
-            if (byUuid == null) {
-                return DbResult.success(null);
-            }
-
-            String oldNick = byUuid.getNickname();
-            String oldLowercaseNickname = byUuid.getLowercaseNickname();
-            logger.info(DB_MARKER, "[NICK CHANGE] Premium player {} changed nickname: {} → {}",
-                    premiumUuid, oldNick, originalNickname);
-
-            runInOrmTransaction(() -> {
-                // updateId() must be called BEFORE setNickname() — lowercaseNickname is the @id field,
-                // and update() cannot change the id (it uses id in WHERE). See ORMLite Dao.updateId().
-                playerDao.updateId(byUuid, normalizedNickname);
-                byUuid.setNickname(originalNickname);
-                playerDao.update(byUuid);
-                return null;
-            });
-
-            // Cache mutations happen only after a successful commit so we never reflect
-            // partial state from a rolled-back transaction.
-            playerCache.invalidate(oldLowercaseNickname);
-            playerCache.put(normalizedNickname, byUuid);
-
-            logRuntimeDetection(originalNickname, isPlayerPremiumRuntime(byUuid), byUuid.getHash());
-            return DbResult.success(byUuid);
-        } catch (SQLException e) {
-            if (logger.isErrorEnabled()) {
-                logger.error(DB_MARKER, "Error during UUID-based player lookup for {}",
-                        premiumUuid, e);
-            }
-            return genericDatabaseErrorResult();
-        }
-    }
-
-
     /**
      * Runs {@code task} as one ORMLite transaction, exclusively against every other ORMLite
      * transaction that shares this manager's connection (see {@link #ormTransactionLock}).
@@ -459,71 +444,8 @@ public class DatabaseManager {
         if (normalizedNickname == null || verifiedPremiumUuid == null) {
             return CompletableFuture.completedFuture(DbResult.databaseError(genericDatabaseErrorMessage()));
         }
-        return submitConnectedTask(() -> executeVerifiedProfileReconciliation(
+        return submitConnectedTask(() -> premiumReconciler.reconcile(
                 normalizedNickname, username, verifiedPremiumUuid));
-    }
-
-    private DbResult<PremiumProfileBinding> executeVerifiedProfileReconciliation(
-            String normalizedNickname, String username, UUID verifiedPremiumUuid) {
-        try {
-            RegisteredPlayer player = jdbcAuthDao.findPlayerByLowercaseNickname(normalizedNickname);
-            if (player == null) {
-                return reconcileMissingPlayer(normalizedNickname, username, verifiedPremiumUuid);
-            }
-            return reconcileExistingPlayer(player, username, verifiedPremiumUuid);
-        } catch (SQLException | RuntimeException e) {
-            logDatabaseOperationFailure("verified premium profile reconciliation", username, e);
-            return genericDatabaseErrorResult();
-        }
-    }
-
-    private DbResult<PremiumProfileBinding> reconcileMissingPlayer(
-            String normalizedNickname, String username, UUID verifiedPremiumUuid) {
-        DbResult<RegisteredPlayer> migrated = findAndMigrateByPremiumUuid(
-                normalizedNickname, username, verifiedPremiumUuid);
-        if (migrated.isDatabaseError()) {
-            return DbResult.databaseError(migrated.getErrorMessage());
-        }
-        RegisteredPlayer player = migrated.getValue();
-        if (player == null) {
-            synchronizePremiumUuidCacheBestEffort(username, verifiedPremiumUuid);
-            return DbResult.success(PremiumProfileBinding.standard(verifiedPremiumUuid));
-        }
-        return reconcileExistingPlayer(player, username, verifiedPremiumUuid);
-    }
-
-    private DbResult<PremiumProfileBinding> reconcileExistingPlayer(
-            RegisteredPlayer player, String username, UUID verifiedPremiumUuid) {
-        if (isPasswordAccountWithoutPremiumIdentity(player)) {
-            // A password account whose nickname also belongs to a Mojang account: the verified
-            // player is a second identity under that nickname, never the owner of this account.
-            // The row stays untouched so its owner can still log in with the password.
-            logger.info(PREMIUM_MARKER,
-                    "Mojang-verified player {} joins beside the password account of the same nickname",
-                    username);
-            synchronizePremiumUuidCacheBestEffort(username, verifiedPremiumUuid);
-            return DbResult.success(PremiumProfileBinding.standard(verifiedPremiumUuid));
-        }
-
-        UUID backendUuid = player.getUuidAsUUID();
-        if (backendUuid == null) {
-            logger.error(PREMIUM_MARKER, "Invalid backend UUID in AUTH row for verified player {}", username);
-            return genericDatabaseErrorResult();
-        }
-
-        UUID storedPremiumUuid = parseUuid(player.getPremiumUuid());
-        boolean pendingLegacyBinding = isPendingLegacyPremiumBinding(
-                player, backendUuid, storedPremiumUuid);
-        if (storedPremiumUuid != null && !storedPremiumUuid.equals(verifiedPremiumUuid)
-                && !pendingLegacyBinding) {
-            logger.error(PREMIUM_MARKER,
-                    "Verified Mojang UUID mismatch for AUTH row {}: stored premium identity differs from handshake",
-                    username);
-            return genericDatabaseErrorResult();
-        }
-
-        return persistVerifiedBinding(player, username, verifiedPremiumUuid,
-                backendUuid, storedPremiumUuid, pendingLegacyBinding);
     }
 
     /**
@@ -534,106 +456,7 @@ public class DatabaseManager {
      * player who merely shares the nickname: only the former may manage the account.
      */
     public static boolean isPasswordAccountWithoutPremiumIdentity(RegisteredPlayer player) {
-        return parseUuid(player.getPremiumUuid()) == null
-                && player.hasPassword() && !player.isPreserveUuid();
-    }
-
-    /**
-     * Persists the verified premium identity onto an existing AUTH row and builds the binding.
-     * Decision order is exactly the extracted tail of the reconciliation: stamp the premium
-     * UUID, recompute preserve-uuid, save only when something changed, then expose either the
-     * legacy backend UUID or the verified one.
-     */
-    private DbResult<PremiumProfileBinding> persistVerifiedBinding(
-            RegisteredPlayer player, String username, UUID verifiedPremiumUuid,
-            UUID backendUuid, UUID storedPremiumUuid, boolean pendingLegacyBinding) {
-        boolean requiresSave = false;
-        if (shouldStampPremiumUuid(storedPremiumUuid, verifiedPremiumUuid, pendingLegacyBinding)) {
-            player.setPremiumUuid(verifiedPremiumUuid.toString());
-            requiresSave = true;
-        }
-        boolean preserveBackendUuid = (player.isPreserveUuid() || pendingLegacyBinding)
-                && !backendUuid.equals(verifiedPremiumUuid);
-        if (player.isPreserveUuid() != preserveBackendUuid) {
-            player.setPreserveUuid(preserveBackendUuid);
-            requiresSave = true;
-        }
-
-        if (!persistBindingChanges(player, requiresSave)) {
-            return genericDatabaseErrorResult();
-        }
-
-        synchronizePremiumUuidCacheBestEffort(username, verifiedPremiumUuid);
-        UUID exposedUuid = preserveBackendUuid ? backendUuid : verifiedPremiumUuid;
-
-        if (preserveBackendUuid) {
-            logger.warn(PREMIUM_MARKER,
-                    "Preserving legacy LimboAuth backend UUID for {} after Mojang verification; "
-                            + "AUTH.UUID remains authoritative for backend data",
-                    username);
-        }
-        return DbResult.success(new PremiumProfileBinding(
-                exposedUuid, verifiedPremiumUuid, preserveBackendUuid));
-    }
-
-    private static boolean shouldStampPremiumUuid(
-            UUID storedPremiumUuid, UUID verifiedPremiumUuid, boolean pendingLegacyBinding) {
-        return storedPremiumUuid == null
-                || (pendingLegacyBinding && !storedPremiumUuid.equals(verifiedPremiumUuid));
-    }
-
-    private boolean persistBindingChanges(RegisteredPlayer player, boolean requiresSave) {
-        if (!requiresSave) {
-            return true;
-        }
-        DbResult<Boolean> saveResult = executePlayerSave(player, true);
-        return !saveResult.isDatabaseError() && Boolean.TRUE.equals(saveResult.getValue());
-    }
-
-    private boolean isPendingLegacyPremiumBinding(RegisteredPlayer player, UUID backendUuid,
-                                                  UUID storedPremiumUuid) {
-        if (player.getHash() != null && !player.getHash().isBlank()) {
-            return false;
-        }
-        if (player.isPreserveUuid()) {
-            return storedPremiumUuid == null || storedPremiumUuid.equals(backendUuid);
-        }
-
-        // Recovery path for an operator who already started an older VeloAuth build against
-        // LimboAuth before this marker existed. LimboAuth's default save-uuid flow stores the
-        // deterministic offline UUID in both UUID columns after /premium.
-        UUID expectedOfflineUuid = UUID.nameUUIDFromBytes(
-                ("OfflinePlayer:" + player.getNickname()).getBytes(StandardCharsets.UTF_8));
-        return backendUuid.equals(expectedOfflineUuid)
-                && (storedPremiumUuid == null || storedPremiumUuid.equals(backendUuid));
-    }
-
-    private void synchronizePremiumUuidCacheBestEffort(String username, UUID premiumUuid) {
-        try {
-            if (!premiumUuidDao.saveOrUpdateStrict(premiumUuid, username)) {
-                logger.warn(PREMIUM_MARKER,
-                        "PREMIUM_UUIDS cache did not accept verified profile for {}; AUTH remains authoritative",
-                        username);
-            }
-        } catch (SQLException | RuntimeException e) {
-            logger.warn(PREMIUM_MARKER,
-                    "Could not refresh PREMIUM_UUIDS cache for {}; AUTH/verified handshake remain authoritative",
-                    username);
-            if (logger.isDebugEnabled()) {
-                logger.debug(PREMIUM_MARKER, "PREMIUM_UUIDS refresh failure details for {}", username, e);
-            }
-        }
-    }
-
-    private static UUID parseUuid(String value) {
-        if (value == null || value.isBlank()) {
-            return null;
-        }
-        try {
-            return UUID.fromString(value);
-        } catch (IllegalArgumentException _) {
-            return null;
-        }
+        return PremiumProfileReconciler.isPasswordAccountWithoutPremiumIdentity(player);
     }
 
     private CompletableFuture<DbResult<RegisteredPlayer>> lookupPlayer(String nickname, boolean runtimeDetection) {
@@ -1090,9 +913,9 @@ public class DatabaseManager {
 
     private DbResult<Boolean> authoritativePremiumStatus(String username, RegisteredPlayer authPlayer) {
         boolean premium = isPlayerPremiumRuntime(authPlayer);
-        UUID authPremiumUuid = premium ? parseUuid(authPlayer.getPremiumUuid()) : null;
+        UUID authPremiumUuid = premium ? PremiumProfileReconciler.parseUuid(authPlayer.getPremiumUuid()) : null;
         if (authPremiumUuid != null) {
-            synchronizePremiumUuidCacheBestEffort(username, authPremiumUuid);
+            premiumReconciler.synchronizePremiumUuidCacheBestEffort(username, authPremiumUuid);
         }
         if (logger.isDebugEnabled()) {
             logger.debug(DB_MARKER,
@@ -1231,7 +1054,7 @@ public class DatabaseManager {
         return hash == null || hash.isEmpty();
     }
 
-    private void logRuntimeDetection(String nickname, boolean isPremium, String hash) {
+    static void logRuntimeDetection(String nickname, boolean isPremium, String hash) {
         if (logger.isDebugEnabled()) {
             logger.debug(DB_MARKER, "[RUNTIME DETECTION] {} -> {} (hash empty: {})", 
                        nickname, isPremium ? "PREMIUM" : "OFFLINE", 
@@ -1312,13 +1135,7 @@ public class DatabaseManager {
                     RegistrationCommitState.CANCELLED)) {
                 return RegistrationTimeoutDisposition.CANCELLED_BEFORE_COMMIT;
             }
-            return switch (state.get()) {
-                case COMMITTING -> RegistrationTimeoutDisposition.COMMIT_IN_PROGRESS;
-                case COMMITTED -> RegistrationTimeoutDisposition.COMMIT_COMPLETED;
-                case COMMIT_UNKNOWN -> RegistrationTimeoutDisposition.COMMIT_UNKNOWN;
-                case PRE_COMMIT, CANCELLED, COMPLETED_WITHOUT_COMMIT, DUPLICATE, FAILED ->
-                        RegistrationTimeoutDisposition.NO_ACTION;
-            };
+            return state.get().timeoutDisposition();
         }
 
         /**
@@ -1381,25 +1198,36 @@ public class DatabaseManager {
         }
 
         private RegistrationResult resolvedResult() {
-            return switch (state.get()) {
-                case COMMITTED -> RegistrationResult.CREATED;
-                case COMMIT_UNKNOWN -> RegistrationResult.COMMIT_UNKNOWN;
-                case DUPLICATE -> RegistrationResult.DUPLICATE;
-                case CANCELLED -> RegistrationResult.CANCELLED;
-                case PRE_COMMIT, COMPLETED_WITHOUT_COMMIT, COMMITTING, FAILED -> null;
-            };
+            return state.get().resolvedResult();
         }
     }
 
     private enum RegistrationCommitState {
-        PRE_COMMIT,
-        CANCELLED,
-        COMPLETED_WITHOUT_COMMIT,
-        COMMITTING,
-        COMMITTED,
-        COMMIT_UNKNOWN,
-        DUPLICATE,
-        FAILED
+        PRE_COMMIT(RegistrationTimeoutDisposition.NO_ACTION, null),
+        CANCELLED(RegistrationTimeoutDisposition.NO_ACTION, RegistrationResult.CANCELLED),
+        COMPLETED_WITHOUT_COMMIT(RegistrationTimeoutDisposition.NO_ACTION, null),
+        COMMITTING(RegistrationTimeoutDisposition.COMMIT_IN_PROGRESS, null),
+        COMMITTED(RegistrationTimeoutDisposition.COMMIT_COMPLETED, RegistrationResult.CREATED),
+        COMMIT_UNKNOWN(RegistrationTimeoutDisposition.COMMIT_UNKNOWN, RegistrationResult.COMMIT_UNKNOWN),
+        DUPLICATE(RegistrationTimeoutDisposition.NO_ACTION, RegistrationResult.DUPLICATE),
+        FAILED(RegistrationTimeoutDisposition.NO_ACTION, null);
+
+        private final RegistrationTimeoutDisposition timeoutDisposition;
+        private final RegistrationResult resolvedResult;
+
+        RegistrationCommitState(RegistrationTimeoutDisposition timeoutDisposition,
+                                RegistrationResult resolvedResult) {
+            this.timeoutDisposition = timeoutDisposition;
+            this.resolvedResult = resolvedResult;
+        }
+
+        RegistrationTimeoutDisposition timeoutDisposition() {
+            return timeoutDisposition;
+        }
+
+        RegistrationResult resolvedResult() {
+            return resolvedResult;
+        }
     }
 
     /**

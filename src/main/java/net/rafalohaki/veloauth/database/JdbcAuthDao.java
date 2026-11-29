@@ -247,21 +247,22 @@ final class JdbcAuthDao {
 
     public boolean upsertPlayer(RegisteredPlayer player) throws SQLException {
         Objects.requireNonNull(player, PLAYER_MUST_NOT_BE_NULL);
+        return upsertWithRetries(player, 1);
+    }
 
-        for (int attempt = 1; attempt <= MAX_UPSERT_ATTEMPTS; attempt++) {
-            try {
-                return upsertPlayerOnce(player);
-            } catch (SQLException e) {
-                if (!isRetryableTransactionFailure(e) || attempt == MAX_UPSERT_ATTEMPTS) {
-                    throw e;
-                }
-                if (logger.isDebugEnabled()) {
-                    logger.debug("Retrying AUTH upsert after transaction conflict for {} (attempt {}/{})",
-                            player.getLowercaseNickname(), attempt + 1, MAX_UPSERT_ATTEMPTS);
-                }
+    private boolean upsertWithRetries(RegisteredPlayer player, int attempt) throws SQLException {
+        try {
+            return upsertPlayerOnce(player);
+        } catch (SQLException e) {
+            if (!isRetryableTransactionFailure(e) || attempt == MAX_UPSERT_ATTEMPTS) {
+                throw e;
             }
+            if (logger.isDebugEnabled()) {
+                logger.debug("Retrying AUTH upsert after transaction conflict for {} (attempt {}/{})",
+                        player.getLowercaseNickname(), attempt + 1, MAX_UPSERT_ATTEMPTS);
+            }
+            return upsertWithRetries(player, attempt + 1);
         }
-        throw new SQLException("AUTH upsert retry loop ended unexpectedly");
     }
 
     private boolean upsertPlayerOnce(RegisteredPlayer player) throws SQLException {
@@ -490,21 +491,7 @@ final class JdbcAuthDao {
 
         RegisteredPlayer player = new RegisteredPlayer();
         try {
-            player.setNickname(nickname);
-            if (storedLowercaseNickname == null || storedLowercaseNickname.isBlank()
-                    || !storedLowercaseNickname.equals(player.getLowercaseNickname())) {
-                throw new IllegalArgumentException("Stored lowercase nickname does not match nickname");
-            }
-            player.setHash(resultSet.getString(COL_HASH));
-            player.setIp(resultSet.getString(COL_IP));
-            player.setLoginIp(resultSet.getString(COL_LOGIN_IP));
-            player.setUuid(resultSet.getString(COL_UUID));
-            player.setRegDate(resultSet.getLong(COL_REG_DATE));
-            player.setLoginDate(resultSet.getLong(COL_LOGIN_DATE));
-            player.setPremiumUuid(resultSet.getString(COL_PREMIUM_UUID));
-            player.setPreserveUuid(resultSet.getBoolean(COL_PRESERVE_UUID));
-            player.setTotpToken(resultSet.getString(COL_TOTP_TOKEN));
-            player.setIssuedTime(resultSet.getLong(COL_ISSUED_TIME));
+            populatePlayer(player, resultSet, nickname, storedLowercaseNickname);
             return player;
         } catch (IllegalArgumentException e) {
             if (logger.isWarnEnabled()) {
@@ -515,6 +502,25 @@ final class JdbcAuthDao {
             }
             throw new SQLException("Invalid AUTH row stored in database for player: " + nickname, e);
         }
+    }
+
+    private void populatePlayer(RegisteredPlayer player, ResultSet resultSet, String nickname,
+                                String storedLowercaseNickname) throws SQLException {
+        player.setNickname(nickname);
+        if (storedLowercaseNickname == null || storedLowercaseNickname.isBlank()
+                || !storedLowercaseNickname.equals(player.getLowercaseNickname())) {
+            throw new IllegalArgumentException("Stored lowercase nickname does not match nickname");
+        }
+        player.setHash(resultSet.getString(COL_HASH));
+        player.setIp(resultSet.getString(COL_IP));
+        player.setLoginIp(resultSet.getString(COL_LOGIN_IP));
+        player.setUuid(resultSet.getString(COL_UUID));
+        player.setRegDate(resultSet.getLong(COL_REG_DATE));
+        player.setLoginDate(resultSet.getLong(COL_LOGIN_DATE));
+        player.setPremiumUuid(resultSet.getString(COL_PREMIUM_UUID));
+        player.setPreserveUuid(resultSet.getBoolean(COL_PRESERVE_UUID));
+        player.setTotpToken(resultSet.getString(COL_TOTP_TOKEN));
+        player.setIssuedTime(resultSet.getLong(COL_ISSUED_TIME));
     }
 
     /**

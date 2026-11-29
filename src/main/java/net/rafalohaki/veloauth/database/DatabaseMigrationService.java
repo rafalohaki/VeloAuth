@@ -242,9 +242,7 @@ class DatabaseMigrationService {
     }
 
     private void logMigrationComplete(ColumnMigrationResult result) {
-        if (logger.isDebugEnabled() && (!result.hasPremiumUuid || !result.hasTotpToken || !result.hasIssuedTime
-                || !result.hasConflictMode || !result.hasConflictTimestamp || !result.hasOriginalNickname
-                || !result.hasPreserveUuid)) {
+        if (logger.isDebugEnabled() && result.hasMissingColumns()) {
             logger.debug(DB_MARKER, "AUTH schema migration for limboauth completed");
         }
     }
@@ -405,6 +403,12 @@ class DatabaseMigrationService {
     private record ColumnMigrationResult(boolean hasPremiumUuid, boolean hasTotpToken, boolean hasIssuedTime,
                                          boolean hasConflictMode, boolean hasConflictTimestamp,
                                          boolean hasOriginalNickname, boolean hasPreserveUuid) {
+
+        boolean hasMissingColumns() {
+            return !hasPremiumUuid || !hasTotpToken || !hasIssuedTime
+                    || !hasConflictMode || !hasConflictTimestamp || !hasOriginalNickname
+                    || !hasPreserveUuid;
+        }
     }
 
     record MigrationResult(int legacyUuidCandidates, int legacyUuidRowsMarked) {
