@@ -24,8 +24,7 @@ All notable user-visible changes to VeloAuth are documented in this file.
   one, rejects the configuration instead of silently restoring the default routing. A misspelled
   key under `connection` is reported with a warning, and the effective routing is logged when
   the proxy starts.
-- Thanks to @valenvives for the report, the option design and the test scenarios in #93; the
-  change landed as maintainer-authored commits.
+- The `connection.strict-forced-hosts` option was prompted by the report in #93 by @valenvives.
 
 ### Changed
 
