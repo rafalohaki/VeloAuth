@@ -170,7 +170,6 @@ public class DiscordWebhookClient {
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             return handleHttpResponse(response);
-
         } catch (IOException e) {
             if (logger.isWarnEnabled()) {
                 logger.warn(ALERT_MARKER, "Discord webhook IO error (webhook: {})",
@@ -199,6 +198,16 @@ public class DiscordWebhookClient {
             }
             return false;
         }
+    }
+
+    private HttpRequest createRequest(Map<String, Object> payload) {
+        String jsonBody = JSON_MAPPER.toJson(payload);
+        return HttpRequest.newBuilder()
+                .uri(URI.create(webhookUrl))
+                .header("Content-Type", "application/json")
+                .timeout(REQUEST_TIMEOUT)
+                .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
+                .build();
     }
 
     /**

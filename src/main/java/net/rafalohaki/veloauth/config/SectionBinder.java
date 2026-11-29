@@ -221,26 +221,37 @@ final class SectionBinder {
         }
     }
 
-    @SuppressWarnings({"unchecked", "PMD.PreserveStackTrace"}) // The unwrapped cause keeps its trace.
     private static <T extends Record> T instantiate(
             Class<?> type,
             Class<?>[] parameterTypes,
             Object[] arguments) {
         try {
-            Constructor<T> constructor = (Constructor<T>) type.getDeclaredConstructor(parameterTypes);
-            return constructor.newInstance(arguments);
-        } catch (NoSuchMethodException | InstantiationException | IllegalAccessException e) {
-            throw new IllegalStateException("Cannot instantiate " + type.getName(), e);
+            return newRecord(type, parameterTypes, arguments);
         } catch (InvocationTargetException e) {
-            Throwable cause = e.getCause();
-            if (cause instanceof RuntimeException runtime) {
-                throw runtime;
-            }
-            if (cause instanceof Error error) {
-                throw error;
-            }
-            throw new IllegalStateException("Cannot instantiate " + type.getName(), cause);
+            throw unwrapInvocationFailure(type, e);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Cannot instantiate " + type.getName(), e);
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T extends Record> T newRecord(
+            Class<?> type,
+            Class<?>[] parameterTypes,
+            Object[] arguments) throws ReflectiveOperationException {
+        Constructor<T> constructor = (Constructor<T>) type.getDeclaredConstructor(parameterTypes);
+        return constructor.newInstance(arguments);
+    }
+
+    private static RuntimeException unwrapInvocationFailure(Class<?> type, InvocationTargetException e) {
+        Throwable cause = e.getCause();
+        if (cause instanceof RuntimeException runtime) {
+            return runtime;
+        }
+        if (cause instanceof Error error) {
+            throw error;
+        }
+        return new IllegalStateException("Cannot instantiate " + type.getName(), cause);
     }
 
     @SuppressWarnings("unchecked")

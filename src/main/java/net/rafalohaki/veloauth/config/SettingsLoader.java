@@ -3,6 +3,7 @@ package net.rafalohaki.veloauth.config;
 import net.rafalohaki.veloauth.database.DatabaseType;
 import org.slf4j.Logger;
 import org.spongepowered.configurate.ConfigurationNode;
+import org.spongepowered.configurate.loader.ParsingException;
 import org.spongepowered.configurate.yaml.YamlConfigurationLoader;
 
 import java.io.IOException;
@@ -66,24 +67,32 @@ final class SettingsLoader {
 
     private static Object toJavaValue(ConfigurationNode node, String location) {
         if (node.isMap()) {
-            Map<String, Object> result = new LinkedHashMap<>();
-            for (Map.Entry<Object, ? extends ConfigurationNode> entry
-                    : node.childrenMap().entrySet()) {
-                if (!(entry.getKey() instanceof String key)) {
-                    throw new IllegalArgumentException(location + " keys must be strings");
-                }
-                result.put(key, toJavaValue(entry.getValue(), location + '.' + key));
-            }
-            return result;
+            return toJavaMap(node, location);
         }
         if (node.isList()) {
-            List<Object> result = new ArrayList<>();
-            for (ConfigurationNode child : node.childrenList()) {
-                result.add(toJavaValue(child, location));
-            }
-            return result;
+            return toJavaList(node, location);
         }
         return node.rawScalar();
+    }
+
+    private static Map<String, Object> toJavaMap(ConfigurationNode node, String location) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        for (Map.Entry<Object, ? extends ConfigurationNode> entry
+                : node.childrenMap().entrySet()) {
+            if (!(entry.getKey() instanceof String key)) {
+                throw new IllegalArgumentException(location + " keys must be strings");
+            }
+            result.put(key, toJavaValue(entry.getValue(), location + '.' + key));
+        }
+        return result;
+    }
+
+    private static List<Object> toJavaList(ConfigurationNode node, String location) {
+        List<Object> result = new ArrayList<>();
+        for (ConfigurationNode child : node.childrenList()) {
+            result.add(toJavaValue(child, location));
+        }
+        return result;
     }
 
     private static void loadDebugSettings(Map<String, Object> config, Builder state) {
