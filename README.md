@@ -281,7 +281,8 @@ about each such entry at startup and, rate-limited, when it blocks a transfer. F
 adding a game server to the entry, for example `["limbo", "lobby"]`.
 
 Whenever one of the options blocks a transfer, VeloAuth logs a warning, at most one every 30
-seconds per kind.
+seconds per kind. Both keys accept only `true` or `false`; any other value rejects the
+configuration instead of silently restoring the default routing.
 
 ### VeloAuth Config
 

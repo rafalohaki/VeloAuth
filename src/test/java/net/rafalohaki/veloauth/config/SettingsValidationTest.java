@@ -8,6 +8,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -380,6 +381,48 @@ class SettingsValidationTest {
                 "Generated default config should document the strict-forced-hosts default");
         assertTrue(settings.isGlobalFallbackEnabled());
         assertFalse(settings.isStrictForcedHostsEnabled());
+    }
+
+    @ParameterizedTest(name = "should reject strict-forced-hosts={0}")
+    @ValueSource(strings = {"ture", "\"yes\"", "1", "null"})
+    void invalidRoutingFlagValue_RejectsTheConfig(String value) throws IOException {
+        Files.writeString(tempDir.resolve("config.yml"), """
+                connection:
+                  strict-forced-hosts: %s
+                """.formatted(value));
+
+        assertFalse(settings.load(), "A present routing key must hold an explicit boolean");
+    }
+
+    @Test
+    void emptyRoutingFlagValue_IsNotTreatedAsMissing() throws IOException {
+        Files.writeString(tempDir.resolve("config.yml"), """
+                connection:
+                  global-fallback:
+                """);
+
+        assertFalse(settings.load(), "An empty value is a present, invalid value");
+    }
+
+    @Test
+    void rejectedReload_KeepsThePreviouslyLoadedRouting() throws IOException {
+        Path configFile = tempDir.resolve("config.yml");
+        Files.writeString(configFile, """
+                connection:
+                  strict-forced-hosts: true
+                  global-fallback: false
+                """);
+        assertTrue(settings.load());
+
+        Files.writeString(configFile, """
+                connection:
+                  strict-forced-hosts: ture
+                  global-fallback: false
+                """);
+
+        assertFalse(settings.load(), "A typo in a routing flag must reject the reload");
+        assertTrue(settings.isStrictForcedHostsEnabled(), "The active routing must stay strict");
+        assertFalse(settings.isGlobalFallbackEnabled(), "The active routing must keep the fallback off");
     }
 
     private int autoTransferDelayMillis() {

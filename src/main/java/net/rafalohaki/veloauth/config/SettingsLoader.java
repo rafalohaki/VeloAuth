@@ -277,11 +277,26 @@ final class SettingsLoader {
                     CONFIG_KEY_PING_TIMEOUT_MS, state.pingTimeoutMillis);
             state.autoTransferDelayMillis = YamlParserUtils.getInt(connection,
                     CONFIG_KEY_AUTO_TRANSFER_DELAY_MS, state.autoTransferDelayMillis);
-            state.globalFallback = YamlParserUtils.getBoolean(connection,
-                    CONFIG_KEY_GLOBAL_FALLBACK, state.globalFallback);
-            state.strictForcedHosts = YamlParserUtils.getBoolean(connection,
-                    CONFIG_KEY_STRICT_FORCED_HOSTS, state.strictForcedHosts);
         }
+        state.globalFallback = routingFlag(connection, CONFIG_KEY_GLOBAL_FALLBACK, state.globalFallback);
+        state.strictForcedHosts = routingFlag(connection, CONFIG_KEY_STRICT_FORCED_HOSTS, state.strictForcedHosts);
+    }
+
+    /**
+     * Boolean routing flag under {@code connection}. A missing key keeps the default; a key that
+     * is present must hold an explicit boolean (an explicit YAML null is rejected earlier by
+     * {@link YamlStructureGuard}). Silently falling back for a typo would open the routing the
+     * operator tried to restrict, so the configuration is rejected instead.
+     */
+    private static boolean routingFlag(Map<String, Object> connection, String key, boolean defaultValue) {
+        if (!connection.containsKey(key)) {
+            return defaultValue;
+        }
+        Object value = connection.get(key);
+        if (value instanceof Boolean bool) {
+            return bool;
+        }
+        throw new IllegalArgumentException("connection." + key + " must be true or false, got: " + value);
     }
 
     private static void loadSecuritySettings(Map<String, Object> config, Builder state) {

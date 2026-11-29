@@ -17,7 +17,8 @@ All notable user-visible changes to VeloAuth are documented in this file.
 - Both options apply to post-login transfers, the backend wait loop and the premium/Floodgate
   auth-server bypass, require a full proxy restart, and warn at most once every 30 seconds per
   kind when they block a transfer. `/vauth report` metadata shows both flags as `global_fallback`
-  and `strict_forced_hosts`.
+  and `strict_forced_hosts`. Both keys accept only `true` or `false`; any other value rejects the
+  configuration instead of silently restoring the default routing.
 - Thanks to @valenvives for the report, the option design and the test scenarios in #93; the
   change landed as maintainer-authored commits.
 

@@ -19,7 +19,8 @@ final class YamlStructureGuard {
             "database", "postgresql", "cache", "auth-server", "embedded", "picolimbo",
             "connection", "security", "password-policy", "premium", "resolver", "floodgate",
             "alerts", "discord", "audit-log", "two-factor", "report");
-    private static final Set<String> REQUIRED_SCALAR_KEYS = Set.of("mode");
+    private static final Set<String> REQUIRED_SCALAR_KEYS = Set.of(
+            "mode", "strict-forced-hosts", "global-fallback");
 
     private YamlStructureGuard() {
     }

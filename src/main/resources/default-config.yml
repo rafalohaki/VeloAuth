@@ -136,7 +136,9 @@ connection:
   # first world. PlayerSettingsChangedEvent is not a world-readiness signal.
   # 0 disables the buffer; values above 30000 are rejected.
   auto-transfer-delay-ms: 1500
-  # Backend routing after authentication. Both keys need a full proxy restart.
+  # Backend routing after authentication. Both keys need a full proxy restart
+  # and accept only true or false; any other value is rejected when the
+  # configuration is loaded, instead of silently restoring the default.
   # Global fallback: when nothing in the Velocity `try` list answers, VeloAuth tries
   # every other registered server that is not the auth server, in Velocity's order.
   # The default true keeps players online through an outage, but they can land on an
