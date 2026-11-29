@@ -228,9 +228,10 @@ class CommandContext {
             return null;
         }
 
-        if (DatabaseErrorHandler.handleError(
-                dbResult, username, commandName + " lookup for", logger, messages, settings,
-                player, messageSender)) {
+        if (DatabaseErrorHandler.handleError(dbResult,
+                new DatabaseErrorHandler.DatabaseErrorContext(
+                        username, commandName + " lookup for", logger, messages, settings,
+                        player, messageSender))) {
             return null;
         }
         return dbResult;
@@ -277,24 +278,6 @@ class CommandContext {
     /**
      * Checks premium status with error handling and logging.
      */
-    DatabaseManager.DbResult<Boolean> checkPremiumStatus(Player player, String operation) {
-        DatabaseManager.DbResult<Boolean> result;
-        try {
-            result = databaseManager.isPremium(player.getUsername()).join();
-        } catch (CompletionException e) {
-            logger.error(DB_MARKER, "[DATABASE ERROR] {} failed for {}", operation, player.getUsername(), e);
-            player.sendMessage(playerComponent(player, MSG_DATABASE_QUERY_ERROR, NamedTextColor.RED));
-            return DatabaseManager.DbResult.databaseError("CompletionException: " + e.getMessage());
-        }
-        if (result.isDatabaseError()) {
-            if (logger.isErrorEnabled()) {
-                logger.error(SECURITY_MARKER, "[DATABASE ERROR] {} failed for {}: {}", operation, player.getUsername(), result.getErrorMessage());
-            }
-            player.sendMessage(playerComponent(player, MSG_DATABASE_QUERY_ERROR, NamedTextColor.RED));
-        }
-        return result;
-    }
-
     DatabaseManager.DbResult<Boolean> checkPremiumStatus(
             String username, Player player, String operation,
             ConnectionLifecycleRegistry.Operation connectionOperation) {
@@ -321,21 +304,14 @@ class CommandContext {
         return result;
     }
 
-    /**
-     * Handles database errors consistently across all commands.
-     */
-    boolean handleDatabaseError(DatabaseManager.DbResult<?> result, Player player, String operation) {
-        return DatabaseErrorHandler.handleError(
-                result, player, operation, logger, messages, settings);
-    }
-
     boolean handleDatabaseError(
             DatabaseManager.DbResult<?> result, String identifier, Player player, String operation,
             ConnectionLifecycleRegistry.Operation connectionOperation) {
-        return DatabaseErrorHandler.handleError(
-                result, identifier, operation, logger, messages, settings, player,
-                message -> runIfConnectionCurrent(
-                        connectionOperation, () -> player.sendMessage(message)));
+        return DatabaseErrorHandler.handleError(result,
+                new DatabaseErrorHandler.DatabaseErrorContext(
+                        identifier, operation, logger, messages, settings, player,
+                        message -> runIfConnectionCurrent(
+                                connectionOperation, () -> player.sendMessage(message))));
     }
 
     /**

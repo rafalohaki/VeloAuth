@@ -293,37 +293,6 @@ public final class CommandHelper {
     }
 
     /**
-     * Sends a success message to the command source.
-     *
-     * @param source  Command source to send message to
-     * @param message Success message to send
-     */
-    public static void sendSuccess(CommandSource source, String message) {
-        source.sendMessage(ValidationUtils.createSuccessComponent(message));
-    }
-
-    /**
-     * Sends a localized success message to the command source.
-     *
-     * @param source   Command source to send message to
-     * @param messages Messages for localization
-     * @param key      Message key to localize
-     */
-    public static void sendSuccess(CommandSource source, Messages messages, String key) {
-        source.sendMessage(messages.component(key, NamedTextColor.GREEN));
-    }
-
-    /**
-     * Sends a warning message to the command source.
-     *
-     * @param source  Command source to send message to
-     * @param message Warning message to send
-     */
-    public static void sendWarning(CommandSource source, String message) {
-        source.sendMessage(ValidationUtils.createWarningComponent(message));
-    }
-
-    /**
      * Resolves a command status/error message for a specific audience.
      */
     @FunctionalInterface

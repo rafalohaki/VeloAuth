@@ -202,21 +202,26 @@ class ChangePasswordCommand extends AbstractPasswordCommand {
             if (connected == origin) {
                 continue;
             }
-            try {
-                if (connected.getUsername().equalsIgnoreCase(username)) {
-                    connected.disconnect(ctx.playerComponent(
-                            connected, "general.kick.message", NamedTextColor.YELLOW));
-                    if (ctx.logger().isWarnEnabled()) {
-                        ctx.logger().warn(
-                                "Disconnected duplicate player {} — password changed from IP {}",
-                                username, playerIp);
-                    }
-                }
-            } catch (RuntimeException disconnectFailure) {
-                ctx.logger().error(AUTH_MARKER,
-                        "Failed to disconnect duplicate session for {} after password change",
-                        username, disconnectFailure);
+            disconnectDuplicate(connected, username, playerIp);
+        }
+    }
+
+    private void disconnectDuplicate(Player connected, String username, String playerIp) {
+        try {
+            if (!connected.getUsername().equalsIgnoreCase(username)) {
+                return;
             }
+            connected.disconnect(ctx.playerComponent(
+                    connected, "general.kick.message", NamedTextColor.YELLOW));
+            if (ctx.logger().isWarnEnabled()) {
+                ctx.logger().warn(
+                        "Disconnected duplicate player {} — password changed from IP {}",
+                        username, playerIp);
+            }
+        } catch (RuntimeException disconnectFailure) {
+            ctx.logger().error(AUTH_MARKER,
+                    "Failed to disconnect duplicate session for {} after password change",
+                    username, disconnectFailure);
         }
     }
 }

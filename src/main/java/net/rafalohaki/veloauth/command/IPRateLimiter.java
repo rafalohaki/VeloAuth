@@ -117,8 +117,12 @@ public class IPRateLimiter {
             }
             return;
         }
-        // attempts > maxAttempts — sustained hammering. Warn every maxAttempts hits to keep
-        // log volume bounded; debug-log the rest so the trace is still available.
+        logSustainedHammering(address, attempts);
+    }
+
+    // attempts > maxAttempts — sustained hammering. Warn every maxAttempts hits to keep
+    // log volume bounded; debug-log the rest so the trace is still available.
+    private void logSustainedHammering(InetAddress address, int attempts) {
         if (attempts % maxAttempts == 0) {
             if (logger.isWarnEnabled()) {
                 logger.warn(SECURITY_MARKER,

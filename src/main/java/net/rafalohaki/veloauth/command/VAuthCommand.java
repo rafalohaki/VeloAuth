@@ -385,7 +385,7 @@ class VAuthCommand implements SimpleCommand {
         statsMessage.append(ctx.messages().get("admin.stats.database_cache", dbCacheSize)).append("\n");
         statsMessage.append(ctx.messages().get("admin.stats.database_status", (Object) dbStatus));
 
-        CommandHelper.sendWarning(source, statsMessage.toString());
+        source.sendMessage(ValidationUtils.createWarningComponent(statsMessage.toString()));
     }
 
     private PlayerLookupResult resolvePlayerUuid(CommandSource source, String nickname) {

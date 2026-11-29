@@ -93,7 +93,6 @@ final class PostAuthFlow {
             }
             return false;
         }
-
         if (!ctx.isConnectionCurrent(connectionOperation)) {
             return false;
         }

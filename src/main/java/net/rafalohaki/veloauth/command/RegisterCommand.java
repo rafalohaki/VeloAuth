@@ -152,7 +152,13 @@ class RegisterCommand extends AbstractPasswordCommand {
         if (authContext == null) {
             return;
         }
+        completeRegistration(authContext, password, passwordSettings, commitPermit);
+    }
 
+    private void completeRegistration(
+            AuthenticationContext authContext, String password,
+            Settings.PasswordSettings passwordSettings,
+            DatabaseManager.RegistrationCommitPermit commitPermit) {
         if (authContext.registeredPlayer() != null) {
             ctx.completeRegistrationWithoutCommit(
                     authContext.connectionOperation(), commitPermit,
@@ -161,30 +167,35 @@ class RegisterCommand extends AbstractPasswordCommand {
                             NamedTextColor.RED)));
             return;
         }
-
         if (exceedsIpRegistrationLimit(authContext, passwordSettings)) {
             ctx.completeRegistrationWithoutCommit(
                     authContext.connectionOperation(), commitPermit,
-                    () -> player.sendMessage(ctx.playerComponent(
-                            player, "register.ip_limit_reached", NamedTextColor.RED)));
+                    () -> authContext.player().sendMessage(ctx.playerComponent(
+                            authContext.player(), "register.ip_limit_reached", NamedTextColor.RED)));
             return;
         }
-
         if (commitPermit.isCancelled()
                 || !ctx.isConnectionCurrent(authContext.connectionOperation())) {
             return;
         }
-
-        RegisteredPlayer newPlayer = buildNewPlayer(authContext, password, passwordSettings);
+        String hashedPassword = BCrypt.with(BCrypt.Version.VERSION_2Y)
+                .hashToString(passwordSettings.bcryptCost(), password.toCharArray());
+        RegisteredPlayer newPlayer = new RegisteredPlayer(
+                authContext.username(), hashedPassword,
+                PlayerAddressUtils.getPlayerIp(authContext.player()),
+                authContext.player().getUniqueId().toString());
         if (!persistNewPlayer(authContext, newPlayer, commitPermit)) {
             return;
         }
-
         if (PostAuthFlow.execute(ctx, authContext, newPlayer, "registered")) {
             ctx.runIfConnectionCurrent(authContext.connectionOperation(), () -> {
                 authContext.player().sendMessage(ctx.playerComponent(
                         authContext.player(), "auth.register.success", NamedTextColor.GREEN));
-                emitRegisterAudit(authContext);
+                AuditLogService audit = ctx.plugin().getAuditLogService();
+                if (audit != null) {
+                    audit.save(AuditEventType.REGISTER, authContext.username(),
+                            PlayerAddressUtils.getPlayerIp(authContext.player()));
+                }
             });
         }
     }
@@ -202,18 +213,6 @@ class RegisterCommand extends AbstractPasswordCommand {
         String playerIp = PlayerAddressUtils.getPlayerIp(authContext.player());
         long ipCount = ctx.databaseManager().countRegistrationsByIp(playerIp).join();
         return ipCount >= limit;
-    }
-
-    private RegisteredPlayer buildNewPlayer(
-            AuthenticationContext authContext,
-            String password,
-            Settings.PasswordSettings passwordSettings) {
-        String hashedPassword = BCrypt.with(BCrypt.Version.VERSION_2Y)
-                .hashToString(passwordSettings.bcryptCost(), password.toCharArray());
-        return new RegisteredPlayer(
-                authContext.username(), hashedPassword,
-                PlayerAddressUtils.getPlayerIp(authContext.player()),
-                authContext.player().getUniqueId().toString());
     }
 
     private boolean persistNewPlayer(
@@ -270,13 +269,5 @@ class RegisterCommand extends AbstractPasswordCommand {
                 yield false;
             }
         };
-    }
-
-    private void emitRegisterAudit(AuthenticationContext authContext) {
-        AuditLogService audit = ctx.plugin().getAuditLogService();
-        if (audit != null) {
-            audit.save(AuditEventType.REGISTER, authContext.username(),
-                    PlayerAddressUtils.getPlayerIp(authContext.player()));
-        }
     }
 }
