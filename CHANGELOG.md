@@ -80,6 +80,17 @@ All notable user-visible changes to VeloAuth are documented in this file.
 - The "forced host target is offline" warning is rate-limited while a player waits for a backend
   instead of repeating every 5 seconds per waiting player.
 
+### Upgrade notes
+
+- Configuration and database files from earlier releases load unchanged. A `config.yml` written
+  by 1.3.x keeps every value it set, keys added since then start at their defaults, and an H2
+  file written by 1.3.x opens through the schema migration with every account intact; both paths
+  are covered by tests against real 1.3.3 artifacts. Three defaults apply to such installations
+  from now on: messages follow the player's client language (`detect-client-language`), and
+  premium lookups are capped at 30 per IP per minute and 120 Mojang requests per minute.
+- Upgrading from 1.6.2 or earlier also requires Java 25 and a Velocity 4 proxy; see the 1.6.3
+  notes.
+
 ## [1.6.3] - 2026-11-28
 
 ### Added
@@ -94,6 +105,8 @@ All notable user-visible changes to VeloAuth are documented in this file.
 - Update test dependencies to Mockito 5.24.0 and align slf4j-simple with slf4j-api 2.0.20.
 - Update to Velocity API 4.3.1 and align the provided Gson (2.14.0) and Netty (4.2.19.Final)
   versions with that proxy. Operators must update Velocity itself to get its patched Guava.
+- Require Java 25 and a Velocity proxy that provides the Velocity 4 API (the build moved from
+  Java 21 and the Velocity 3.5 API to the Velocity 4.2 API in this release).
 - Update the compiler and JAR plugins and the pinned GitHub Actions for Java setup,
   Dependency Review and OSV-Scanner.
 - Require a passing OSV dependency scan before updating the rolling download.
@@ -106,6 +119,13 @@ All notable user-visible changes to VeloAuth are documented in this file.
   files are read from the JAR without writing them back.
   Custom language files must be created explicitly before selecting their language code.
 - Keep the previous language bundles and locale cache if reloading translations fails.
+
+### Upgrade notes
+
+- VeloAuth 1.6.3 and later need Java 25 and a Velocity 4 proxy (4.3.1 or newer is recommended).
+  A proxy still running Java 21 or Velocity 3.x cannot load the plugin: it is skipped with an
+  `UnsupportedClassVersionError` or a missing-API error, and nothing then intercepts logins.
+  Update the proxy and its Java runtime before replacing the plugin JAR.
 
 ## [1.6.2] - 2026-10-07
 
