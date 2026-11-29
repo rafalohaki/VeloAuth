@@ -37,6 +37,10 @@ All notable user-visible changes to VeloAuth are documented in this file.
 
 ### Fixed
 
+- A Mojang-verified player who shares a nickname with a password account can no longer manage
+  that account's password or two-factor settings.
+- Premium accounts are no longer flagged as nickname conflicts with themselves when the resolver
+  returns their own Mojang UUID.
 - Saving the two-factor secret or clearing a nickname conflict no longer ends the player's
   authenticated session.
 - Nickname conflicts between a password account and a Mojang account of the same nickname are

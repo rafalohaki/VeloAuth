@@ -288,6 +288,44 @@ class PreLoginHandlerTest {
     }
 
     @Test
+    void detectNicknameConflict_resolvedUuidIsTheRowsOwnPremiumUuid_doesNotMarkConflict() {
+        String username = "PremiumOwner";
+        UUID premiumUuid = UUID.randomUUID();
+        RegisteredPlayer premiumRow = new RegisteredPlayer(
+                username,
+                "$2a$10$offlinehashvalueofflinehashvalueofflinehashval",
+                "127.0.0.1",
+                UUID.randomUUID().toString());
+        premiumRow.setPremiumUuid(premiumUuid.toString());
+        when(settings.isPremiumCheckEnabled()).thenReturn(true);
+        when(premiumResolverService.resolve(username)).thenReturn(
+                PremiumResolution.premium(premiumUuid, username, "mojang"));
+
+        handler.detectNicknameConflict(username, null, premiumRow).join();
+
+        assertFalse(premiumRow.getConflictMode(),
+                "The row's own Mojang UUID is the same account, not a namesake");
+        verify(databaseManager, never()).markNicknameConflict(premiumRow);
+    }
+
+    @Test
+    void detectNicknameConflict_passwordRowWithDifferentPremiumNamesake_marksConflict() {
+        String username = "PasswordOwner";
+        RegisteredPlayer passwordRow = offlineOwner(username);
+        when(settings.isPremiumCheckEnabled()).thenReturn(true);
+        when(premiumResolverService.resolve(username)).thenReturn(
+                PremiumResolution.premium(UUID.randomUUID(), username, "mojang"));
+        when(databaseManager.markNicknameConflict(passwordRow)).thenReturn(
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(true)));
+
+        handler.detectNicknameConflict(username, null, passwordRow).join();
+
+        assertTrue(passwordRow.getConflictMode(),
+                "A password row has no premium identity of its own, so any premium UUID is a namesake");
+        verify(databaseManager).markNicknameConflict(passwordRow);
+    }
+
+    @Test
     void detectNicknameConflict_premiumNamesake_marksConflictWithoutAdoptingItsIdentity() {
         String username = "ReassignedName";
         RegisteredPlayer offlineOwner = offlineOwner(username);

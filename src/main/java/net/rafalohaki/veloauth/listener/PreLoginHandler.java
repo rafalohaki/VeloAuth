@@ -246,7 +246,7 @@ public class PreLoginHandler {
         }
         String key = username.toLowerCase(java.util.Locale.ROOT);
         java.util.Optional<UUID> cached = namesakeChecks.getIfPresent(key);
-        if (cached != null) {
+        if (cached != null) { // NOSONAR - Caffeine getIfPresent returns null for an absent entry
             markNicknameConflictIfPresent(cached, authPlayer, username);
             return CompletableFuture.completedFuture(cached);
         }
@@ -291,9 +291,17 @@ public class PreLoginHandler {
 
     private void markNicknameConflictIfPresent(
             java.util.Optional<UUID> namesake, RegisteredPlayer authPlayer, String username) {
-        if (namesake.isPresent()) {
-            markNicknameConflict(authPlayer, username);
+        if (namesake.isEmpty()) {
+            return;
         }
+        // The resolver returning the row's own Mojang identity is not a conflict: the nickname
+        // has exactly one premium owner, and this account is it. Only a different UUID means a
+        // second identity shares the nickname. A null/blank/unparseable PREMIUMUUID keeps the
+        // conservative behaviour and is treated as "no stored premium identity".
+        if (namesake.get().equals(parsePremiumUuid(authPlayer))) {
+            return;
+        }
+        markNicknameConflict(authPlayer, username);
     }
 
     private UUID parsePremiumUuid(RegisteredPlayer player) {
