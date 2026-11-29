@@ -468,53 +468,62 @@ public class DatabaseManager {
         try {
             RegisteredPlayer player = jdbcAuthDao.findPlayerByLowercaseNickname(normalizedNickname);
             if (player == null) {
-                DbResult<RegisteredPlayer> migrated = findAndMigrateByPremiumUuid(
-                        normalizedNickname, username, verifiedPremiumUuid);
-                if (migrated.isDatabaseError()) {
-                    return DbResult.databaseError(migrated.getErrorMessage());
-                }
-                player = migrated.getValue();
+                return reconcileMissingPlayer(normalizedNickname, username, verifiedPremiumUuid);
             }
-
-            if (player == null) {
-                synchronizePremiumUuidCacheBestEffort(username, verifiedPremiumUuid);
-                return DbResult.success(PremiumProfileBinding.standard(verifiedPremiumUuid));
-            }
-
-            if (isPasswordAccountWithoutPremiumIdentity(player)) {
-                // A password account whose nickname also belongs to a Mojang account: the verified
-                // player is a second identity under that nickname, never the owner of this account.
-                // The row stays untouched so its owner can still log in with the password.
-                logger.info(PREMIUM_MARKER,
-                        "Mojang-verified player {} joins beside the password account of the same nickname",
-                        username);
-                synchronizePremiumUuidCacheBestEffort(username, verifiedPremiumUuid);
-                return DbResult.success(PremiumProfileBinding.standard(verifiedPremiumUuid));
-            }
-
-            UUID backendUuid = player.getUuidAsUUID();
-            if (backendUuid == null) {
-                logger.error(PREMIUM_MARKER, "Invalid backend UUID in AUTH row for verified player {}", username);
-                return genericDatabaseErrorResult();
-            }
-
-            UUID storedPremiumUuid = parseUuid(player.getPremiumUuid());
-            boolean pendingLegacyBinding = isPendingLegacyPremiumBinding(
-                    player, backendUuid, storedPremiumUuid);
-            if (storedPremiumUuid != null && !storedPremiumUuid.equals(verifiedPremiumUuid)
-                    && !pendingLegacyBinding) {
-                logger.error(PREMIUM_MARKER,
-                        "Verified Mojang UUID mismatch for AUTH row {}: stored premium identity differs from handshake",
-                        username);
-                return genericDatabaseErrorResult();
-            }
-
-            return persistVerifiedBinding(player, username, verifiedPremiumUuid,
-                    backendUuid, storedPremiumUuid, pendingLegacyBinding);
+            return reconcileExistingPlayer(player, username, verifiedPremiumUuid);
         } catch (SQLException | RuntimeException e) {
             logDatabaseOperationFailure("verified premium profile reconciliation", username, e);
             return genericDatabaseErrorResult();
         }
+    }
+
+    private DbResult<PremiumProfileBinding> reconcileMissingPlayer(
+            String normalizedNickname, String username, UUID verifiedPremiumUuid) {
+        DbResult<RegisteredPlayer> migrated = findAndMigrateByPremiumUuid(
+                normalizedNickname, username, verifiedPremiumUuid);
+        if (migrated.isDatabaseError()) {
+            return DbResult.databaseError(migrated.getErrorMessage());
+        }
+        RegisteredPlayer player = migrated.getValue();
+        if (player == null) {
+            synchronizePremiumUuidCacheBestEffort(username, verifiedPremiumUuid);
+            return DbResult.success(PremiumProfileBinding.standard(verifiedPremiumUuid));
+        }
+        return reconcileExistingPlayer(player, username, verifiedPremiumUuid);
+    }
+
+    private DbResult<PremiumProfileBinding> reconcileExistingPlayer(
+            RegisteredPlayer player, String username, UUID verifiedPremiumUuid) {
+        if (isPasswordAccountWithoutPremiumIdentity(player)) {
+            // A password account whose nickname also belongs to a Mojang account: the verified
+            // player is a second identity under that nickname, never the owner of this account.
+            // The row stays untouched so its owner can still log in with the password.
+            logger.info(PREMIUM_MARKER,
+                    "Mojang-verified player {} joins beside the password account of the same nickname",
+                    username);
+            synchronizePremiumUuidCacheBestEffort(username, verifiedPremiumUuid);
+            return DbResult.success(PremiumProfileBinding.standard(verifiedPremiumUuid));
+        }
+
+        UUID backendUuid = player.getUuidAsUUID();
+        if (backendUuid == null) {
+            logger.error(PREMIUM_MARKER, "Invalid backend UUID in AUTH row for verified player {}", username);
+            return genericDatabaseErrorResult();
+        }
+
+        UUID storedPremiumUuid = parseUuid(player.getPremiumUuid());
+        boolean pendingLegacyBinding = isPendingLegacyPremiumBinding(
+                player, backendUuid, storedPremiumUuid);
+        if (storedPremiumUuid != null && !storedPremiumUuid.equals(verifiedPremiumUuid)
+                && !pendingLegacyBinding) {
+            logger.error(PREMIUM_MARKER,
+                    "Verified Mojang UUID mismatch for AUTH row {}: stored premium identity differs from handshake",
+                    username);
+            return genericDatabaseErrorResult();
+        }
+
+        return persistVerifiedBinding(player, username, verifiedPremiumUuid,
+                backendUuid, storedPremiumUuid, pendingLegacyBinding);
     }
 
     /**
@@ -539,8 +548,7 @@ public class DatabaseManager {
             RegisteredPlayer player, String username, UUID verifiedPremiumUuid,
             UUID backendUuid, UUID storedPremiumUuid, boolean pendingLegacyBinding) {
         boolean requiresSave = false;
-        if (storedPremiumUuid == null || (pendingLegacyBinding
-                && !storedPremiumUuid.equals(verifiedPremiumUuid))) {
+        if (shouldStampPremiumUuid(storedPremiumUuid, verifiedPremiumUuid, pendingLegacyBinding)) {
             player.setPremiumUuid(verifiedPremiumUuid.toString());
             requiresSave = true;
         }
@@ -551,11 +559,8 @@ public class DatabaseManager {
             requiresSave = true;
         }
 
-        if (requiresSave) {
-            DbResult<Boolean> saveResult = executePlayerSave(player, true);
-            if (saveResult.isDatabaseError() || !Boolean.TRUE.equals(saveResult.getValue())) {
-                return genericDatabaseErrorResult();
-            }
+        if (!persistBindingChanges(player, requiresSave)) {
+            return genericDatabaseErrorResult();
         }
 
         synchronizePremiumUuidCacheBestEffort(username, verifiedPremiumUuid);
@@ -569,6 +574,20 @@ public class DatabaseManager {
         }
         return DbResult.success(new PremiumProfileBinding(
                 exposedUuid, verifiedPremiumUuid, preserveBackendUuid));
+    }
+
+    private static boolean shouldStampPremiumUuid(
+            UUID storedPremiumUuid, UUID verifiedPremiumUuid, boolean pendingLegacyBinding) {
+        return storedPremiumUuid == null
+                || (pendingLegacyBinding && !storedPremiumUuid.equals(verifiedPremiumUuid));
+    }
+
+    private boolean persistBindingChanges(RegisteredPlayer player, boolean requiresSave) {
+        if (!requiresSave) {
+            return true;
+        }
+        DbResult<Boolean> saveResult = executePlayerSave(player, true);
+        return !saveResult.isDatabaseError() && Boolean.TRUE.equals(saveResult.getValue());
     }
 
     private boolean isPendingLegacyPremiumBinding(RegisteredPlayer player, UUID backendUuid,

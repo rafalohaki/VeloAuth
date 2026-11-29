@@ -146,17 +146,27 @@ public final class SettingsValidator {
         // Parsing performs the allow-list validation and intentionally remains case-sensitive.
         Settings.AuthServerMode mode = Settings.AuthServerMode.parse(settings.getConfiguredAuthServerMode());
 
-        String externalServerName = settings.getAuthServerName();
+        validateExternalServerName(mode, settings.getAuthServerName());
+
+        Settings.EmbeddedAuthServerSettings embedded = settings.getEmbeddedAuthServerSettings();
+        validateEmbeddedPort(embedded.getPort());
+        validateEmbeddedLimits(embedded);
+    }
+
+    private static void validateExternalServerName(
+            Settings.AuthServerMode mode, String externalServerName) {
         if (mode == Settings.AuthServerMode.EXTERNAL && externalServerName.isBlank()) {
             throw new IllegalArgumentException("auth-server.server-name must not be empty");
         }
+    }
 
-        Settings.EmbeddedAuthServerSettings embedded = settings.getEmbeddedAuthServerSettings();
-
-        int port = embedded.getPort();
+    private static void validateEmbeddedPort(int port) {
         if (port < 0 || port > 65535) {
             throw new IllegalArgumentException("auth-server.embedded.port must be in range 0-65535");
         }
+    }
+
+    private static void validateEmbeddedLimits(Settings.EmbeddedAuthServerSettings embedded) {
         if (embedded.getMaxConnections() < 1 || embedded.getMaxConnections() > 10_000) {
             throw new IllegalArgumentException(
                     "auth-server.embedded.max-connections must be in range 1-10000");

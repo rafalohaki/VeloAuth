@@ -560,17 +560,7 @@ final class SettingsLoader {
         String[] hostSplit = hostPart.split("/", 2);
         String hostAndPort = hostSplit[0];
         if (hostSplit.length == 2) {
-            String databaseAndQuery = hostSplit[1];
-            int querySeparator = databaseAndQuery.indexOf('?');
-            String databaseName = querySeparator >= 0
-                    ? databaseAndQuery.substring(0, querySeparator)
-                    : databaseAndQuery;
-            if (!databaseName.isBlank()) {
-                state.databaseName = databaseName;
-            }
-            if (querySeparator >= 0 && querySeparator + 1 < databaseAndQuery.length()) {
-                logger.warn("Ignoring query parameters in database.connection-url; use database.connection-parameters or database.postgresql.* settings instead");
-            }
+            parseDatabasePath(state, hostSplit[1], logger);
         }
 
         // IPv6 literals in connection URLs are bracketed, e.g. [::1]:25565 or
@@ -578,10 +568,7 @@ final class SettingsLoader {
         // Plain hostnames and IPv4 keep the legacy indexOf(':') path.
         int closeBracket = hostAndPort.indexOf(']');
         if (hostAndPort.startsWith("[") && closeBracket >= 0) {
-            state.databaseHostname = hostAndPort.substring(1, closeBracket);
-            if (closeBracket + 1 < hostAndPort.length() && hostAndPort.charAt(closeBracket + 1) == ':') {
-                state.databasePort = Integer.parseInt(hostAndPort.substring(closeBracket + 2));
-            }
+            parseBracketedHost(state, hostAndPort, closeBracket);
             return;
         }
         int colonIdx = hostAndPort.indexOf(':');
@@ -590,6 +577,26 @@ final class SettingsLoader {
             state.databasePort = Integer.parseInt(hostAndPort.substring(colonIdx + 1));
         } else {
             state.databaseHostname = hostAndPort;
+        }
+    }
+
+    private static void parseDatabasePath(Builder state, String databaseAndQuery, Logger logger) {
+        int querySeparator = databaseAndQuery.indexOf('?');
+        String databaseName = querySeparator >= 0
+                ? databaseAndQuery.substring(0, querySeparator)
+                : databaseAndQuery;
+        if (!databaseName.isBlank()) {
+            state.databaseName = databaseName;
+        }
+        if (querySeparator >= 0 && querySeparator + 1 < databaseAndQuery.length()) {
+            logger.warn("Ignoring query parameters in database.connection-url; use database.connection-parameters or database.postgresql.* settings instead");
+        }
+    }
+
+    private static void parseBracketedHost(Builder state, String hostAndPort, int closeBracket) {
+        state.databaseHostname = hostAndPort.substring(1, closeBracket);
+        if (closeBracket + 1 < hostAndPort.length() && hostAndPort.charAt(closeBracket + 1) == ':') {
+            state.databasePort = Integer.parseInt(hostAndPort.substring(closeBracket + 2));
         }
     }
 

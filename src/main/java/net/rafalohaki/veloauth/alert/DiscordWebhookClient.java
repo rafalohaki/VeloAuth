@@ -63,25 +63,45 @@ public class DiscordWebhookClient {
      * @return true if valid Discord webhook URL
      */
     private static boolean isValidDiscordWebhookUrl(String url) {
-        if (!url.startsWith(DISCORD_WEBHOOK_URL_PREFIX) &&
-            !url.startsWith("https://discordapp.com/api/webhooks/")) {
+        if (!hasDiscordWebhookPrefix(url)) {
             return false;
         }
         // A trailing newline/space passes the prefix and segment checks but makes URI.create
         // throw; reject whitespace here rather than letting the token reach an exception message.
-        if (url.chars().anyMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c))) {
+        if (containsWhitespace(url)) {
             return false;
         }
         // Validate that URL contains webhook ID and token segments after the prefix
-        String path = url.startsWith(DISCORD_WEBHOOK_URL_PREFIX)
-                ? url.substring(DISCORD_WEBHOOK_URL_PREFIX.length())
-                : url.substring("https://discordapp.com/api/webhooks/".length());
-        String[] segments = path.split("/", -1);
-        if (segments.length < 2 || segments[0].isEmpty() || segments[1].isEmpty()) {
+        String path = webhookPath(url);
+        if (!hasWebhookSegments(path)) {
             return false;
         }
         // Reject characters URI.create would throw on. URISyntaxException embeds the full
         // URL — including the webhook token — so it must never escape this method.
+        return hasValidHttpsUri(url);
+    }
+
+    private static boolean hasDiscordWebhookPrefix(String url) {
+        return url.startsWith(DISCORD_WEBHOOK_URL_PREFIX)
+                || url.startsWith("https://discordapp.com/api/webhooks/");
+    }
+
+    private static boolean containsWhitespace(String url) {
+        return url.chars().anyMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c));
+    }
+
+    private static String webhookPath(String url) {
+        return url.startsWith(DISCORD_WEBHOOK_URL_PREFIX)
+                ? url.substring(DISCORD_WEBHOOK_URL_PREFIX.length())
+                : url.substring("https://discordapp.com/api/webhooks/".length());
+    }
+
+    private static boolean hasWebhookSegments(String path) {
+        String[] segments = path.split("/", -1);
+        return segments.length >= 2 && !segments[0].isEmpty() && !segments[1].isEmpty();
+    }
+
+    private static boolean hasValidHttpsUri(String url) {
         try {
             URI uri = new URI(url);
             return "https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null;

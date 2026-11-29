@@ -441,24 +441,12 @@ public class PremiumResolverService {
     private PremiumResolution selectBestResult(ResolverResults results, String trimmed) {
         PremiumResolution premium = selectConsistentPremium(results, trimmed);
         if (premium != null) {
-            if (premium.isUnknown()) {
-                return premium;
-            }
-            if (logger.isInfoEnabled()) {
-                logger.info(PREMIUM_MARKER, "[PARALLEL] Premium confirmed for {} from {}",
-                        trimmed, premium.source());
-            }
-            return premium;
+            return finishPremiumSelection(premium, trimmed);
         }
 
         PremiumResolution authoritativeOffline = results.authoritativeOfflineResult();
         if (authoritativeOffline != null) {
-            if (logger.isDebugEnabled()) {
-                logger.debug(PREMIUM_MARKER,
-                        "[PARALLEL] {} resolved as OFFLINE by authoritative resolver ({})",
-                        trimmed, authoritativeOffline.source());
-            }
-            return authoritativeOffline;
+            return logAuthoritativeOffline(trimmed, authoritativeOffline);
         }
 
         // OFFLINE is classified by the first-party endpoints only: a mirror's negative can be
@@ -466,16 +454,10 @@ public class PremiumResolverService {
         // whenever Mojang is silent. Mirrors still supplied PREMIUM evidence above; their OFFLINE
         // verdict counts only for an operator who disabled the first-party endpoints.
         List<PremiumResolution> nonMojang = results.nonAuthoritativeResults();
-        boolean mirrorsOnly = !results.authoritativeParticipated();
-        if (mirrorsOnly && !nonMojang.isEmpty()
-                && nonMojang.stream().allMatch(PremiumResolution::isOffline)) {
-            PremiumResolution offline = nonMojang.get(0);
-            if (logger.isDebugEnabled()) {
-                logger.debug(PREMIUM_MARKER,
-                        "[PARALLEL] {} resolved as OFFLINE by mirror quorum ({} resolvers agreed)",
-                        trimmed, nonMojang.size());
-            }
-            return offline;
+        PremiumResolution mirrorOffline = selectMirrorOffline(
+                nonMojang, !results.authoritativeParticipated(), trimmed);
+        if (mirrorOffline != null) {
+            return mirrorOffline;
         }
 
         logQuorumFailure(results, trimmed);
@@ -483,6 +465,42 @@ public class PremiumResolverService {
                 "no quorum: mojang=" + statusSummary(results.byId(AUTHORITATIVE_RESOLVER_ID))
                         + ", minecraft-services=" + statusSummary(results.byId(MINECRAFT_SERVICES_RESOLVER_ID))
                         + ", non-mojang=" + nonMojangSummary(nonMojang));
+    }
+
+    private PremiumResolution finishPremiumSelection(PremiumResolution premium, String trimmed) {
+        if (premium.isUnknown()) {
+            return premium;
+        }
+        if (logger.isInfoEnabled()) {
+            logger.info(PREMIUM_MARKER, "[PARALLEL] Premium confirmed for {} from {}",
+                    trimmed, premium.source());
+        }
+        return premium;
+    }
+
+    private PremiumResolution logAuthoritativeOffline(
+            String trimmed, PremiumResolution authoritativeOffline) {
+        if (logger.isDebugEnabled()) {
+            logger.debug(PREMIUM_MARKER,
+                    "[PARALLEL] {} resolved as OFFLINE by authoritative resolver ({})",
+                    trimmed, authoritativeOffline.source());
+        }
+        return authoritativeOffline;
+    }
+
+    private PremiumResolution selectMirrorOffline(
+            List<PremiumResolution> nonMojang, boolean mirrorsOnly, String trimmed) {
+        if (!mirrorsOnly || nonMojang.isEmpty()
+                || !nonMojang.stream().allMatch(PremiumResolution::isOffline)) {
+            return null;
+        }
+        PremiumResolution offline = nonMojang.get(0);
+        if (logger.isDebugEnabled()) {
+            logger.debug(PREMIUM_MARKER,
+                    "[PARALLEL] {} resolved as OFFLINE by mirror quorum ({} resolvers agreed)",
+                    trimmed, nonMojang.size());
+        }
+        return offline;
     }
 
     private PremiumResolution selectConsistentPremium(ResolverResults results, String trimmed) {
@@ -645,13 +663,27 @@ public class PremiumResolverService {
         // 1. Sprawdź memory cache (najszybsze)
         PremiumResolution cached = getFromCache(cacheKey);
         if (cached != null) {
-            if (logger.isDebugEnabled()) {
-                logger.debug(PREMIUM_MARKER, "[PremiumResolver] memory cache hit {} -> {}", trimmed, cached.status());
-            }
-            return cached;
+            return logMemoryCacheHit(trimmed, cached);
         }
 
         // 2. Sprawdź database cache (persistency)
+        PremiumResolution databaseCached = resolveFromDatabaseCache(trimmed, cacheKey);
+        if (databaseCached != null) {
+            return databaseCached;
+        }
+
+        // 3. Cache miss (or stale DB entry) — admit external API work per source.
+        return admitExternalLookup(trimmed, cacheKey, sourceAddress);
+    }
+
+    private PremiumResolution logMemoryCacheHit(String trimmed, PremiumResolution cached) {
+        if (logger.isDebugEnabled()) {
+            logger.debug(PREMIUM_MARKER, "[PremiumResolver] memory cache hit {} -> {}", trimmed, cached.status());
+        }
+        return cached;
+    }
+
+    private PremiumResolution resolveFromDatabaseCache(String trimmed, String cacheKey) {
         Optional<PremiumUuid> dbResult = dao.findByNickname(trimmed);
         if (dbResult.isPresent() && isDbCacheEntryFresh(dbResult.get())) {
             PremiumUuid premiumUuid = dbResult.get();
@@ -675,15 +707,17 @@ public class PremiumResolverService {
                     "[PremiumResolver] DB cache entry for {} stale (lastSeen age > hit-ttl) — refreshing from API",
                     trimmed);
         }
+        return null;
+    }
 
-        // 3. Cache miss (or stale DB entry) — admit external API work per source.
+    private PremiumResolution admitExternalLookup(
+            String trimmed, String cacheKey, InetAddress sourceAddress) {
         if (!admissionController.tryAcquire(sourceAddress)) {
             logger.debug(PREMIUM_MARKER,
                     "[PremiumResolver] External lookup budget exhausted for source {}",
                     sourceAddress.getHostAddress());
             return PremiumResolution.unknown(RESOLVER_SERVICE, "source lookup budget exhausted");
         }
-
         return resolveExternalSingleFlight(trimmed, cacheKey);
     }
 
