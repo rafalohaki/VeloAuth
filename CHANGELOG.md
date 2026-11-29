@@ -4,6 +4,12 @@ All notable user-visible changes to VeloAuth are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- VeloAuth now checks Modrinth for newer stable releases and notifies administrators in the
+  console and when they join. Checks are enabled by default and never download or install
+  updates. Set `updates.check-enabled: false` and restart the proxy to disable them.
+
 ## [1.6.4] - 2026-11-29
 
 ### Added

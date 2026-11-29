@@ -13,6 +13,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 
 /**
@@ -47,7 +48,7 @@ public final class UpdateCheckService {
     private final Consumer<ModrinthVersionClient.Release> releaseObserver;
     private final ScheduledExecutorService scheduler;
     private final Duration initialDelay;
-    private final Object lifecycleLock = new Object();
+    private final ReentrantLock lifecycleLock = new ReentrantLock();
     private final Set<String> announcedVersions = new HashSet<>();
 
     private int intervalHours;
@@ -89,12 +90,15 @@ public final class UpdateCheckService {
      * @param checkIntervalHours hours between completed checks; {@code 0} checks only once
      */
     public void start(int checkIntervalHours) {
-        synchronized (lifecycleLock) {
+        lifecycleLock.lock();
+        try {
             if (started || stopped) {
                 return;
             }
             started = true;
             intervalHours = Math.max(0, checkIntervalHours);
+        } finally {
+            lifecycleLock.unlock();
         }
         scheduleCheck(initialDelay);
     }
@@ -102,13 +106,16 @@ public final class UpdateCheckService {
     /** Stops the checker and discards any result that has not been observed yet. */
     public void shutdown() {
         ScheduledFuture<?> pending;
-        synchronized (lifecycleLock) {
+        lifecycleLock.lock();
+        try {
             if (stopped) {
                 return;
             }
             stopped = true;
             pending = pendingCheck;
             pendingCheck = null;
+        } finally {
+            lifecycleLock.unlock();
         }
 
         if (pending != null) {
@@ -141,11 +148,14 @@ public final class UpdateCheckService {
         }
 
         boolean cancelImmediately;
-        synchronized (lifecycleLock) {
+        lifecycleLock.lock();
+        try {
             cancelImmediately = stopped;
             if (!cancelImmediately) {
                 pendingCheck = scheduled;
             }
+        } finally {
+            lifecycleLock.unlock();
         }
         if (cancelImmediately) {
             scheduled.cancel(true);
@@ -153,19 +163,25 @@ public final class UpdateCheckService {
     }
 
     private void runScheduledCheck() {
-        synchronized (lifecycleLock) {
+        lifecycleLock.lock();
+        try {
             if (stopped || checkInFlight) {
                 return;
             }
             checkInFlight = true;
             pendingCheck = null;
+        } finally {
+            lifecycleLock.unlock();
         }
 
         try {
             checkForRelease();
         } finally {
-            synchronized (lifecycleLock) {
+            lifecycleLock.lock();
+            try {
                 checkInFlight = false;
+            } finally {
+                lifecycleLock.unlock();
             }
             scheduleFollowingCheck();
         }
@@ -173,11 +189,14 @@ public final class UpdateCheckService {
 
     private void scheduleFollowingCheck() {
         int nextIntervalHours;
-        synchronized (lifecycleLock) {
+        lifecycleLock.lock();
+        try {
             if (stopped || intervalHours <= 0) {
                 return;
             }
             nextIntervalHours = intervalHours;
+        } finally {
+            lifecycleLock.unlock();
         }
         scheduleCheck(Duration.ofHours(nextIntervalHours));
     }
@@ -202,15 +221,20 @@ public final class UpdateCheckService {
     }
 
     private void publish(ModrinthVersionClient.Release release) {
+        boolean accepted;
         boolean announce;
-        synchronized (lifecycleLock) {
-            if (stopped) {
-                return;
-            }
-            releaseObserver.accept(release);
-            announce = release.updateAvailable()
+        lifecycleLock.lock();
+        try {
+            accepted = !stopped;
+            announce = accepted && release.updateAvailable()
                     && announcedVersions.add(release.latestVersion());
+        } finally {
+            lifecycleLock.unlock();
         }
+        if (!accepted) {
+            return;
+        }
+        releaseObserver.accept(release);
         if (announce) {
             logger.warn(NEWER_RELEASE_LOG,
                     release.latestVersion(), installedVersion, ModrinthVersionClient.PROJECT_URL);
