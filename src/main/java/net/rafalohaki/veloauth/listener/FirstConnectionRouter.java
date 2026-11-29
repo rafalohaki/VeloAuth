@@ -12,6 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.Marker;
 import org.slf4j.MarkerFactory;
 
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
@@ -123,8 +124,10 @@ final class FirstConnectionRouter {
             Marker marker, String bypassType, Operation operation) {
         return connectionManager.findAvailableBackendServerForInitialConnectionAsync(player)
                 .handle((backend, throwable) -> {
+                    Optional<RegisteredServer> resolvedBackend =
+                            Objects.requireNonNullElse(backend, Optional.empty());
                     boolean applied = connectionLifecycleRegistry.runIfCurrent(operation, () ->
-                            applyInitialBackendSelection(event, player, backend, throwable,
+                            applyInitialBackendSelection(event, player, resolvedBackend, throwable,
                                     bypassStillAllowed, marker, bypassType));
                     if (!applied) {
                         event.setResult(ServerPreConnectEvent.ServerResult.denied());
@@ -144,7 +147,7 @@ final class FirstConnectionRouter {
             event.setResult(ServerPreConnectEvent.ServerResult.denied());
         } else if (!guard.isInitialBypassStillAllowed(bypassStillAllowed)) {
             guard.denyInitialConnection(event, player, MSG_CONNECTION_ERROR_GENERIC);
-        } else if (backend != null && backend.isPresent()) {
+        } else if (backend.isPresent()) {
             RegisteredServer target = backend.get();
             logger.info(marker, "{} player {} -> {} (skipping auth server)",
                     bypassType, player.getUsername(), target.getServerInfo().getName());

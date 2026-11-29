@@ -15,6 +15,10 @@ final class CacheMaintenance {
     private static final String SCHEDULER_THREAD_NAME = "AuthCache-Scheduler";
     private static final int METRICS_INTERVAL_MINUTES = 5;
 
+    /** Message source and logger used for cache upkeep diagnostics. */
+    record Reporting(Messages messages, Logger logger) {
+    }
+
     private final Logger logger;
     private final Messages messages;
     private final Settings settings;
@@ -28,16 +32,15 @@ final class CacheMaintenance {
 
     private volatile IPRateLimiter ipRateLimiter;
 
-    CacheMaintenance(Logger logger,
-                     Messages messages,
+    CacheMaintenance(Reporting reporting,
                      Settings settings,
                      AuthorizedPlayerCache authorizedPlayerCache,
                      PremiumStatusCache premiumStatusCache,
                      BruteForceTracker bruteForceTracker,
                      SessionManager sessionManager,
                      AuthCache.AuthCacheConfig config) {
-        this.logger = logger;
-        this.messages = messages;
+        this.logger = reporting.logger();
+        this.messages = reporting.messages();
         this.settings = settings;
         this.authorizedPlayerCache = authorizedPlayerCache;
         this.premiumStatusCache = premiumStatusCache;

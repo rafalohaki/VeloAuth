@@ -422,6 +422,26 @@ class AuthListenerTest {
     }
 
     @Test
+    void onServerPreConnect_premiumBypassEnabled_nullOptionalCompletionDisconnectsLikeEmpty() {
+        Player player = activePlayer(UUID.randomUUID(), "PremiumNullBackend");
+        RegisteredServer authServer = server("auth", 25565);
+        when(settings.isPremiumBypassAuthServerEnabled()).thenReturn(true);
+        when(player.isOnlineMode()).thenReturn(true);
+        when(connectionManager.findAvailableBackendServerForInitialConnectionAsync(player))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        activateConnection(player);
+        ServerPreConnectEvent event = new ServerPreConnectEvent(player, authServer);
+
+        EventTask task = authListener.onServerPreConnect(event);
+
+        assertNotNull(task);
+        await(task);
+        assertFalse(event.getResult().isAllowed(),
+                "A null Optional completion must be treated as no backend, not as a crash");
+        assertDisconnectedWith(player, "No game servers available. Please try again.");
+    }
+
+    @Test
     void onServerPreConnect_premiumBypassRevokedWhileSelectingBackend_disconnectsInsteadOfParking() {
         Player player = activePlayer(UUID.randomUUID(), "PremiumBypassRevokedWhileSelecting");
         RegisteredServer authServer = server("auth", 25565);
