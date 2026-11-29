@@ -66,6 +66,7 @@ final class VelocityEmbeddedCapacityProfile {
     private VelocityEmbeddedCapacityProfile() {
     }
 
+    @SuppressWarnings("java:S1172") // JVM entry point: the parameter is part of the fixed signature
     public static void main(String[] arguments) throws Throwable {
         ProfileConfiguration configuration = ProfileConfiguration.fromSystemProperties();
         Files.createDirectories(configuration.controlDirectory());
@@ -203,7 +204,7 @@ final class VelocityEmbeddedCapacityProfile {
                 if (key == null) {
                     throw new TimeoutException("Timed out waiting for capacity sampler at " + target);
                 }
-                for (WatchEvent<?> ignored : key.pollEvents()) {
+                for (WatchEvent<?> _ : key.pollEvents()) {
                     // Recheck the exact regular-file path after every directory event.
                 }
                 if (!key.reset()) {

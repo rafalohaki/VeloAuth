@@ -39,7 +39,7 @@ class AuditLogServiceTest {
     }
 
     @Test
-    void record_persistsEntryAsync() throws Exception {
+    void record_persistsEntryAsync() {
         AuditLogService service = new AuditLogService(dao, true);
 
         service.save(AuditEventType.LOGIN_OK, "alice", "127.0.0.1", "smoke");

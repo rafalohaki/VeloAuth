@@ -59,6 +59,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -567,8 +568,8 @@ class CommandFlowFixesTest {
         verify(player).sendMessage(messagesCaptor.capture());
         assertEquals(messages.get("auth.registration.commit_pending"),
                 PLAIN_TEXT.serialize(messagesCaptor.getValue()));
-        assertFalse(PLAIN_TEXT.serialize(messagesCaptor.getValue())
-                .equals(messages.get("auth.registration.timeout")));
+        assertNotEquals(messages.get("auth.registration.timeout"),
+                PLAIN_TEXT.serialize(messagesCaptor.getValue()));
     }
 
     @ParameterizedTest

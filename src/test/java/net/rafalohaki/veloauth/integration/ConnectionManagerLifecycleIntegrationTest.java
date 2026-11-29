@@ -284,7 +284,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         stubAuthorizedSession(playerUuid, "ConcurrentPlayer");
         when(proxyServer.getScheduler()).thenReturn(scheduler);
         when(scheduler.buildTask(any(), callbackCaptor.capture())).thenReturn(taskBuilder);
-        when(taskBuilder.delay(eq(1500L), eq(TimeUnit.MILLISECONDS))).thenReturn(taskBuilder);
+        when(taskBuilder.delay(1500L, TimeUnit.MILLISECONDS)).thenReturn(taskBuilder);
         when(taskBuilder.schedule()).thenReturn(autoTransfer);
         connectionManager.beginTransferSession(player);
         connectionManager.setForcedHostTarget(player, "backend");
@@ -396,7 +396,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         stubAuthorizedSession(playerUuid, "NewPlayer");
         when(proxyServer.getScheduler()).thenReturn(scheduler);
         when(scheduler.buildTask(any(), callbackCaptor.capture())).thenReturn(taskBuilder);
-        when(taskBuilder.delay(eq(1500L), eq(TimeUnit.MILLISECONDS))).thenReturn(taskBuilder);
+        when(taskBuilder.delay(1500L, TimeUnit.MILLISECONDS)).thenReturn(taskBuilder);
         when(taskBuilder.schedule()).thenReturn(newAutoTransfer);
         connectionManager.beginTransferSession(oldPlayer);
         connectionManager.setForcedHostTarget(oldPlayer, "backend");
@@ -502,7 +502,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         when(proxyServer.getScheduler()).thenReturn(scheduler);
         when(scheduler.buildTask(any(), org.mockito.ArgumentMatchers.<Consumer<ScheduledTask>>any()))
                 .thenReturn(taskBuilder);
-        when(taskBuilder.delay(eq(1500L), eq(TimeUnit.MILLISECONDS))).thenReturn(taskBuilder);
+        when(taskBuilder.delay(1500L, TimeUnit.MILLISECONDS)).thenReturn(taskBuilder);
         when(taskBuilder.schedule()).thenReturn(newPendingTransfer, staleRetry);
 
         connectionManager.beginTransferSession(oldPlayer);
@@ -574,9 +574,9 @@ class ConnectionManagerLifecycleIntegrationTest {
                 new java.util.concurrent.atomic.AtomicInteger();
         ArgumentCaptor<Consumer<ScheduledTask>> callbackCaptor = schedulerCallbackCaptor();
         when(player.getCurrentServer()).thenAnswer(ignored ->
-                currentServerCalls.getAndIncrement() == 0
-                        ? Optional.of(backendConnection)
-                        : Optional.of(authConnection));
+                Optional.of(currentServerCalls.getAndIncrement() == 0
+                        ? backendConnection
+                        : authConnection));
         when(backendConnection.getServer()).thenReturn(backendServer);
         when(authConnection.getServer()).thenReturn(authServer);
         registerServer("backend", backendServer);
@@ -594,7 +594,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         when(retrySuccess.isSuccessful()).thenReturn(true);
         when(proxyServer.getScheduler()).thenReturn(scheduler);
         when(scheduler.buildTask(any(), callbackCaptor.capture())).thenReturn(taskBuilder);
-        when(taskBuilder.delay(eq(1500L), eq(TimeUnit.MILLISECONDS))).thenReturn(taskBuilder);
+        when(taskBuilder.delay(1500L, TimeUnit.MILLISECONDS)).thenReturn(taskBuilder);
         when(taskBuilder.schedule()).thenReturn(pendingTransfer);
         connectionManager.beginTransferSession(player);
         connectionManager.setForcedHostTarget(player, "backend");
@@ -646,7 +646,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         when(newRetrySuccess.isSuccessful()).thenReturn(true);
         when(proxyServer.getScheduler()).thenReturn(scheduler);
         when(scheduler.buildTask(any(), callbackCaptor.capture())).thenReturn(taskBuilder);
-        when(taskBuilder.delay(eq(400L), eq(TimeUnit.MILLISECONDS))).thenReturn(taskBuilder);
+        when(taskBuilder.delay(400L, TimeUnit.MILLISECONDS)).thenReturn(taskBuilder);
         when(taskBuilder.schedule()).thenReturn(oldTimeoutTask, newTimeoutTask);
 
         connectionManager.beginTransferSession(oldPlayer);
@@ -696,7 +696,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         when(proxyServer.getAllServers()).thenReturn(List.of());
         when(proxyServer.getScheduler()).thenReturn(scheduler);
         when(scheduler.buildTask(any(), callbackCaptor.capture())).thenReturn(taskBuilder);
-        when(taskBuilder.delay(eq(5L), eq(TimeUnit.SECONDS))).thenReturn(taskBuilder);
+        when(taskBuilder.delay(5L, TimeUnit.SECONDS)).thenReturn(taskBuilder);
         when(taskBuilder.schedule()).thenReturn(oldWaitTask, newWaitTask, staleReschedule);
 
         connectionManager.beginTransferSession(oldPlayer);
@@ -730,7 +730,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         when(proxyServer.getScheduler()).thenReturn(scheduler);
         when(scheduler.buildTask(any(), org.mockito.ArgumentMatchers.<Consumer<ScheduledTask>>any()))
                 .thenReturn(taskBuilder);
-        when(taskBuilder.delay(eq(1500L), eq(TimeUnit.MILLISECONDS))).thenReturn(taskBuilder);
+        when(taskBuilder.delay(1500L, TimeUnit.MILLISECONDS)).thenReturn(taskBuilder);
         when(taskBuilder.schedule()).thenReturn(oldFirstTask, oldReplacementTask, newTask, staleOldTask);
 
         connectionManager.beginTransferSession(oldPlayer);
@@ -818,7 +818,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         when(proxyServer.getScheduler()).thenReturn(scheduler);
         when(scheduler.buildTask(any(), any(Runnable.class)))
                 .thenReturn(taskBuilder);
-        when(taskBuilder.delay(eq(50L), eq(TimeUnit.MILLISECONDS))).thenReturn(taskBuilder);
+        when(taskBuilder.delay(50L, TimeUnit.MILLISECONDS)).thenReturn(taskBuilder);
         when(taskBuilder.schedule()).thenReturn(staleRetry);
         connectionManager.beginTransferSession(oldPlayer);
 
@@ -851,7 +851,7 @@ class ConnectionManagerLifecycleIntegrationTest {
                     callback.set(invocation.getArgument(1));
                     return taskBuilder;
                 });
-        when(taskBuilder.delay(eq(50L), eq(TimeUnit.MILLISECONDS))).thenReturn(taskBuilder);
+        when(taskBuilder.delay(50L, TimeUnit.MILLISECONDS)).thenReturn(taskBuilder);
         when(taskBuilder.schedule()).thenReturn(readinessRetry);
         connectionManager.beginTransferSession(player);
 
@@ -1320,7 +1320,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         registerServer("forced", forcedBackend);
         when(proxyServer.getScheduler()).thenReturn(scheduler);
         when(scheduler.buildTask(any(), callbackCaptor.capture())).thenReturn(taskBuilder);
-        when(taskBuilder.delay(eq(5L), eq(TimeUnit.SECONDS))).thenReturn(taskBuilder);
+        when(taskBuilder.delay(5L, TimeUnit.SECONDS)).thenReturn(taskBuilder);
         when(taskBuilder.schedule()).thenReturn(scheduledTask);
 
         connectionManager.beginTransferSession(player);

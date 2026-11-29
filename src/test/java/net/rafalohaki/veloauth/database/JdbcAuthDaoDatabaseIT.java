@@ -23,6 +23,7 @@ import java.util.concurrent.Future;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 /**
  * Opt-in integration coverage for the production AUTH DAO on PostgreSQL and MySQL.
@@ -157,13 +158,13 @@ class JdbcAuthDaoDatabaseIT {
     private JdbcAuthDao daoWithObservedInsert(CountDownLatch insertEntered) throws SQLException {
         Connection realConnection = DriverManager.getConnection(
                 databaseUrl, databaseUser, databasePassword);
-        Connection observedConnection = org.mockito.Mockito.mock(
+        Connection observedConnection = mock(
                 Connection.class, org.mockito.AdditionalAnswers.delegatesTo(realConnection));
         org.mockito.Mockito.doAnswer(invocation -> {
             PreparedStatement realStatement = realConnection.prepareStatement(
                     invocation.getArgument(0, String.class));
             PreparedStatement observedStatement =
-                    org.mockito.Mockito.mock(
+                    mock(
                             PreparedStatement.class,
                             org.mockito.AdditionalAnswers.delegatesTo(realStatement));
             org.mockito.Mockito.doAnswer(ignored -> {
@@ -173,9 +174,9 @@ class JdbcAuthDaoDatabaseIT {
             return observedStatement;
         }).when(observedConnection).prepareStatement(
                 org.mockito.ArgumentMatchers.anyString());
-        DataSource dataSource = org.mockito.Mockito.mock(DataSource.class);
+        DataSource dataSource = mock(DataSource.class);
         org.mockito.Mockito.when(dataSource.getConnection()).thenReturn(observedConnection);
-        DatabaseConfig observedConfig = org.mockito.Mockito.mock(DatabaseConfig.class);
+        DatabaseConfig observedConfig = mock(DatabaseConfig.class);
         org.mockito.Mockito.when(observedConfig.getStorageType()).thenReturn(databaseType);
         org.mockito.Mockito.when(observedConfig.getDataSource()).thenReturn(dataSource);
         return new JdbcAuthDao(observedConfig);

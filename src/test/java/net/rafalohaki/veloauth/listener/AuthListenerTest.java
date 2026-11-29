@@ -161,7 +161,7 @@ class AuthListenerTest {
         when(databaseManager.findPlayerByNicknameOrPremiumUuidReadOnly(anyString(), nullable(UUID.class)))
                 .thenReturn(CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
 
-        Metrics.Factory metricsFactory = org.mockito.Mockito.mock(Metrics.Factory.class);
+        Metrics.Factory metricsFactory = mock(Metrics.Factory.class);
         plugin = new VeloAuth(proxyServer, logger, Path.of("."), metricsFactory);
         setPluginInitialized(true);
 
@@ -185,7 +185,7 @@ class AuthListenerTest {
     @Test
     void testOnPreLogin_nullIpShouldBeBlockedFailSecure() {
         String username = "NullIpPlayer";
-        InboundConnection connection = org.mockito.Mockito.mock(InboundConnection.class);
+        InboundConnection connection = mock(InboundConnection.class);
         when(connection.getRemoteAddress()).thenReturn(null);
         when(preLoginHandler.isBruteForceBlocked(null, "NullIpPlayer")).thenReturn(true);
 
@@ -635,12 +635,12 @@ class AuthListenerTest {
         PendingTotpStore pendingTotpStore = new PendingTotpStore(Duration.ofMinutes(5), null);
         PendingTotpState pendingState = pendingKind == PendingTotpState.Kind.LOGIN
                 ? PendingTotpState.forLogin(
-                        playerUuid, org.mockito.Mockito.mock(RegisteredPlayer.class), "192.0.2.50")
+                        playerUuid, mock(RegisteredPlayer.class), "192.0.2.50")
                 : PendingTotpState.forSetup(playerUuid, "JBSWY3DPEHPK3PXP", "192.0.2.50");
         pendingTotpStore.put(pendingState);
         TotpReplayGuard replayGuard = new TotpReplayGuard();
         assertTrue(replayGuard.consume(playerUuid, 100L));
-        AuthTimeoutScheduler timeoutScheduler = org.mockito.Mockito.mock(AuthTimeoutScheduler.class);
+        AuthTimeoutScheduler timeoutScheduler = mock(AuthTimeoutScheduler.class);
         setPluginField("pendingTotpStore", pendingTotpStore);
         setPluginField("totpReplayGuard", replayGuard);
         setPluginField("authTimeoutScheduler", timeoutScheduler);
@@ -663,7 +663,7 @@ class AuthListenerTest {
             throws Exception {
         UUID playerUuid = UUID.randomUUID();
         Player player = player(playerUuid, "CleanupFailurePlayer");
-        AuthTimeoutScheduler timeoutScheduler = org.mockito.Mockito.mock(AuthTimeoutScheduler.class);
+        AuthTimeoutScheduler timeoutScheduler = mock(AuthTimeoutScheduler.class);
         setPluginField("authTimeoutScheduler", timeoutScheduler);
         activateConnection(player);
         org.mockito.Mockito.doThrow(new IllegalStateException("controlled transfer cleanup failure"))
@@ -801,8 +801,8 @@ class AuthListenerTest {
     @Test
     void onServerPreConnect_StaleUuidMismatchCompletion_DoesNotClearReplacementAuthorization() {
         UUID sharedUuid = UUID.randomUUID();
-        Player staleConnection = org.mockito.Mockito.mock(Player.class);
-        Player replacementConnection = org.mockito.Mockito.mock(Player.class);
+        Player staleConnection = mock(Player.class);
+        Player replacementConnection = mock(Player.class);
         for (Player connection : List.of(staleConnection, replacementConnection)) {
             stubPlayerIdentity(connection, sharedUuid, "UuidCheckReplacement", "192.0.2.78");
             when(connection.isOnlineMode()).thenReturn(false);
@@ -812,8 +812,8 @@ class AuthListenerTest {
                 new CompletableFuture<>();
         when(databaseManager.findPlayerByNickname("UuidCheckReplacement"))
                 .thenReturn(pendingLookup);
-        RegisteredServer backendServer = org.mockito.Mockito.mock(RegisteredServer.class);
-        RegisteredServer authServer = org.mockito.Mockito.mock(RegisteredServer.class);
+        RegisteredServer backendServer = mock(RegisteredServer.class);
+        RegisteredServer authServer = mock(RegisteredServer.class);
         when(backendServer.getServerInfo()).thenReturn(
                 new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
         when(authServer.getServerInfo()).thenReturn(
@@ -898,8 +898,8 @@ class AuthListenerTest {
     void onServerConnected_ReplacedConnectionCannotReplaceCurrentOwnersAuthTimeout()
             throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Player staleConnection = org.mockito.Mockito.mock(Player.class);
-        Player currentConnection = org.mockito.Mockito.mock(Player.class);
+        Player staleConnection = mock(Player.class);
+        Player currentConnection = mock(Player.class);
         for (Player connection : List.of(staleConnection, currentConnection)) {
             stubPlayerIdentity(connection, playerUuid, "TimeoutOwnerPlayer", "192.0.2.77");
             when(connection.isOnlineMode()).thenReturn(false);
@@ -907,10 +907,10 @@ class AuthListenerTest {
         when(authCache.isPlayerAuthorized(playerUuid, "192.0.2.77")).thenReturn(false);
         when(databaseManager.findPlayerByNickname("TimeoutOwnerPlayer"))
                 .thenReturn(new CompletableFuture<>());
-        AuthTimeoutScheduler timeoutScheduler = org.mockito.Mockito.mock(AuthTimeoutScheduler.class);
+        AuthTimeoutScheduler timeoutScheduler = mock(AuthTimeoutScheduler.class);
         setPluginField("authTimeoutScheduler", timeoutScheduler);
-        RegisteredServer authServer = org.mockito.Mockito.mock(RegisteredServer.class);
-        ServerInfo authServerInfo = org.mockito.Mockito.mock(ServerInfo.class);
+        RegisteredServer authServer = mock(RegisteredServer.class);
+        ServerInfo authServerInfo = mock(ServerInfo.class);
         when(authServer.getServerInfo()).thenReturn(authServerInfo);
         when(authServerInfo.getName()).thenReturn("auth");
 
@@ -936,7 +936,7 @@ class AuthListenerTest {
         PendingTotpStore replacementPending = new PendingTotpStore(Duration.ofMinutes(5), null);
         replacementPending.put(PendingTotpState.forSetup(
                 sharedOfflineUuid, "JBSWY3DPEHPK3PXP", "192.0.2.72"));
-        AuthTimeoutScheduler timeoutScheduler = org.mockito.Mockito.mock(AuthTimeoutScheduler.class);
+        AuthTimeoutScheduler timeoutScheduler = mock(AuthTimeoutScheduler.class);
         setPluginField("pendingTotpStore", replacementPending);
         setPluginField("authTimeoutScheduler", timeoutScheduler);
         org.mockito.Mockito.clearInvocations(authCache, connectionManager, timeoutScheduler);
@@ -960,7 +960,7 @@ class AuthListenerTest {
         Player replacementConnection = player(sharedOfflineUuid, "InterleavedReplacementPlayer", "192.0.2.74");
 
         PendingTotpStore replacementPending = new PendingTotpStore(Duration.ofMinutes(5), null);
-        AuthTimeoutScheduler timeoutScheduler = org.mockito.Mockito.mock(AuthTimeoutScheduler.class);
+        AuthTimeoutScheduler timeoutScheduler = mock(AuthTimeoutScheduler.class);
         setPluginField("pendingTotpStore", replacementPending);
         setPluginField("authTimeoutScheduler", timeoutScheduler);
 
@@ -1196,7 +1196,7 @@ class AuthListenerTest {
         String username = "UnsafeBinding";
         UUID verifiedPremiumUuid = UUID.randomUUID();
         InetSocketAddress address = new InetSocketAddress("192.0.2.41", 25565);
-        InboundConnection connection = org.mockito.Mockito.mock(InboundConnection.class);
+        InboundConnection connection = mock(InboundConnection.class);
         when(connection.getRemoteAddress()).thenReturn(address);
         GameProfile originalProfile = new GameProfile(verifiedPremiumUuid, username, java.util.List.of());
         when(databaseManager.reconcileVerifiedPremiumProfile(username, verifiedPremiumUuid))
@@ -1205,7 +1205,7 @@ class AuthListenerTest {
         GameProfileRequestEvent profileEvent = new GameProfileRequestEvent(connection, originalProfile, true);
         await(authListener.onGameProfileRequest(profileEvent));
 
-        Player player = org.mockito.Mockito.mock(Player.class);
+        Player player = mock(Player.class);
         when(player.getUsername()).thenReturn(username);
         when(player.getUniqueId()).thenReturn(verifiedPremiumUuid);
         when(player.getRemoteAddress()).thenReturn(address);
@@ -1312,7 +1312,7 @@ class AuthListenerTest {
     }
 
     private InboundConnection createConnection(String address) {
-        InboundConnection connection = org.mockito.Mockito.mock(InboundConnection.class);
+        InboundConnection connection = mock(InboundConnection.class);
         when(connection.getRemoteAddress()).thenReturn(
                 new InetSocketAddress(address, 25565));
         when(connection.isActive()).thenReturn(true);

@@ -309,8 +309,10 @@ class MessagesExternalFilesTest {
         Path serverFile = langDir.resolve("messages_zz.properties");
         Path playerFile = langDir.resolve("messages_yy.properties");
         Files.writeString(serverFile,
-                "auth.login.success=Server login\n"
-                        + "auth.account_exists=Server account exists\n",
+                """
+                auth.login.success=Server login
+                auth.account_exists=Server account exists
+                """,
                 StandardCharsets.UTF_8);
         String playerContent = "auth.login.success=Player login\n";
         Files.writeString(playerFile, playerContent, StandardCharsets.UTF_8);

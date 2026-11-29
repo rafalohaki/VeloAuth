@@ -12,13 +12,16 @@ class CachedAuthUserTest {
 
     @Test
     void constructor_nonPremiumWithPremiumUuidShouldThrowIllegalArgumentException() {
+        UUID uuid = UUID.randomUUID();
+        UUID premiumUuid = UUID.randomUUID();
+        long now = System.currentTimeMillis();
         assertThrows(IllegalArgumentException.class, () -> new CachedAuthUser(
-                UUID.randomUUID(),
+                uuid,
                 "Alice",
                 "127.0.0.1",
-                System.currentTimeMillis(),
+                now,
                 false,
-                UUID.randomUUID()
+                premiumUuid
         ));
     }
 

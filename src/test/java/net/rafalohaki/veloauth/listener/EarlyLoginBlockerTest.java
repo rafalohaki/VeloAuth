@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
@@ -45,7 +46,7 @@ class EarlyLoginBlockerTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        Metrics.Factory metricsFactory = org.mockito.Mockito.mock(Metrics.Factory.class);
+        Metrics.Factory metricsFactory = mock(Metrics.Factory.class);
         plugin = new VeloAuth(proxyServer, logger, Path.of("."), metricsFactory);
         setPluginInitialized(false);
         blocker = new EarlyLoginBlocker(plugin);
@@ -53,7 +54,7 @@ class EarlyLoginBlockerTest {
 
     @Test
     void testOnPreLogin_WhenInitializationCompletes_RunsQueuedEventThroughAuthPipeline() throws Exception {
-        AuthListener authListener = org.mockito.Mockito.mock(AuthListener.class);
+        AuthListener authListener = mock(AuthListener.class);
         org.mockito.Mockito.when(authListener.onPreLogin(org.mockito.Mockito.any(PreLoginEvent.class)))
                 .thenAnswer(invocation -> {
                     PreLoginEvent delegated = invocation.getArgument(0);
@@ -80,7 +81,7 @@ class EarlyLoginBlockerTest {
     @Test
     void testOnPreLogin_DelegatedEventTask_IsAwaitedBeforeRelease() throws Exception {
         CompletableFuture<Void> pipelineWork = new CompletableFuture<>();
-        AuthListener authListener = org.mockito.Mockito.mock(AuthListener.class);
+        AuthListener authListener = mock(AuthListener.class);
         org.mockito.Mockito.when(authListener.onPreLogin(org.mockito.Mockito.any(PreLoginEvent.class)))
                 .thenReturn(EventTask.resumeWhenComplete(pipelineWork));
         setAuthListener(authListener);
@@ -139,7 +140,7 @@ class EarlyLoginBlockerTest {
     }
 
     private InboundConnection createConnection(String address) {
-        InboundConnection connection = org.mockito.Mockito.mock(InboundConnection.class);
+        InboundConnection connection = mock(InboundConnection.class);
         org.mockito.Mockito.when(connection.getRemoteAddress()).thenReturn(new InetSocketAddress(address, 25565));
         return connection;
     }
