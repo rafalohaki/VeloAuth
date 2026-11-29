@@ -953,9 +953,21 @@ backend outages and both values of `premium.bypass-auth-server`.
 
 ## Contributing
 
-Contributions are welcome. Follow the coding rules in
-`.github/skills/java-coding-standards/SKILL.md`, and run all verification commands above before
-opening a pull request.
+**Issues are the best way to contribute.** A bug report with reproduction steps (configuration,
+proxy and plugin logs) or a feature proposal with the problem, the expected behaviour and the
+trade-offs is enough; the maintainer designs and lands the change.
+
+**Pull requests are proposals.** You may open one, but it will not be merged: the maintainer
+reviews it, verifies it on a real proxy and lands accepted changes as maintainer-authored commits,
+reworked where needed. Open an issue first for changes to routing, authentication or the database.
+
+**Credit.** Accepted proposals are credited in [CHANGELOG.md](CHANGELOG.md) and in the commit
+message that lands the change. By opening a pull request you agree that your submission may be
+used and modified under the project's [MIT License](LICENSE).
+
+The coding rules are in `.github/skills/java-coding-standards/SKILL.md`, and the verification
+commands are listed under [Verification](#verification). Workflow runs for pull requests from new
+contributors start only after a maintainer approves them.
 
 Release impact and upgrade notes are maintained in [CHANGELOG.md](CHANGELOG.md).
 
