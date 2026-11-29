@@ -364,9 +364,8 @@ class VAuthCommand implements SimpleCommand {
 
         var cacheStats = ctx.authCache().getStats();
         int dbCacheSize = ctx.databaseManager().getCacheSize();
-        String dbStatus = ctx.databaseManager().isConnected()
-                ? ctx.messages().get("database.connected")
-                : ctx.messages().get("database.disconnected");
+        String dbStatus = ctx.messages().get(ctx.databaseManager().isConnected()
+                ? "database.connected" : "database.disconnected");
 
         StringBuilder statsMessage = new StringBuilder();
         statsMessage.append(ctx.messages().get("admin.stats.header")).append("\n");
@@ -409,7 +408,7 @@ class VAuthCommand implements SimpleCommand {
 
         try {
             return new PlayerLookupResult(UUID.fromString(registeredPlayer.getUuid()), false);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException _) {
             source.sendMessage(ctx.messages().component("admin.uuid_invalid", NamedTextColor.RED));
             return new PlayerLookupResult(null, true);
         }

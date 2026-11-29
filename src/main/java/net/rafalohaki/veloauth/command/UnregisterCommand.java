@@ -112,7 +112,7 @@ class UnregisterCommand implements SimpleCommand {
     private UUID parsePlayerUuid(RegisteredPlayer registeredPlayer, String nickname, CommandSource source) {
         try {
             return UUID.fromString(registeredPlayer.getUuid());
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException _) {
             ctx.logger().warn("Invalid UUID for player {}: {}", nickname, registeredPlayer.getUuid());
             source.sendMessage(ctx.messages().component("admin.uuid_invalid", NamedTextColor.RED));
             return null;

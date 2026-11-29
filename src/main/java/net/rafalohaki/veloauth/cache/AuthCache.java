@@ -435,7 +435,7 @@ public class AuthCache {
             if (logger.isDebugEnabled()) {
                 logger.debug(messages.get("cache.shutdown"));
             }
-        } catch (InterruptedException e) {
+        } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
             scheduler.shutdownNow();
             if (logger.isWarnEnabled()) {

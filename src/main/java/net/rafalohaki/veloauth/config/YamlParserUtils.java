@@ -26,7 +26,7 @@ final class YamlParserUtils {
         }
         try {
             return value.toString();
-        } catch (Exception e) {
+        } catch (Exception _) {
             logger.warn("Error converting value to string for key '{}', using default: {}", key, defaultValue);
             return defaultValue;
         }
@@ -46,7 +46,7 @@ final class YamlParserUtils {
         }
         try {
             return Integer.parseInt(value.toString());
-        } catch (NumberFormatException e) {
+        } catch (NumberFormatException _) {
             logger.warn("Invalid integer value for key '{}': {}, using default: {}", key, value, defaultValue);
             return defaultValue;
         }
@@ -66,7 +66,7 @@ final class YamlParserUtils {
         }
         try {
             return Long.parseLong(value.toString());
-        } catch (NumberFormatException e) {
+        } catch (NumberFormatException _) {
             logger.warn("Invalid long value for key '{}': {}, using default: {}", key, value, defaultValue);
             return defaultValue;
         }
@@ -109,7 +109,7 @@ final class YamlParserUtils {
         }
         try {
             return Double.parseDouble(value.toString());
-        } catch (NumberFormatException e) {
+        } catch (NumberFormatException _) {
             logger.warn("Invalid double value for key '{}': {}, using default: {}", key, value, defaultValue);
             return defaultValue;
         }

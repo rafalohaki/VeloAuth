@@ -35,7 +35,7 @@ public enum DatabaseType {
         }
         try {
             return valueOf(name.toUpperCase());
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException _) {
             return null;
         }
     }

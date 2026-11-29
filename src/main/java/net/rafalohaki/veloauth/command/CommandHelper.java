@@ -441,7 +441,7 @@ public final class CommandHelper {
         try {
             return CompletableFuture.runAsync(
                     task, VirtualThreadExecutorProvider.getVirtualExecutor());
-        } catch (java.util.concurrent.RejectedExecutionException exception) {
+        } catch (java.util.concurrent.RejectedExecutionException _) {
             messageSender.accept(resolver.component(
                     MSG_KEY_SERVER_SHUTTING_DOWN, NamedTextColor.RED));
             return null;

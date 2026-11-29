@@ -351,7 +351,7 @@ public class PreLoginHandler {
         }
         try {
             return UUID.fromString(value);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException _) {
             logger.error(SECURITY_MARKER,
                     "Malformed PREMIUMUUID in authoritative AUTH row for {}", player.getNickname());
             return null;
@@ -461,7 +461,7 @@ public class PreLoginHandler {
                 return true;
             }
             return false;
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException _) {
             logger.error("[SECURITY] Invalid UUID in database for {}: {}",
                     existingPlayer.getNickname(), dbUuidStr);
             return true;

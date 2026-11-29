@@ -861,7 +861,7 @@ public class AuthListener {
                     logger.error("Error checking conflict message for {}", player.getUsername(), exception);
                 }
             }, VirtualThreadExecutorProvider.getVirtualExecutor());
-        } catch (RejectedExecutionException exception) {
+        } catch (RejectedExecutionException _) {
             logger.debug("Skipping conflict lookup for {} during executor shutdown", player.getUsername());
             return CompletableFuture.completedFuture(null);
         }

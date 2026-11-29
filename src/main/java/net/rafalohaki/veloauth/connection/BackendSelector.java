@@ -253,7 +253,7 @@ final class BackendSelector {
                     ping.whenComplete((ignored, failure) ->
                             selection.recordCandidateResult(candidateIndex, failure == null));
                 }
-            } catch (RuntimeException failure) {
+            } catch (RuntimeException _) {
                 selection.recordCandidateResult(candidateIndex, false);
             }
         }

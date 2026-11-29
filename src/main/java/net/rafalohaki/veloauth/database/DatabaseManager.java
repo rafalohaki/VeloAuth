@@ -631,7 +631,7 @@ public class DatabaseManager {
         }
         try {
             return UUID.fromString(value);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException _) {
             return null;
         }
     }

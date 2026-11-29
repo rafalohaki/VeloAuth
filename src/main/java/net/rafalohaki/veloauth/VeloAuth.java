@@ -912,7 +912,7 @@ public class VeloAuth {
                     logger.info(messages.get("config.reloaded_success"));
                 }
                 Set<String> pendingRestartChanges = settings.getPendingRestartChanges();
-                if (!pendingRestartChanges.isEmpty()) {
+                if (!pendingRestartChanges.isEmpty() && logger.isWarnEnabled()) {
                     logger.warn("Valid configuration changes pending a full restart: {}",
                             String.join(", ", pendingRestartChanges));
                 }
