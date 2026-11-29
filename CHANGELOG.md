@@ -12,8 +12,8 @@ All notable user-visible changes to VeloAuth are documented in this file.
   forced host is only sent to that host's servers, in the configured order, and waits on the auth
   server while all of them are down instead of falling back to `try` or another server. This is
   what Velocity does on a first connection. A `[forced-hosts]` entry that lists only the auth
-  server is reported at startup and with a dedicated rate-limited warning, and so is a missing
-  `[forced-hosts]` table while the option is enabled.
+  server is reported at startup and with a dedicated rate-limited warning; a missing
+  `[forced-hosts]` table is reported the same way while the option is enabled.
 - `connection.global-fallback` (default `true`): set it to `false` to stop VeloAuth from picking
   servers outside the Velocity `try` list (and the server Velocity first picked) when `try` is
   empty or unreachable.
