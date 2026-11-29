@@ -137,22 +137,27 @@ connection:
   # 0 disables the buffer; values above 30000 are rejected.
   auto-transfer-delay-ms: 1500
   # Backend routing after authentication. Both keys need a full proxy restart
-  # and accept only true or false; any other value is rejected when the
-  # configuration is loaded, instead of silently restoring the default.
+  # and take a YAML boolean (true/false; yes, no, on and off count as well).
+  # Any other value, including an empty one, is rejected when the configuration
+  # is loaded, instead of silently restoring the default. A misspelled key is
+  # ignored with a warning.
   # Global fallback: when nothing in the Velocity `try` list answers, VeloAuth tries
   # every other registered server that is not the auth server, in Velocity's order.
   # The default true keeps players online through an outage, but they can land on an
-  # unrelated server. With false only `try` (and the server Velocity first picked for
-  # the player) is used; when none of them answers, the player waits on the auth server.
+  # unrelated server. With false no server outside `try` is tried; the server Velocity
+  # first picked for the player and the strict forced-host list below still apply. When
+  # nothing is available, a player who logged in waits on the auth server, and a
+  # premium/Floodgate player who bypasses the auth server is disconnected.
   global-fallback: true
   # Strict forced hosts: a player who joined through a hostname listed in Velocity's
   # [forced-hosts] only goes to that host's servers, in the configured order. This is
   # what Velocity itself does on a first connection. When all of them are down the
   # player waits on the auth server instead of falling back to `try` or another server.
   # The default false keeps the legacy behaviour: an offline forced-host target falls
-  # back to `try`, then to the global fallback. Each [forced-hosts] entry that players
-  # join through should list at least one server other than the auth server; VeloAuth
-  # warns at startup about entries that list only the auth server.
+  # back to `try`, then to the global fallback. With strict forced hosts enabled, each
+  # [forced-hosts] entry that players join through should list at least one server other
+  # than the auth server; VeloAuth warns at startup about entries that list only the
+  # auth server and when Velocity has no [forced-hosts] entries at all.
   strict-forced-hosts: false
 
 # Security settings for password hashing and brute-force protection

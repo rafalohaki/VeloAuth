@@ -10,15 +10,18 @@ All notable user-visible changes to VeloAuth are documented in this file.
   forced host is only sent to that host's servers, in the configured order, and waits on the auth
   server while all of them are down instead of falling back to `try` or another server. This is
   what Velocity does on a first connection. A `[forced-hosts]` entry that lists only the auth
-  server is reported at startup and with a dedicated rate-limited warning.
+  server is reported at startup and with a dedicated rate-limited warning, and so is a missing
+  `[forced-hosts]` table while the option is enabled.
 - `connection.global-fallback` (default `true`): set it to `false` to stop VeloAuth from picking
   servers outside the Velocity `try` list (and the server Velocity first picked) when `try` is
   empty or unreachable.
 - Both options apply to post-login transfers, the backend wait loop and the premium/Floodgate
   auth-server bypass, require a full proxy restart, and warn at most once every 30 seconds per
   kind when they block a transfer. `/vauth report` metadata shows both flags as `global_fallback`
-  and `strict_forced_hosts`. Both keys accept only `true` or `false`; any other value rejects the
-  configuration instead of silently restoring the default routing.
+  and `strict_forced_hosts`. Both keys take a YAML boolean; any other value, including an empty
+  one, rejects the configuration instead of silently restoring the default routing. A misspelled
+  key under `connection` is reported with a warning, and the effective routing is logged when
+  the proxy starts.
 - Thanks to @valenvives for the report, the option design and the test scenarios in #93; the
   change landed as maintainer-authored commits.
 
@@ -60,9 +63,10 @@ All notable user-visible changes to VeloAuth are documented in this file.
   no longer holds a lookup permit.
 - ORMLite transactions on the local H2 and SQLite backends run one at a time, so concurrent
   premium logins can no longer commit or roll back each other's statements.
-- The premium/Floodgate auth-server bypass disconnects the player with the localized
-  `connection.error.no_servers` message when no backend can be selected, instead of leaving the
-  client connected to the proxy without a server until the read timeout.
+- The premium/Floodgate auth-server bypass disconnects the player with a localized message instead
+  of leaving the client connected to the proxy without a server until the read timeout:
+  `connection.error.no_servers` when no backend can be selected, and `connection.error.generic`
+  when the selection fails or the bypass is no longer allowed.
 - The "forced host target is offline" warning is rate-limited while a player waits for a backend
   instead of repeating every 5 seconds per waiting player.
 

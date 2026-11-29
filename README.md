@@ -239,13 +239,14 @@ try = ["lobby", "survival"]  # Backend fallback order
 
 VeloAuth preserves a forced-host target across the auth flow. With premium passthrough enabled, a
 Mojang-verified player keeps Velocity's original backend target; if Velocity initially selected an
-auth server, VeloAuth asynchronously selects the first reachable non-auth backend.
+auth server, VeloAuth asynchronously selects a backend as described below.
 
 #### Backend selection after authentication
 
 When VeloAuth moves a player off the auth server (after `/login` or `/register`, automatic
 transfer, the background wait loop, or the premium/Floodgate bypass when Velocity's first target
-is the auth server), it takes the first server that answers a ping, in this order:
+is the auth server), it pings the servers of each step and takes the first available one in list
+order:
 
 1. The server Velocity first picked for the player (a `[forced-hosts]` entry or the first `try`
    entry), stored before the redirect to the auth server.
@@ -263,8 +264,9 @@ ordering above:
 
 ```yaml
 connection:
-  # false = only `try` and the server Velocity first picked are used. When none of them
-  # answers, the player waits on the auth server instead of being sent elsewhere.
+  # false = no server outside the Velocity `try` list is tried. The server Velocity first
+  # picked and, with strict-forced-hosts, the player's forced-host list still apply. When
+  # nothing is available, the player waits on the auth server instead of being sent elsewhere.
   global-fallback: true
   # true = a player who joined through a [forced-hosts] hostname only goes to that host's
   # servers, in the configured order, with no `try` list and no global fallback. Other
@@ -281,8 +283,14 @@ about each such entry at startup and, rate-limited, when it blocks a transfer. F
 adding a game server to the entry, for example `["limbo", "lobby"]`.
 
 Whenever one of the options blocks a transfer, VeloAuth logs a warning, at most one every 30
-seconds per kind. Both keys accept only `true` or `false`; any other value rejects the
-configuration instead of silently restoring the default routing.
+seconds per kind. Both keys take a YAML boolean (`true` or `false`; `yes`, `no`, `on` and `off`
+count as well). Any other value, including an empty one, rejects the configuration instead of
+silently restoring the default routing. A misspelled key under `connection` is ignored with a
+warning, and the effective routing is logged as `Backend routing: ...` when the proxy starts.
+
+`[forced-hosts]` is keyed by the hostname the client sends, so strict routing separates servers
+by join address. It is not an access-control boundary: a client presenting an unlisted hostname
+gets the normal `try` flow.
 
 ### VeloAuth Config
 
@@ -633,7 +641,7 @@ Install Floodgate on the Velocity proxy and set Geyser's `auth-type` to `floodga
 Bedrock handling is deliberately split into two checks:
 
 1. During `PreLoginEvent`, a live Floodgate player (including a linked Java account) is forced into offline mode and never queried against Mojang. This prevents linked Bedrock users from accidentally entering the Java-premium handshake.
-2. Auth-server bypass is granted only after Floodgate confirms the final player UUID. A Java/cracked client cannot obtain bypass merely by copying the configured prefix. This check also applies when Velocity's initial target is the auth server; a confirmed Floodgate player is sent to a reachable non-auth forced-host/`try` backend or denied fail-secure when none is available.
+2. Auth-server bypass is granted only after Floodgate confirms the final player UUID. A Java/cracked client cannot obtain bypass merely by copying the configured prefix. This check also applies when Velocity's initial target is the auth server; a confirmed Floodgate player is sent to a reachable non-auth backend or, when none is available, disconnected with a localized message.
 
 With `bypass-auth-server: false`, Floodgate identities are still kept out of Mojang reconciliation, but they follow the normal VeloAuth auth-server flow. With it enabled, Bedrock players go directly to the forced-host/`try` target selected by Velocity.
 
@@ -734,7 +742,7 @@ commit error is reported as an unknown outcome rather than a false success or a 
 5. Velocity completes the selected online/offline handshake; premium Java identity is trusted only when the final `Player#isOnlineMode()` is `true`
 6. By default **every Java player** is sent through the auth server. A confirmed Floodgate UUID can use its separate bypass; a Mojang-verified Java player can preserve the original forced-host/`try` target only with `premium.bypass-auth-server: true`
 7. Premium players on auth/limbo are transferred automatically; cracked players type **/login** or **/register**, are verified with BCrypt, and first registration ownership is committed atomically by the database
-8. **VeloAuth connects** the authorized player to the preserved forced-host target or first available non-auth backend from `try` (see [Backend selection after authentication](#backend-selection-after-authentication) for the order and the `strict-forced-hosts` / `global-fallback` options)
+8. **VeloAuth connects** the authorized player to the first available non-auth backend, following the order in [Backend selection after authentication](#backend-selection-after-authentication)
 
 ### Premium Resolution (3 layers)
 ```
