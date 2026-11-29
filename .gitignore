@@ -133,7 +133,7 @@ AGENTS.md
 .claude
 skrypt.sh
 roadmap.md
-ARCHITECTURE.md
+/ARCHITECTURE.md
 
 # E2E (Mineflayer) local artifacts
 e2e/node_modules/
