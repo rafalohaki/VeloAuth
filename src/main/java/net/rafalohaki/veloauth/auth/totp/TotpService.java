@@ -8,20 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 
-/**
- * RFC 6238 Time-based One-Time Password generator and verifier.
- * <p>
- * Hardcoded to the parameter set every authenticator app speaks by default
- * (HMAC-SHA1, 30-second time step, 6-digit codes, 160-bit secret). Deviating from
- * those values would break compatibility with Google Authenticator / Authy /
- * Aegis / FreeOTP and with the existing LimboAuth tokens that operators may be
- * migrating in — none of which is worth exposing as a config knob.
- * <p>
- * Verification accepts codes from the current window ± {@code windowTolerance}
- * (default ±1, = ±30 seconds) to tolerate clock skew between the server and the
- * player's phone. Brute-force protection lives at the call site — this class
- * does no rate-limiting on its own.
- */
+/** RFC 6238 TOTP (HMAC-SHA1, 30s step, 6 digits, 160-bit secret) with bounded clock-skew tolerance. */
 public final class TotpService {
 
     /** RFC 6238: 6 decimal digits per code. */
@@ -34,6 +21,9 @@ public final class TotpService {
     private static final int CODE_MODULUS = 1_000_000;
     /** Maximum ±tolerance in windows, to keep the verify loop bounded. */
     private static final int MAX_TOLERANCE = 5;
+    // A six-character decimal code cannot parse to this value.
+    private static final int INVALID_CODE = Integer.MIN_VALUE;
+    private static final byte[] EMPTY_KEY = new byte[0];
 
     private final int windowTolerance;
     private final SecureRandom random;
@@ -52,24 +42,14 @@ public final class TotpService {
         this.random = new SecureRandom();
     }
 
-    /**
-     * Generates a fresh 160-bit shared secret, Base32-encoded — ready to drop into
-     * the {@code TOTPTOKEN} column and into an {@code otpauth://} URI.
-     */
+    /** Generates a fresh 160-bit shared secret, Base32-encoded. */
     public String generateSecret() {
         byte[] bytes = new byte[SECRET_BYTES];
         random.nextBytes(bytes);
         return Base32.encode(bytes);
     }
 
-    /**
-     * Verifies a 6-digit code against the given Base32 secret. Rejects malformed
-     * input ({@code null}, non-digit, wrong length) without leaking the reason.
-     * <p>
-     * The accept-window is ±{@link #windowTolerance} steps around the current
-     * 30-second slot, which makes the verification reliable for phones whose
-     * clock drifts by up to {@code tolerance × 30s}.
-     */
+    /** Verifies a 6-digit code in the ±tolerance window; malformed input is rejected silently. */
     public boolean verify(String secretBase32, String code) {
         return matchedWindow(secretBase32, code) != NO_WINDOW_MATCH;
     }
@@ -78,32 +58,15 @@ public final class TotpService {
     public static final long NO_WINDOW_MATCH = Long.MIN_VALUE;
 
     /**
-     * Returns the absolute window counter ({@code epochSeconds / 30}) of the window whose
-     * code matched, or {@link #NO_WINDOW_MATCH}. The replay-protection caller persists the
-     * returned window so the same code can't be re-used inside the tolerance band.
-     * <p>
-     * Computes the HMAC for <em>every</em> window in the tolerance band — no early return —
-     * so the dominant timing cost is identical for hit and miss. This is the single
-     * verification primitive; {@link #verify} delegates here, so call sites need no
-     * particular ordering to stay timing-safe.
+     * Computes every window in the tolerance band (no early return) so hit and miss cost the
+     * same; the replay caller persists the returned window.
      */
     public long matchedWindow(String secretBase32, String code) {
-        if (secretBase32 == null || secretBase32.isBlank() || code == null
-                || code.length() != CODE_DIGITS) {
+        if (hasMalformedInput(secretBase32, code)) {
             return NO_WINDOW_MATCH;
         }
-        int input;
-        try {
-            input = Integer.parseInt(code);
-        } catch (NumberFormatException _) {
-            return NO_WINDOW_MATCH;
-        }
-        byte[] key;
-        try {
-            key = Base32.decode(secretBase32);
-        } catch (IllegalArgumentException _) {
-            return NO_WINDOW_MATCH;
-        }
+        int input = parseCode(code);
+        byte[] key = input == INVALID_CODE ? EMPTY_KEY : decodeSecret(secretBase32);
         if (key.length == 0) {
             return NO_WINDOW_MATCH;
         }
@@ -111,20 +74,35 @@ public final class TotpService {
         long matched = NO_WINDOW_MATCH;
         for (int offset = -windowTolerance; offset <= windowTolerance; offset++) {
             long candidate = window + offset;
-            boolean hit = input == generateCode(key, candidate);
-            if (hit && matched == NO_WINDOW_MATCH) {
+            if (input == generateCode(key, candidate) && matched == NO_WINDOW_MATCH) {
                 matched = candidate;
             }
         }
         return matched;
     }
 
-    /**
-     * Builds the {@code otpauth://} URI consumed by every modern authenticator app
-     * for QR-code enrollment. Format follows Google Authenticator's
-     * <a href="https://github.com/google/google-authenticator/wiki/Key-Uri-Format">key-uri-format</a>:
-     * <pre>otpauth://totp/{issuer}:{account}?secret={base32}&issuer={issuer}&algorithm=SHA1&digits=6&period=30</pre>
-     */
+    private static boolean hasMalformedInput(String secretBase32, String code) {
+        return secretBase32 == null || secretBase32.isBlank() || code == null
+                || code.length() != CODE_DIGITS;
+    }
+
+    private static int parseCode(String code) {
+        try {
+            return Integer.parseInt(code);
+        } catch (NumberFormatException _) {
+            return INVALID_CODE;
+        }
+    }
+
+    private static byte[] decodeSecret(String secretBase32) {
+        try {
+            return Base32.decode(secretBase32);
+        } catch (IllegalArgumentException _) {
+            return EMPTY_KEY;
+        }
+    }
+
+    /** Builds the {@code otpauth://} URI used for QR-code enrollment. */
     public String otpAuthUri(String issuer, String account, String secretBase32) {
         if (issuer == null || account == null || secretBase32 == null) {
             throw new IllegalArgumentException("issuer/account/secret must not be null");

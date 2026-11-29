@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 final class HttpJsonClient {
 
     private static final int MAX_RESPONSE_BYTES = 64 * 1024;
+    private static final String RESPONSE_TOO_LARGE = "Premium resolver response exceeds maximum size";
 
     private HttpJsonClient() {
     }
@@ -85,9 +86,7 @@ final class HttpJsonClient {
      */
     static String readBody(InputStream input, long contentLength, long timeoutMs)
             throws IOException {
-        if (contentLength > MAX_RESPONSE_BYTES) {
-            throw new IOException("Premium resolver response exceeds maximum size");
-        }
+        requireDeclaredSize(contentLength);
         long deadline = timeoutMs > 0
                 ? System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs * 2L)
                 : 0L;
@@ -95,15 +94,26 @@ final class HttpJsonClient {
         byte[] buffer = new byte[8192];
         int read;
         while ((read = input.read(buffer)) != -1) {
-            if (body.size() + read > MAX_RESPONSE_BYTES) {
-                throw new IOException("Premium resolver response exceeds maximum size");
-            }
-            body.write(buffer, 0, read);
-            if (deadline != 0L && System.nanoTime() - deadline >= 0L) {
-                throw new IOException("Premium resolver response timed out");
-            }
+            appendChunk(body, buffer, read, deadline);
         }
         return body.toString(StandardCharsets.UTF_8);
+    }
+
+    private static void requireDeclaredSize(long contentLength) throws IOException {
+        if (contentLength > MAX_RESPONSE_BYTES) {
+            throw new IOException(RESPONSE_TOO_LARGE);
+        }
+    }
+
+    private static void appendChunk(ByteArrayOutputStream body, byte[] buffer, int read, long deadline)
+            throws IOException {
+        if (body.size() + read > MAX_RESPONSE_BYTES) {
+            throw new IOException(RESPONSE_TOO_LARGE);
+        }
+        body.write(buffer, 0, read);
+        if (deadline != 0L && System.nanoTime() - deadline >= 0L) {
+            throw new IOException("Premium resolver response timed out");
+        }
     }
 
     record HttpJsonResponse(int statusCode, String body) {

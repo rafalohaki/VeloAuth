@@ -13,10 +13,7 @@ import org.slf4j.Logger;
 import static java.util.Objects.requireNonNull;
 import static net.rafalohaki.veloauth.util.PlayerMessages.playerMessage;
 
-/**
- * Handles post-login routing and conflict resolution logic.
- * Extracted from AuthListener to reduce complexity and improve testability.
- */
+/** Post-login authorization and conflict-notice handling. */
 public class PostLoginHandler {
 
     private final AuthCache authCache;
@@ -25,15 +22,6 @@ public class PostLoginHandler {
     private final Messages messages;
     private final Logger logger;
 
-    /**
-     * Creates a new PostLoginHandler.
-     *
-     * @param authCache         Cache for authorization and sessions
-     * @param databaseManager   Manager for database operations
-     * @param settings          Plugin settings for client-language detection
-     * @param messages          i18n message system
-     * @param logger            Logger instance
-     */
     PostLoginHandler(AuthCache authCache,
                            DatabaseManager databaseManager,
                            Settings settings,
@@ -58,27 +46,12 @@ public class PostLoginHandler {
         }
 
         PremiumAuthorizer.authorize(player, playerIp, authCache);
-
-        // Premium player is now authorized in cache. ServerPreConnectEvent either preserves
-        // the original backend target for the explicit passthrough opt-in or uses the default
-        // auth-server hop followed by the existing auto-transfer flow.
         if (logger.isDebugEnabled()) {
             logger.debug("Premium player {} authorized - ServerPreConnectEvent will apply configured routing",
                     player.getUsername());
         }
     }
 
-    /**
-     * Handles offline player post-login (authorization check or auth server transfer).
-     *
-     * <p>An authorization cache entry never renews an expired session. Session TTL is a
-     * security boundary: once it expires the player must authenticate again. LoginCommand
-     * checks both authorization and active-session state, so this no longer causes the old
-     * "already logged in" deadlock.
-     *
-     * @param player   The offline player
-     * @param playerIp Player's IP address
-     */
     public void handleOfflinePlayer(Player player, String playerIp) {
         java.util.UUID uuid = player.getUniqueId();
         String nickname = player.getUsername();
@@ -96,13 +69,6 @@ public class PostLoginHandler {
         }
     }
 
-    /**
-     * Tells the owner of a password account that a premium Minecraft account uses the same
-     * nickname. Nothing changes for the owner; the notice only explains who else may appear under
-     * the nickname and where an administrator can review the conflict.
-     *
-     * @param player The player who logged into the conflicted account
-     */
     public void showConflictResolutionMessage(Player player) {
         Component message = Component.text()
                 .append(playerMessage(player, settings, messages,
@@ -117,12 +83,6 @@ public class PostLoginHandler {
                 player.getUsername());
     }
 
-    /**
-     * Tells a Mojang-verified player that the nickname also has a password account on this
-     * server, which is why they play with their own Mojang data.
-     *
-     * @param player The Mojang-verified player
-     */
     public void showPremiumNamesakeNotice(Player player) {
         player.sendMessage(playerMessage(player, settings, messages,
                 "player.conflict.premium_notice", NamedTextColor.YELLOW));
@@ -130,14 +90,6 @@ public class PostLoginHandler {
                 player.getUsername());
     }
 
-    /**
-     * Checks if the player's account is marked as in nickname conflict. Both sides log in the
-     * same way here, the account owner with a password and the premium owner who has none, so
-     * each of them is told why the nickname is disputed.
-     *
-     * @param player The player to check
-     * @return true if the account is marked as in nickname conflict
-     */
     public boolean shouldShowConflictMessage(Player player) {
         try {
             var dbResult = databaseManager.findPlayerWithRuntimeDetection(player.getUsername()).join();

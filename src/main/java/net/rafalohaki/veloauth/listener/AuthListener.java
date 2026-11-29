@@ -10,7 +10,6 @@ import com.velocitypowered.api.event.player.GameProfileRequestEvent;
 import com.velocitypowered.api.event.player.ServerConnectedEvent;
 import com.velocitypowered.api.event.player.ServerPreConnectEvent;
 import com.velocitypowered.api.proxy.InboundConnection;
-import com.velocitypowered.api.proxy.LoginPhaseConnection;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
 import static com.velocitypowered.api.event.ResultedEvent.ComponentResult;
@@ -42,52 +41,28 @@ import java.net.InetAddress;
 import java.net.SocketAddress;
 import java.time.Duration;
 import java.util.Locale;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.BooleanSupplier;
 
 /**
- * Listener eventów autoryzacji VeloAuth.
- * Obsługuje połączenia graczy i kieruje ich na odpowiednie serwery.
- * 
- * <p><b>Flow eventów:</b>
- * <ol>
- *   <li>PreLoginEvent → sprawdź premium i force online mode</li>
- *   <li>LoginEvent → sprawdź brute force</li>
- *   <li>PostLoginEvent → ustanów autoryzację premium lub stan offline</li>
- *   <li>ServerPreConnectEvent → zastosuj routing auth/backend i blokuj nieautoryzowany backend</li>
- *   <li>ServerConnectedEvent → loguj transfery</li>
- * </ol>
- * 
- * <p><b>Initialization Safety (v2.0.0):</b>
- * Handlers (PreLoginHandler, PostLoginHandler) are now initialized before AuthListener
- * construction and passed via constructor, preventing NullPointerException during event
- * processing. Defense-in-depth null checks are included in event handlers as additional safety.
- * 
- * <p><b>Thread Safety:</b> All event handlers are thread-safe and can process concurrent events.
- * 
- * @since 1.0.0
- * @see PreLoginHandler
- * @see PostLoginHandler
+ * Velocity authentication listener: premium detection and routing decisions. Premium,
+ * conflict and first-connection work is delegated to package-private collaborators, and every
+ * connection-bound outcome is applied only while its lifecycle generation is current.
  */
 public class AuthListener {
 
-    // Markery SLF4J dla kategoryzowanego logowania
     private static final Marker AUTH_MARKER = MarkerFactory.getMarker("AUTH");
     private static final Marker SECURITY_MARKER = MarkerFactory.getMarker("SECURITY");
     private static final Marker PREMIUM_MARKER = MarkerFactory.getMarker("PREMIUM");
     private static final Duration PENDING_LOGIN_TTL = Duration.ofSeconds(30);
     private static final String MSG_CONNECTION_ERROR_DATABASE = "connection.error.database";
     private static final String MSG_CONNECTION_ERROR_GENERIC = "connection.error.generic";
-    private static final String MSG_CONNECTION_ERROR_NO_SERVERS = "connection.error.no_servers";
 
-    // Guard against duplicate concurrent PreLogin events from the same (username|ip) pair.
-    // Each entry retains the owning connection so a reconnect can replace an abandoned attempt.
-    // The TTL remains a bounded fallback for connections that never finish cleanly.
+    // Guards duplicate concurrent PreLogin events; a reconnect may replace an abandoned attempt.
     private final Cache<String, PendingLoginAttempt> pendingLogins = Caffeine.newBuilder()
             .maximumSize(10_000)
             .expireAfterWrite(PENDING_LOGIN_TTL)
@@ -105,26 +80,15 @@ public class AuthListener {
     private final Logger logger;
     private final Messages messages;
     private final DatabaseManager databaseManager;
-    
-    // Handler instances for delegating complex logic
     private final PreLoginHandler preLoginHandler;
     private final PostLoginHandler postLoginHandler;
     private final ConnectionManager connectionManager;
     private final ConnectionLifecycleRegistry connectionLifecycleRegistry;
     private final UuidVerificationHandler uuidVerificationHandler;
+    private final ServerRouteGuard serverRouteGuard;
+    private final FirstConnectionRouter firstConnectionRouter;
+    private final PremiumLoginDecider premiumLoginDecider;
 
-    /**
-     * Tworzy nowy AuthListener.
-     *
-     * @param plugin            VeloAuth plugin instance
-     * @param authCache         Cache autoryzacji
-     * @param settings          Ustawienia pluginu
-     * @param preLoginHandler   Handler for pre-login logic
-     * @param postLoginHandler  Handler for post-login logic
-     * @param connectionManager Manager połączeń i transferów
-     * @param databaseManager   Manager bazy danych
-     * @param messages          System wiadomości i18n
-     */
     @Inject
     public AuthListener(VeloAuth plugin,
             AuthCache authCache,
@@ -150,19 +114,18 @@ public class AuthListener {
         this.uuidVerificationHandler = new UuidVerificationHandler(databaseManager, authCache, logger,
                 plugin::getAuditLogService,
                 new ConflictModeService(databaseManager, settings.getConflictModeTtlHours()));
+        this.serverRouteGuard = new ServerRouteGuard(
+                connectionLifecycleRegistry, connectionManager, settings, messages, logger);
+        this.firstConnectionRouter = new FirstConnectionRouter(
+                connectionManager, connectionLifecycleRegistry, serverRouteGuard, logger);
+        this.premiumLoginDecider = new PremiumLoginDecider(
+                preLoginHandler, databaseManager, messages, logger);
 
         if (logger.isDebugEnabled()) {
             logger.debug(messages.get("connection.listener.registered"));
         }
     }
 
-    /**
-     * Resolves the block reason for unauthorized connections.
-     *
-     * @param isAuthorized     Whether player is authorized
-     * @param hasActiveSession Whether player has active session
-     * @return Human-readable reason string (English for logs)
-     */
     private static String resolveBlockReason(boolean isAuthorized, boolean hasActiveSession) {
         if (!isAuthorized) {
             return "unauthorized";
@@ -173,32 +136,6 @@ public class AuthListener {
         return "UUID mismatch";
     }
 
-    private static boolean isFloodgatePlayer(
-            Player player,
-            Settings.FloodgateSettings floodgateSettings) {
-        return floodgateSettings.isEnabled()
-                && FloodgateDetector.isBedrockPlayer(player.getUniqueId());
-    }
-
-    private static boolean shouldBypassAuthServer(
-            Player player,
-            Settings.FloodgateSettings floodgateSettings) {
-        return floodgateSettings.isBypassAuthServer()
-                && isFloodgatePlayer(player, floodgateSettings);
-    }
-
-    private static boolean isFloodgatePreLogin(
-            String username,
-            Settings.FloodgateSettings floodgateSettings) {
-        return floodgateSettings.isEnabled()
-                && FloodgateDetector.isBedrockUsername(username);
-    }
-
-    /**
-     * Re-authorizes a premium player whose cache entry expired.
-     * Premium players are cryptographically verified by Velocity (Mojang handshake),
-     * so {@code player.isOnlineMode()} is trustworthy and we can safely re-create the cache entry.
-     */
     private void refreshPremiumAuthorization(Player player, String playerIp) {
         net.rafalohaki.veloauth.listener.PremiumAuthorizer.authorize(player, playerIp, authCache);
         if (logger.isDebugEnabled()) {
@@ -213,45 +150,9 @@ public class AuthListener {
                 () -> refreshPremiumAuthorization(player, playerIp));
     }
 
-    private boolean prepareAuthServerConnectionIfCurrent(
-            ServerPreConnectEvent event, Player player, RegisteredServer targetServer,
-            Operation operation) {
-        AtomicBoolean prepared = new AtomicBoolean();
-        boolean executed = connectionLifecycleRegistry.runIfCurrent(operation, () -> {
-            if (connectionManager.prepareAuthServerConnection(player)) {
-                prepared.set(true);
-                event.setResult(ServerPreConnectEvent.ServerResult.allowed(targetServer));
-            }
-        });
-        if (!executed || !prepared.get()) {
-            event.setResult(ServerPreConnectEvent.ServerResult.denied());
-        }
-        return executed && prepared.get();
-    }
-
-    private boolean allowServerIfCurrent(
-            ServerPreConnectEvent event, RegisteredServer targetServer, Operation operation) {
-        boolean allowed = connectionLifecycleRegistry.runIfCurrent(operation,
-                () -> event.setResult(ServerPreConnectEvent.ServerResult.allowed(targetServer)));
-        if (!allowed) {
-            event.setResult(ServerPreConnectEvent.ServerResult.denied());
-        }
-        return allowed;
-    }
-
-
-
     /**
-     * ✅ KLUCZOWY EVENT - PreLoginEvent
-     * Tutaj sprawdzamy premium PRZED weryfikacją UUID!
-     * Jeśli premium → forceOnlineMode() = Velocity zweryfikuje
-     * <p>
-     * KRYTYCZNE: Używamy maksymalny priorytet dla bezpieczeństwa.
-     * <p>
-     * ASYNC: Zwraca EventTask aby NIE blokować wątku Netty IO.
-     * Validation checks (fast, sync) wykonują się natychmiast.
-     * Premium resolution + DB lookup wykonują się asynchronicznie.
-     * Velocity wstrzymuje event processing do zakończenia EventTask.
+     * Premium is resolved before UUID verification. Fast checks stay synchronous; premium
+     * resolution and the DB lookup run as an EventTask, so Netty IO is never blocked.
      */
     @Subscribe(priority = Short.MAX_VALUE)
     public EventTask onPreLogin(PreLoginEvent event) {
@@ -292,7 +193,7 @@ public class AuthListener {
             return null;
         }
 
-        return EventTask.resumeWhenComplete(handlePremiumDetectionAsync(event, username, premiumSettings)
+        return EventTask.resumeWhenComplete(premiumLoginDecider.resolve(event, username, premiumSettings)
                 .whenComplete((result, throwable) -> releasePendingLogin(pendingLoginKey, pendingLoginAttempt)));
     }
 
@@ -303,9 +204,7 @@ public class AuthListener {
             Settings.FloodgateSettings floodgateSettings) {
         return isFloodgatePreLoginAsync(username, floodgateSettings)
                 .thenCompose(floodgatePlayer -> {
-                    // Floodgate has already authenticated the Bedrock connection and registered
-                    // it during the encrypted handshake. This scan can be O(n), so it stays off
-                    // the Velocity event thread. Backend bypass still requires UUID confirmation.
+                    // Floodgate already authenticated this Bedrock connection; the scan is O(n).
                     if (Boolean.TRUE.equals(floodgatePlayer)) {
                         logger.info(AUTH_MARKER,
                                 "Floodgate player {} detected during pre-login - skipping Mojang resolution",
@@ -318,7 +217,7 @@ public class AuthListener {
                         event.setResult(PreLoginEvent.PreLoginComponentResult.forceOfflineMode());
                         return CompletableFuture.completedFuture(null);
                     }
-                    return handlePremiumDetectionAsync(event, username, premiumSettings);
+                    return premiumLoginDecider.resolve(event, username, premiumSettings);
                 });
     }
 
@@ -329,7 +228,7 @@ public class AuthListener {
             return CompletableFuture.completedFuture(false);
         }
         return CompletableFuture.supplyAsync(
-                () -> isFloodgatePreLogin(username, floodgateSettings),
+                () -> RoutingPolicy.isFloodgatePreLogin(username, floodgateSettings),
                 VirtualThreadExecutorProvider.getVirtualExecutor());
     }
 
@@ -424,164 +323,6 @@ public class AuthListener {
         return false;
     }
 
-    /**
-     * Async premium detection — chains premium resolution and DB lookup without blocking Netty IO.
-     * Uses CompletableFuture composition: resolve premium → DB lookup → set event result.
-     *
-     * @param event    PreLoginEvent to set result on
-     * @param username Player username
-     * @return CompletableFuture that completes when event result is set
-     */
-    private CompletableFuture<Void> handlePremiumDetectionAsync(
-            PreLoginEvent event,
-            String username,
-            Settings.PremiumSettings premiumSettings) {
-        InetAddress sourceAddress = PlayerAddressUtils.getAddressFromPreLogin(event);
-        CompletableFuture<PreLoginHandler.PremiumResolutionResult> resolution = presentsSignedKey(event)
-                ? preLoginHandler.resolvePremiumStatusForSignedKeyClientAsync(username, sourceAddress)
-                : preLoginHandler.resolvePremiumStatusAsync(username, sourceAddress);
-        return resolution
-                .thenCompose(result -> handlePremiumResolutionResult(
-                        event, username, result, premiumSettings))
-                .exceptionally(throwable -> {
-                    logger.error(SECURITY_MARKER,
-                            "[ASYNC] Error during premium detection for {} - denying login for safety",
-                            username, throwable);
-                    event.setResult(PreLoginEvent.PreLoginComponentResult.denied(
-                            messages.component(MSG_CONNECTION_ERROR_DATABASE, NamedTextColor.RED)));
-                    return null;
-                });
-    }
-
-    private CompletableFuture<Void> handlePremiumResolutionResult(
-            PreLoginEvent event,
-            String username,
-            PreLoginHandler.PremiumResolutionResult result,
-            Settings.PremiumSettings premiumSettings) {
-        if (result == null) {
-            denyLoginOnApiFailure(event, username);
-            return CompletableFuture.completedFuture(null);
-        }
-
-        return databaseManager.findPlayerByNicknameOrPremiumUuidReadOnly(username, result.premiumUuid())
-                .thenAccept(dbResult -> applyPremiumDetectionResult(
-                        event, username, result, dbResult, premiumSettings));
-    }
-
-    private void denyLoginOnApiFailure(PreLoginEvent event, String username) {
-        logger.error("[SECURITY] Login DENIED for {} - cannot verify premium status (all API resolvers failed)",
-                username);
-        event.setResult(PreLoginEvent.PreLoginComponentResult.denied(
-                messages.component("security.api_failure.denied", NamedTextColor.RED)));
-    }
-
-    private void applyPremiumDetectionResult(
-            PreLoginEvent event,
-            String username,
-            PreLoginHandler.PremiumResolutionResult result,
-            DbResult<RegisteredPlayer> dbResult,
-            Settings.PremiumSettings premiumSettings) {
-        if (dbResult == null || dbResult.isDatabaseError()) {
-            handlePremiumLookupDatabaseError(event, username, result.premium(), dbResult);
-            return;
-        }
-
-        if (hasNicknameConflict(event, result, dbResult.getValue())) {
-            return;
-        }
-
-        boolean playerExistsInDb = dbResult.getValue() != null;
-        setPremiumLoginMode(event, username, result.premium(), playerExistsInDb, premiumSettings);
-    }
-
-    private void handlePremiumLookupDatabaseError(
-            PreLoginEvent event, String username, boolean isPremium, DbResult<RegisteredPlayer> dbResult) {
-        logger.error("[DATABASE] Premium detection DB lookup failed for {}: {}",
-                username, dbResult != null ? dbResult.getErrorMessage() : "null result");
-        if (isPremium) {
-            logger.warn("[SECURITY] Denying premium player {} - DB error would corrupt UUID in offline mode",
-                    username);
-            event.setResult(PreLoginEvent.PreLoginComponentResult.denied(
-                    messages.component(MSG_CONNECTION_ERROR_DATABASE, NamedTextColor.RED)));
-        } else {
-            event.setResult(PreLoginEvent.PreLoginComponentResult.forceOfflineMode());
-        }
-    }
-
-    private boolean hasNicknameConflict(
-            PreLoginEvent event,
-            PreLoginHandler.PremiumResolutionResult result,
-            RegisteredPlayer existingPlayer) {
-        if (existingPlayer == null) {
-            return false;
-        }
-        if (result.premium() && existingPlayer.getPremiumUuid() == null && presentsSignedKey(event)) {
-            // A signed-key client on a nickname that has both a password account and a premium
-            // owner: the Mojang handshake decides. The account stays with its password owner, who
-            // is told about the conflict, and the verified player joins as a separate identity.
-            logger.info(SECURITY_MARKER,
-                    "[NICKNAME CONFLICT] Routing signed-key client {} to Mojang authentication",
-                    event.getUsername());
-            preLoginHandler.markNicknameConflict(existingPlayer, event.getUsername());
-            event.setResult(PreLoginEvent.PreLoginComponentResult.forceOnlineMode());
-            return true;
-        }
-
-        boolean existingIsPremium = databaseManager.isPlayerPremiumRuntime(existingPlayer);
-        if (!preLoginHandler.isNicknameConflict(existingPlayer, result.premium(), existingIsPremium,
-                result.premiumUuid())) {
-            return false;
-        }
-
-        preLoginHandler.handleNicknameConflict(event, existingPlayer, result.premium(), result.premiumUuid());
-        return true;
-    }
-
-    /**
-     * Whether the client presented a session-server signed key in its login packet. Velocity
-     * rejects an invalid or expired key before this event fires, and the key is never treated as
-     * proof of identity: it only routes the connection into online mode, where the encryption
-     * handshake proves possession of the private key and a replayed key fails. Only Minecraft 1.19
-     * to 1.19.2 carry the key in the login packet; {@code getIdentifiedKey()} is null for every
-     * later version, which therefore never takes this branch.
-     */
-    private static boolean presentsSignedKey(PreLoginEvent event) {
-        return event.getConnection() instanceof LoginPhaseConnection login
-                && login.getIdentifiedKey() != null;
-    }
-
-    private void setPremiumLoginMode(
-            PreLoginEvent event,
-            String username,
-            boolean premium,
-            boolean playerExistsInDb,
-            Settings.PremiumSettings premiumSettings) {
-        if (!premium) {
-            event.setResult(PreLoginEvent.PreLoginComponentResult.forceOfflineMode());
-            return;
-        }
-
-        // Premium nickname with no record in VeloAuth DB yet. Operators that explicitly accept
-        // cracked players on premium nicks opt in via premium.allow-cracked-on-premium-nicks.
-        // When that flag is set we skip Mojang session-server auth so a cracked client can
-        // register the nickname first. Premium owners returning to a registered nick still
-        // take the forceOnlineMode path below (their DB row matches their Mojang UUID).
-        if (!playerExistsInDb && premiumSettings.isAllowCrackedOnPremiumNicks()) {
-            logger.warn(SECURITY_MARKER,
-                    "[PREMIUM BYPASS] Forcing offline mode for premium nick {} (no DB record, allow-cracked-on-premium-nicks=true)",
-                    username);
-            event.setResult(PreLoginEvent.PreLoginComponentResult.forceOfflineMode());
-            return;
-        }
-
-        event.setResult(PreLoginEvent.PreLoginComponentResult.forceOnlineMode());
-    }
-
-    /**
-     * Applies the UUID compatibility contract after Mojang has verified the profile.
-     * Resolver results from PreLogin are deliberately not trusted for persistence or
-     * nickname migration; this event carries the session-server authenticated identity.
-     */
     @Subscribe(priority = Short.MAX_VALUE)
     public EventTask onGameProfileRequest(GameProfileRequestEvent event) {
         Settings.OperationSettings operationSettings = settings.captureOperationSettings();
@@ -640,13 +381,6 @@ public class AuthListener {
 
 
 
-    /**
-     * Obsługuje event logowania gracza.
-     * Sprawdza brute force i premium status SYNCHRONICZNIE.
-     * <p>
-     * KRYTYCZNE: Używamy async = false + maksymalny priorytet dla bezpieczeństwa
-     * Zapobiega race conditions w procesie autoryzacji
-     */
     @Subscribe(priority = Short.MAX_VALUE)
     public void onLogin(LoginEvent event) {
         Player player = event.getPlayer();
@@ -654,12 +388,10 @@ public class AuthListener {
         UUID playerUuid = player.getUniqueId();
         String playerIp = PlayerAddressUtils.getPlayerIp(player);
 
-        // CRITICAL SECURITY: Block login attempts until plugin is fully initialized
         if (!plugin.isInitialized()) {
             logger.warn(
                 "STARTUP BLOCK: Player {} tried to login before VeloAuth fully initialized - login block",
                 playerName);
-            // Use English fallback - Messages may not be available yet
             event.setResult(ComponentResult.denied(localizedOrFallback(
                     "system.starting", "VeloAuth is starting. Please wait.", NamedTextColor.RED)));
             return;
@@ -680,7 +412,6 @@ public class AuthListener {
         logger.debug("LoginEvent for player {} (UUID: {}) from IP {}",
             playerName, playerUuid, playerIp);
 
-        // 1. Check brute force block
         InetAddress playerAddress = PlayerAddressUtils.getPlayerAddress(player);
         if (preLoginHandler.isBruteForceBlocked(playerAddress, playerName)) {
             String playerAddressText = playerAddress != null ? playerAddress.getHostAddress() : "unknown";
@@ -694,15 +425,9 @@ public class AuthListener {
             return;
         }
 
-        // Premium check został przeniesiony do PreLoginEvent
         event.setResult(ComponentResult.allowed());
     }
 
-    /**
-     * Invalidates every connection-bound authentication state on disconnect. Offline UUIDs and
-     * public IP addresses are not unique client credentials (multiple users can share one NAT),
-     * so retaining authorization would let a new connection inherit a previous player's login.
-     */
     @Subscribe(priority = 0) // NORMAL priority
     public void onDisconnect(DisconnectEvent event) {
         Player player = event.getPlayer();
@@ -740,10 +465,6 @@ public class AuthListener {
                 .orElse(true);
     }
 
-    /**
-     * Obsługuje event po zalogowaniu gracza.
-     * Kieruje gracza na odpowiedni serwer (auth server lub backend).
-     */
     @Subscribe(priority = 0) // NORMAL priority
     public void onPostLogin(PostLoginEvent event) {
         Player player = event.getPlayer();
@@ -769,7 +490,6 @@ public class AuthListener {
         logger.debug("PostLoginEvent for player {} with IP {}",
                 player.getUsername(), playerIp);
 
-        // DEFENSE-IN-DEPTH: Verify handlers are initialized
         if (postLoginHandler == null) {
             logger.error("CRITICAL: PostLoginHandler is null during event processing for player {}", 
                 player.getUsername());
@@ -780,18 +500,14 @@ public class AuthListener {
         }
 
         try {
-            // 🔥 USE_OFFLINE: Check for conflict resolution messages - delegate to PostLoginHandler
-            // ASYNC: Run on virtual thread to avoid blocking Netty IO threads
             checkConflictMessageAsync(player, operation);
 
-            // Delegate to PostLoginHandler based on player mode
             if (player.isOnlineMode()) {
                 connectionLifecycleRegistry.runIfCurrent(operation,
                         () -> postLoginHandler.handlePremiumPlayer(player, playerIp));
                 return;
             }
 
-            // Handle offline player - delegate to PostLoginHandler
             connectionLifecycleRegistry.runIfCurrent(operation,
                     () -> postLoginHandler.handleOfflinePlayer(player, playerIp));
 
@@ -846,48 +562,39 @@ public class AuthListener {
 
     CompletableFuture<Void> checkConflictMessageAsync(Player player, Operation operation) {
         try {
-            return CompletableFuture.runAsync(() -> {
-                if (!connectionLifecycleRegistry.isCurrent(operation)) {
-                    return;
-                }
-                try {
-                    if (postLoginHandler.shouldShowConflictMessage(player)) {
-                        connectionLifecycleRegistry.runIfCurrent(operation, () -> {
-                            if (player.isOnlineMode()) {
-                                postLoginHandler.showPremiumNamesakeNotice(player);
-                            } else {
-                                postLoginHandler.showConflictResolutionMessage(player);
-                            }
-                        });
-                    }
-                } catch (java.util.concurrent.CompletionException exception) {
-                    logger.error("Error checking conflict message for {}", player.getUsername(), exception);
-                }
-            }, VirtualThreadExecutorProvider.getVirtualExecutor());
+            return CompletableFuture.runAsync(
+                    () -> checkConflictMessage(player, operation),
+                    VirtualThreadExecutorProvider.getVirtualExecutor());
         } catch (RejectedExecutionException _) {
             logger.debug("Skipping conflict lookup for {} during executor shutdown", player.getUsername());
             return CompletableFuture.completedFuture(null);
         }
     }
 
+    private void checkConflictMessage(Player player, Operation operation) {
+        if (!serverRouteGuard.isCurrent(operation)) {
+            return;
+        }
+        try {
+            if (postLoginHandler.shouldShowConflictMessage(player)) {
+                connectionLifecycleRegistry.runIfCurrent(operation, () -> dispatchConflictMessage(player));
+            }
+        } catch (CompletionException exception) {
+            logger.error("Error checking conflict message for {}", player.getUsername(), exception);
+        }
+    }
+
+    private void dispatchConflictMessage(Player player) {
+        if (player.isOnlineMode()) {
+            postLoginHandler.showPremiumNamesakeNotice(player);
+        } else {
+            postLoginHandler.showConflictResolutionMessage(player);
+        }
+    }
+
     /**
-     * Obsługuje event przed połączeniem z serwerem.
-     * Blokuje nieautoryzowane połączenia z serwerami backend.
-     * <p>
-     * KRYTYCZNE: Używamy maksymalny priorytet dla bezpieczeństwa.
-     * Zapobiega obejściu autoryzacji przez race conditions.
-     * <p>
-     * FLOW dla nowych graczy (pierwszego połączenia):
-     * - Velocity próbuje połączyć z pierwszym serwerem z listy try (np. 2b2t)
-     * - Domyślnie przechwytujemy i przekierowujemy na auth server
-     * - Mojang-verified premium może zachować target, gdy operator włączy jawny opt-in
-     * - Po połączeniu z auth server, onServerConnected uruchomi auto-transfer
-     * <p>
-     * ASYNC: Returns {@link EventTask} (or null for synchronous fast-paths) to avoid
-     * blocking Netty IO threads. Backend connection verification performs a database
-     * UUID lookup and is therefore executed asynchronously via
-     * {@link EventTask#resumeWhenComplete(java.util.concurrent.CompletableFuture)}.
-     * Velocity suspends event processing until the returned future completes.
+     * Denies unauthorized backend access and routes first connections. The result is applied
+     * only while the connection generation is current; a DB UUID check runs asynchronously.
      */
     @Subscribe(priority = Short.MAX_VALUE)
     public EventTask onServerPreConnect(ServerPreConnectEvent event) {
@@ -910,22 +617,14 @@ public class AuthListener {
                     player.getUsername(), targetServerName);
 
             if (previousServer == null) {
-                return handleFirstConnection(
-                        event,
-                        player,
-                        targetServer,
-                        targetServerName,
-                        premiumSettings,
-                        floodgateSettings,
-                        operation);
+                return firstConnectionRouter.handle(event, player, targetServer, targetServerName,
+                        premiumSettings, floodgateSettings, operation);
             }
 
-            // ✅ JEŚLI TO AUTH SERVER - SPRAWDŹ DODATKOWO AUTORYZACJĘ
             if (handleAuthServerConnection(event, player, targetServer, operation)) {
                 return null;
             }
 
-            // ✅ JEŚLI TO BACKEND - SPRAWDŹ AUTORYZACJĘ + SESJĘ + CACHE (async)
             return EventTask.resumeWhenComplete(verifyBackendConnectionAsync(
                     event, player, targetServerName, floodgateSettings, operation));
 
@@ -936,168 +635,24 @@ public class AuthListener {
         }
     }
 
-    private EventTask handleFirstConnection(
-            ServerPreConnectEvent event,
-            Player player,
-            RegisteredServer targetServer,
-            String targetServerName,
-            Settings.PremiumSettings premiumSettings,
-            Settings.FloodgateSettings floodgateSettings,
-            Operation operation) {
-        boolean targetIsAuthServer = connectionManager.isAuthServer(targetServer);
-
-        if (shouldBypassAuthServerForPremium(player, premiumSettings)) {
-            if (targetIsAuthServer) {
-                return EventTask.resumeWhenComplete(selectInitialBackendAsync(
-                        event, player, () -> shouldBypassAuthServerForPremium(player, premiumSettings),
-                        PREMIUM_MARKER, "Premium", operation));
-            }
-            logger.info(PREMIUM_MARKER, "Premium player {} -> {} (skipping auth server)",
-                    player.getUsername(), targetServerName);
-            allowServerIfCurrent(event, targetServer, operation);
-            return null;
-        }
-
-        // ✅ BEDROCK/FLOODGATE: Skip auth server for Bedrock players.
-        // Floodgate already authenticated the player via Xbox Live during the handshake
-        // phase, before this event fires. Redirecting to limbo causes
-        // ClientboundLevelChunkWithLightPacket translation failures in Geyser.
-        if (shouldBypassAuthServer(player, floodgateSettings)) {
-            if (targetIsAuthServer) {
-                return EventTask.resumeWhenComplete(selectInitialBackendAsync(
-                        event, player, () -> shouldBypassAuthServer(player, floodgateSettings),
-                        AUTH_MARKER, "Floodgate", operation));
-            }
-            logger.info("[FLOODGATE] Bedrock player {} -> {} (skipping auth server)",
-                    player.getUsername(), targetServerName);
-            allowServerIfCurrent(event, targetServer, operation);
-            return null;
-        }
-
-        // Jeśli cel to już auth server - pozwól
-        if (targetIsAuthServer) {
-            if (!prepareAuthServerConnectionIfCurrent(
-                    event, player, targetServer, operation)) {
-                return null;
-            }
-            logger.debug("First connection {} -> auth server - allowing", player.getUsername());
-            return null;
-        }
-
-        // ✅ FORCED HOSTS: Zapamiętaj oryginalny target serwer przed przekierowaniem
-        // Velocity resolved forced-hosts PRZED tym eventem, więc targetServerName
-        // zawiera poprawny serwer z [forced-hosts] lub [servers.try]
-        connectionLifecycleRegistry.runIfCurrent(operation,
-                () -> connectionManager.setForcedHostTarget(player, targetServerName));
-
-        // Przekieruj na auth server zamiast backend
-        Optional<RegisteredServer> authServer = connectionManager.resolveAuthServer();
-        if (authServer.isPresent()) {
-            if (!prepareAuthServerConnectionIfCurrent(
-                    event, player, authServer.get(), operation)) {
-                return null;
-            }
-            logger.debug("First connection {} -> {} - redirecting to auth server (forced host target saved)",
-                    player.getUsername(), targetServerName);
-        } else {
-            logger.error("Auth server '{}' not found! Player {} cannot connect.",
-                    connectionManager.getAuthServerName(), player.getUsername());
-            event.setResult(ServerPreConnectEvent.ServerResult.denied());
-        }
-        return null;
-    }
-
-    private static boolean shouldBypassAuthServerForPremium(
-            Player player,
-            Settings.PremiumSettings premiumSettings) {
-        return premiumSettings.isBypassAuthServer() && player.isOnlineMode();
-    }
-
-    private CompletableFuture<Void> selectInitialBackendAsync(
-            ServerPreConnectEvent event, Player player, BooleanSupplier bypassStillAllowed,
-            Marker marker, String bypassType, Operation operation) {
-        return connectionManager.findAvailableBackendServerForInitialConnectionAsync(player)
-                .handle((backend, throwable) -> {
-                    boolean applied = connectionLifecycleRegistry.runIfCurrent(operation, () -> {
-                        if (throwable != null) {
-                            logger.error(marker, "Failed to select initial backend for {} player {}",
-                                    bypassType, player.getUsername(), throwable);
-                            denyInitialConnection(event, player, MSG_CONNECTION_ERROR_GENERIC);
-                        } else if (!player.isActive()) {
-                            event.setResult(ServerPreConnectEvent.ServerResult.denied());
-                        } else if (!isInitialBypassStillAllowed(bypassStillAllowed)) {
-                            denyInitialConnection(event, player, MSG_CONNECTION_ERROR_GENERIC);
-                        } else if (backend != null && backend.isPresent()) {
-                            RegisteredServer target = backend.get();
-                            logger.info(marker, "{} player {} -> {} (skipping auth server)",
-                                    bypassType, player.getUsername(), target.getServerInfo().getName());
-                            event.setResult(ServerPreConnectEvent.ServerResult.allowed(target));
-                        } else {
-                            logger.error(marker,
-                                    "No backend available for {} player {} while bypassing auth server",
-                                    bypassType, player.getUsername());
-                            denyInitialConnection(event, player, MSG_CONNECTION_ERROR_NO_SERVERS);
-                        }
-                    });
-                    if (!applied) {
-                        event.setResult(ServerPreConnectEvent.ServerResult.denied());
-                    }
-                    return null;
-                });
-    }
-
-    private boolean isInitialBypassStillAllowed(BooleanSupplier bypassStillAllowed) {
-        try {
-            return bypassStillAllowed.getAsBoolean();
-        } catch (RuntimeException exception) {
-            logger.error(SECURITY_MARKER,
-                    "Failed to revalidate auth-server bypass after backend selection", exception);
-            return false;
-        }
-    }
-
-    /**
-     * Denies the initial connection of a bypassing player and closes it with a localized reason.
-     *
-     * <p>Velocity maps a denied {@link ServerPreConnectEvent} on the initial connection to
-     * {@code CONNECTION_CANCELLED} and ignores that status ("the plugin probably already handled
-     * this"), so {@code ServerResult.denied()} alone leaves the client connected to the proxy
-     * without any server until the read timeout.
-     *
-     * @param event initial pre-connect event being handled
-     * @param player bypassing player; left alone when the connection is already gone
-     * @param messageKey i18n key shown on the disconnect screen
-     */
-    private void denyInitialConnection(
-            ServerPreConnectEvent event, Player player, String messageKey) {
-        event.setResult(ServerPreConnectEvent.ServerResult.denied());
-        if (player.isActive()) {
-            player.disconnect(playerMessage(player, settings, messages, messageKey, NamedTextColor.RED));
-        }
-    }
-
     private boolean handleAuthServerConnection(
             ServerPreConnectEvent event, Player player, RegisteredServer targetServer,
             Operation operation) {
         if (!connectionManager.isAuthServer(targetServer)) {
             return false;
         }
-        if (!connectionLifecycleRegistry.isCurrent(operation)) {
+        if (!serverRouteGuard.isCurrent(operation)) {
             event.setResult(ServerPreConnectEvent.ServerResult.denied());
             return true;
         }
-        // DODATKOWA WERYFIKACJA - sprawdź czy gracz nie jest już autoryzowany
-        // Jeśli jest autoryzowany, nie powinien iść na auth server
         String playerIp = PlayerAddressUtils.getPlayerIp(player);
         if (isOfflineSessionValid(player, playerIp)) {
-            // AUTORYZOWANY GRACZ NA AUTH SERVER - przekieruj na backend
             logger.debug("Authorized player {} tried to go to auth server - redirecting to backend",
                     player.getUsername());
             triggerAutoTransfer(player, operation);
             return true;
         }
         if (player.isOnlineMode()) {
-            // H1: Premium player with expired cache — re-authorize and redirect to backend
             if (!refreshPremiumAuthorizationIfCurrent(player, playerIp, operation)) {
                 event.setResult(ServerPreConnectEvent.ServerResult.denied());
                 return true;
@@ -1107,17 +662,12 @@ public class AuthListener {
             triggerAutoTransfer(player, operation);
             return true;
         }
-        if (prepareAuthServerConnectionIfCurrent(event, player, targetServer, operation)) {
+        if (serverRouteGuard.prepareAuthServerIfCurrent(event, player, targetServer, operation)) {
             logger.debug("Auth server - allowing unauthenticated player");
         }
         return true;
     }
 
-    /**
-     * Full offline authentication state: an authorization cache entry alone is not enough —
-     * the session TTL is the re-authentication boundary, so an expired session must send the
-     * player back through the normal auth-server flow instead of auto-transferring them.
-     */
     private boolean isOfflineSessionValid(Player player, String playerIp) {
         return authCache.isPlayerAuthorized(player.getUniqueId(), playerIp)
                 && authCache.hasActiveSession(player.getUniqueId(), player.getUsername(), playerIp);
@@ -1129,25 +679,24 @@ public class AuthListener {
             String targetServerName,
             Settings.FloodgateSettings floodgateSettings,
             Operation operation) {
-        if (!connectionLifecycleRegistry.isCurrent(operation)) {
+        if (!serverRouteGuard.isCurrent(operation)) {
             event.setResult(ServerPreConnectEvent.ServerResult.denied());
             return CompletableFuture.completedFuture(null);
         }
-        if (shouldBypassAuthServer(player, floodgateSettings)) {
+        if (RoutingPolicy.shouldBypassAuthServer(player, floodgateSettings)) {
             logger.info("[FLOODGATE] Bedrock player {} -> {} (skipping auth server)",
                     player.getUsername(), targetServerName);
-            allowServerIfCurrent(event, event.getOriginalServer(), operation);
+            serverRouteGuard.allowIfCurrent(event, event.getOriginalServer(), operation);
             return CompletableFuture.completedFuture(null);
         }
 
-        // H1: Premium players are cryptographically verified by Mojang — never block on expired cache
         if (player.isOnlineMode()) {
             String playerIp = PlayerAddressUtils.getPlayerIp(player);
             boolean authorized = authCache.isPlayerAuthorized(player.getUniqueId(), playerIp);
             boolean refreshed = authorized
                     || refreshPremiumAuthorizationIfCurrent(player, playerIp, operation);
             if (refreshed) {
-                allowServerIfCurrent(event, event.getOriginalServer(), operation);
+                serverRouteGuard.allowIfCurrent(event, event.getOriginalServer(), operation);
             } else {
                 event.setResult(ServerPreConnectEvent.ServerResult.denied());
             }
@@ -1156,7 +705,6 @@ public class AuthListener {
 
         String playerIp = PlayerAddressUtils.getPlayerIp(player);
 
-        // WERYFIKUJ UUID z bazą danych dla maksymalnego bezpieczeństwa - async, no IO thread blocking
         return uuidVerificationHandler.verifyPlayerUuid(player,
                         effect -> connectionLifecycleRegistry.runIfCurrent(operation, effect))
                 .thenAccept(uuidMatches -> {
@@ -1186,7 +734,6 @@ public class AuthListener {
                     new AuthorizationChecks(isAuthorized, hasActiveSession, uuidMatches),
                     playerIp, operation);
         } else {
-            // ✅ WSZYSTKIE WERYFIKACJE PRZESZŁY - POZWÓL
             logger.debug("Authorized player {} heading to {} (session: OK, UUID: OK)",
                     player.getUsername(), targetServerName);
             event.setResult(ServerPreConnectEvent.ServerResult.allowed(
@@ -1203,7 +750,6 @@ public class AuthListener {
             ServerPreConnectEvent event, Player player, String targetServerName,
             AuthorizationChecks checks, String playerIp,
             Operation operation) {
-        // ❌ NIE AUTORYZOWANY LUB BRAK SESJI LUB UUID MISMATCH
         String reason = resolveBlockReason(checks.authorized(), checks.activeSession());
 
         if (logger.isDebugEnabled()) {
@@ -1219,7 +765,6 @@ public class AuthListener {
                     .append(playerMessage(player, settings, messages, "auth.must_login", NamedTextColor.RED))
                     .build());
 
-            // Jeśli UUID mismatch - usuń z cache dla bezpieczeństwa
             if (!checks.uuidMatches()) {
                 authCache.removeAuthorizedPlayer(player.getUniqueId());
                 authCache.endSession(player.getUniqueId());
@@ -1227,11 +772,6 @@ public class AuthListener {
         });
     }
 
-    /**
-     * Handles server connected event.
-     * Logs player transfers between servers and sends appropriate messages.
-     * For verified players connecting to auth server, triggers auto-transfer to backend.
-     */
     @Subscribe(priority = -200) // LAST priority
     public void onServerConnected(ServerConnectedEvent event) {
         try {
@@ -1280,7 +820,6 @@ public class AuthListener {
             return;
         }
 
-        // H1: Premium player landed on auth server with expired cache — re-authorize and transfer
         if (player.isOnlineMode()) {
             if (refreshPremiumAuthorizationIfCurrent(player, playerIp, operation)) {
                 triggerAutoTransfer(player, operation);
