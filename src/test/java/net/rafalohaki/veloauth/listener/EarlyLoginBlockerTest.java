@@ -65,7 +65,7 @@ class EarlyLoginBlockerTest {
                     return null;
                 });
         setAuthListener(authListener);
-        PreLoginEvent event = new PreLoginEvent(createConnection("192.0.2.50"), "QueuedPremium");
+        PreLoginEvent event = new PreLoginEvent(createConnection(), "QueuedPremium");
 
         EventTask task = blocker.onPreLogin(event);
 
@@ -88,7 +88,7 @@ class EarlyLoginBlockerTest {
         when(authListener.onPreLogin(any(PreLoginEvent.class)))
                 .thenReturn(EventTask.resumeWhenComplete(pipelineWork));
         setAuthListener(authListener);
-        PreLoginEvent event = new PreLoginEvent(createConnection("192.0.2.52"), "QueuedAsync");
+        PreLoginEvent event = new PreLoginEvent(createConnection(), "QueuedAsync");
 
         EventTask task = blocker.onPreLogin(event);
         assertNotNull(task);
@@ -116,7 +116,7 @@ class EarlyLoginBlockerTest {
     @Test
     void testOnPreLogin_AuthListenerMissingAfterInitialization_DeniesFailClosed() throws Exception {
         // Initialization future completed but phase 8 never registered the listener.
-        PreLoginEvent event = new PreLoginEvent(createConnection("192.0.2.53"), "Orphaned");
+        PreLoginEvent event = new PreLoginEvent(createConnection(), "Orphaned");
 
         EventTask task = blocker.onPreLogin(event);
 
@@ -130,7 +130,7 @@ class EarlyLoginBlockerTest {
 
     @Test
     void testOnPreLogin_WhenInitializationFails_DeniesQueuedConnection() throws Exception {
-        PreLoginEvent event = new PreLoginEvent(createConnection("192.0.2.51"), "FailedPlayer");
+        PreLoginEvent event = new PreLoginEvent(createConnection(), "FailedPlayer");
 
         EventTask task = blocker.onPreLogin(event);
 
@@ -142,9 +142,9 @@ class EarlyLoginBlockerTest {
                 event.getResult().getReasonComponent().map(PLAIN_TEXT::serialize).orElse(null));
     }
 
-    private InboundConnection createConnection(String address) {
+    private InboundConnection createConnection() {
         InboundConnection connection = mock(InboundConnection.class);
-        when(connection.getRemoteAddress()).thenReturn(new InetSocketAddress(address, 25565));
+        when(connection.getRemoteAddress()).thenReturn(new InetSocketAddress("192.0.2.50", 25565));
         return connection;
     }
 

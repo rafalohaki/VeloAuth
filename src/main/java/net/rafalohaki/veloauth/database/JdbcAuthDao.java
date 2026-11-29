@@ -92,7 +92,8 @@ final class JdbcAuthDao {
                 "DELETE FROM AUTH WHERE LOWERCASENICKNAME = ?",
                 "UPDATE AUTH SET LOGINIP = ?, LOGINDATE = ? WHERE LOWERCASENICKNAME = ?",
                 "UPDATE AUTH SET CONFLICT_MODE = ?, CONFLICT_TIMESTAMP = ?, ORIGINAL_NICKNAME = ?"
-                        + " WHERE LOWERCASENICKNAME = ?"),
+                        + " WHERE LOWERCASENICKNAME = ?",
+                "SELECT COUNT(*) FROM AUTH WHERE IP = ?"),
         QUOTED(
                 "SELECT \"NICKNAME\", \"LOWERCASENICKNAME\", \"HASH\", \"IP\", \"LOGINIP\", \"UUID\", \"REGDATE\","
                         + " \"LOGINDATE\", \"PREMIUMUUID\", \"PRESERVE_UUID\", \"TOTPTOKEN\", \"ISSUEDTIME\","
@@ -109,13 +110,15 @@ final class JdbcAuthDao {
                 "DELETE FROM \"AUTH\" WHERE \"LOWERCASENICKNAME\" = ?",
                 "UPDATE \"AUTH\" SET \"LOGINIP\" = ?, \"LOGINDATE\" = ? WHERE \"LOWERCASENICKNAME\" = ?",
                 "UPDATE \"AUTH\" SET \"CONFLICT_MODE\" = ?, \"CONFLICT_TIMESTAMP\" = ?,"
-                        + " \"ORIGINAL_NICKNAME\" = ? WHERE \"LOWERCASENICKNAME\" = ?");
+                        + " \"ORIGINAL_NICKNAME\" = ? WHERE \"LOWERCASENICKNAME\" = ?",
+                "SELECT COUNT(*) FROM \"AUTH\" WHERE \"IP\" = ?");
         private final String selectPlayer;
         private final String insertPlayer;
         private final String updatePlayer;
         private final String deletePlayer;
         private final String updateLoginData;
         private final String markNicknameConflict;
+        private final String countByIp;
 
         SqlDialect(
                 String selectPlayer,
@@ -123,13 +126,15 @@ final class JdbcAuthDao {
                 String updatePlayer,
                 String deletePlayer,
                 String updateLoginData,
-                String markNicknameConflict) {
+                String markNicknameConflict,
+                String countByIp) {
             this.selectPlayer = selectPlayer;
             this.insertPlayer = insertPlayer;
             this.updatePlayer = updatePlayer;
             this.deletePlayer = deletePlayer;
             this.updateLoginData = updateLoginData;
             this.markNicknameConflict = markNicknameConflict;
+            this.countByIp = countByIp;
         }
     }
 
@@ -328,12 +333,9 @@ final class JdbcAuthDao {
      * @param ip IP address to count registrations for
      * @return number of registrations from this IP
      */
-    @SuppressWarnings("java:S2077")
     public long countRegistrationsByIp(String ip) throws SQLException {
-        String countSql = "SELECT COUNT(*) FROM " + table(TABLE_AUTH)
-                + WHERE_CLAUSE + column(COL_IP) + " = ?";
         try (Connection connection = openConnection();
-                PreparedStatement statement = connection.prepareStatement(countSql)) {
+                PreparedStatement statement = connection.prepareStatement(sql.countByIp)) {
             statement.setString(1, ip);
             try (ResultSet resultSet = statement.executeQuery()) {
                 if (resultSet.next()) {
