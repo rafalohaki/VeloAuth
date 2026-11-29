@@ -29,7 +29,7 @@ final class SettingsLoader {
             "global-fallback", "strict-forced-hosts");
     private static final String CONNECTION_KEYS_TEXT = String.join(", ", CONNECTION_KEYS);
     private static final Set<String> STRICT_BOOLEAN_KEYS = Set.of(
-            "global-fallback", "strict-forced-hosts");
+            "global-fallback", "strict-forced-hosts", "check-enabled");
 
     private SettingsLoader() {}
 
@@ -58,6 +58,7 @@ final class SettingsLoader {
         loadAlertSettings(config, state);
         state.auditLog = SectionBinder.read(config, state.auditLog);
         state.twoFactor = SectionBinder.read(config, state.twoFactor);
+        state.updates = SectionBinder.read(config, state.updates, STRICT_BOOLEAN_KEYS);
         loadDebugSettings(config, state);
         loadReportSettings(config, state);
         loadLanguageSettings(config, state);
@@ -413,6 +414,7 @@ final class SettingsLoader {
         Settings.AlertSettings alerts;
         Settings.AuditLogSettings auditLog;
         Settings.TwoFactorSettings twoFactor;
+        Settings.UpdateSettings updates;
         boolean debugEnabled;
         boolean reportEnabled;
         boolean reportIncludeLogs;
@@ -431,6 +433,7 @@ final class SettingsLoader {
             alerts = snapshot.alerts();
             auditLog = snapshot.auditLog();
             twoFactor = snapshot.twoFactor();
+            updates = snapshot.updates();
             Settings.HotSettings hot = snapshot.hot();
             debugEnabled = hot.debugEnabled();
             reportEnabled = hot.reportEnabled();
@@ -452,6 +455,7 @@ final class SettingsLoader {
                     alerts,
                     auditLog,
                     twoFactor,
+                    updates,
                     new Settings.HotSettings(
                             debugEnabled,
                             reportEnabled,

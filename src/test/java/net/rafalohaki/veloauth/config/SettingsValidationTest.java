@@ -581,6 +581,144 @@ class SettingsValidationTest {
     }
 
     @Test
+    void updateCheckerDefaultsToEnabledEvery24Hours() {
+        writeConfigFile(tempDir.resolve("config.yml"), "language: en\n");
+
+        assertTrue(settings.load(), "A config without updates keys must load");
+        Settings.UpdateSettings updates = settings.getUpdateSettings();
+        assertTrue(updates.isCheckEnabled(), "Missing updates.check-enabled must default to on");
+        assertEquals(24, updates.getCheckIntervalHours(),
+                "Missing updates.check-interval-hours must default to 24");
+    }
+
+    @Test
+    void updateCheckerOptOutAndStartupOnlyIntervalArePreserved() throws IOException {
+        Path configFile = tempDir.resolve("config.yml");
+        String operatorConfig = """
+                updates:
+                  check-enabled: false
+                  check-interval-hours: 0
+                """;
+        writeConfigFile(configFile, operatorConfig);
+
+        assertTrue(settings.load(), "A disabled startup-only checker is valid");
+        assertFalse(settings.getUpdateSettings().isCheckEnabled(),
+                "check-enabled: false must disable all Modrinth traffic");
+        assertEquals(0, settings.getUpdateSettings().getCheckIntervalHours(),
+                "0 must mean the startup check only");
+        assertEquals(operatorConfig, Files.readString(configFile),
+                "Loading must never overwrite operator values");
+    }
+
+    @Test
+    void customUpdateCheckIntervalLoads() {
+        writeConfigFile(tempDir.resolve("config.yml"), """
+                updates:
+                  check-interval-hours: 12
+                """);
+
+        assertTrue(settings.load(), "A custom update interval must load");
+        assertTrue(settings.getUpdateSettings().isCheckEnabled(),
+                "An absent opt-out must keep the checker enabled");
+        assertEquals(12, settings.getUpdateSettings().getCheckIntervalHours());
+    }
+
+    @ParameterizedTest(name = "shouldReject updates.check-interval-hours={0}")
+    @ValueSource(ints = {-1, -24})
+    void negativeUpdateCheckIntervalIsRejected(int interval) {
+        writeConfigFile(tempDir.resolve("config.yml"), """
+                updates:
+                  check-interval-hours: %d
+                """.formatted(interval));
+
+        assertFalse(settings.load(), "Negative update check intervals must be rejected");
+    }
+
+    @ParameterizedTest(name = "shouldReject updates.check-enabled={0}")
+    @ValueSource(strings = {"ture", "\"yes\"", "1"})
+    void invalidUpdateCheckEnabledIsRejected(String value) {
+        writeConfigFile(tempDir.resolve("config.yml"), """
+                updates:
+                  check-enabled: %s
+                """.formatted(value));
+
+        assertFalse(settings.load(), "A present update opt-out must be an explicit boolean");
+    }
+
+    @Test
+    void updateSettingsAreRestartOnlyAndReportedAsPending() {
+        Path configFile = tempDir.resolve("config.yml");
+        writeConfigFile(configFile, """
+                updates:
+                  check-enabled: false
+                  check-interval-hours: 0
+                """);
+        assertTrue(settings.load());
+
+        writeConfigFile(configFile, """
+                updates:
+                  check-enabled: true
+                  check-interval-hours: 12
+                """);
+        assertTrue(settings.load(), "A valid update-check change is a valid reload");
+
+        assertFalse(settings.getUpdateSettings().isCheckEnabled(),
+                "The active checker must keep its startup values");
+        assertEquals(0, settings.getUpdateSettings().getCheckIntervalHours(),
+                "The active schedule must keep its startup interval");
+        assertEquals(Set.of("updates"), settings.getPendingRestartChanges(),
+                "The changed update group must be reported as pending restart");
+
+        Settings afterRestart = new Settings(tempDir);
+        assertTrue(afterRestart.load());
+        assertTrue(afterRestart.getUpdateSettings().isCheckEnabled());
+        assertEquals(12, afterRestart.getUpdateSettings().getCheckIntervalHours());
+    }
+
+    @Test
+    void removedUpdateSettingsRestoreDefaultsForNextRestart() {
+        Path configFile = tempDir.resolve("config.yml");
+        writeConfigFile(configFile, """
+                updates:
+                  check-enabled: false
+                  check-interval-hours: 0
+                """);
+        assertTrue(settings.load());
+
+        writeConfigFile(configFile, "language: en\n");
+        assertTrue(settings.load(), "Removing the updates section must remain a valid reload");
+
+        assertFalse(settings.getUpdateSettings().isCheckEnabled(),
+                "The active checker must stay disabled until restart");
+        assertEquals(Set.of("updates"), settings.getPendingRestartChanges());
+
+        Settings afterRestart = new Settings(tempDir);
+        assertTrue(afterRestart.load());
+        assertTrue(afterRestart.getUpdateSettings().isCheckEnabled(),
+                "A fresh restart must use the default-on checker after the section is removed");
+        assertEquals(24, afterRestart.getUpdateSettings().getCheckIntervalHours());
+    }
+
+    @Test
+    void generatedDefaultConfigShouldDocumentUpdateCheckerDefaults() throws IOException {
+        assertTrue(settings.load());
+        String generatedConfig = Files.readString(tempDir.resolve("config.yml"));
+
+        assertTrue(generatedConfig.contains("updates:"),
+                "Generated default config should contain the updates section");
+        assertTrue(generatedConfig.contains("check-interval-hours: 24"),
+                "Generated default config should document the 24-hour interval");
+        assertTrue(generatedConfig.contains("api.modrinth.com"),
+                "Generated default config should name the Modrinth API endpoint");
+        assertTrue(generatedConfig.contains("never downloads or installs"),
+                "Generated default config should state that updates are never installed");
+        assertTrue(generatedConfig.contains("veloauth.admin"),
+                "Generated default config should document the admin join notice permission");
+        assertTrue(generatedConfig.contains("restart-only"),
+                "Generated default config should state the restart semantics");
+    }
+
+    @Test
     void changingUpstreamRequestBudgetOnReloadIsRestartRequiredAndNotHotApplied() {
         Path configFile = tempDir.resolve("config.yml");
         writeConfigFile(configFile, """
@@ -1232,6 +1370,7 @@ class SettingsValidationTest {
         assertTrue(Settings.PremiumSettings.class.isRecord());
         assertTrue(Settings.PasswordSettings.class.isRecord());
         assertTrue(Settings.TwoFactorSettings.class.isRecord());
+        assertTrue(Settings.UpdateSettings.class.isRecord());
     }
 
     @Test
@@ -1276,6 +1415,9 @@ class SettingsValidationTest {
                   issuer: VeloAuth
                   qr-link-enabled: false
                   pending-timeout-seconds: 300
+                updates:
+                  check-enabled: true
+                  check-interval-hours: 24
                 """);
         assertTrue(settings.load());
 
@@ -1319,6 +1461,9 @@ class SettingsValidationTest {
                   issuer: NextAuth
                   qr-link-enabled: true
                   pending-timeout-seconds: 301
+                updates:
+                  check-enabled: false
+                  check-interval-hours: 12
                 """);
 
         assertTrue(settings.load());
@@ -1343,6 +1488,8 @@ class SettingsValidationTest {
         assertEquals(90, settings.getAuditLogSettings().getRetentionDays());
         assertTrue(settings.getTwoFactorSettings().isEnabled());
         assertEquals("VeloAuth", settings.getTwoFactorSettings().getIssuer());
+        assertTrue(settings.getUpdateSettings().isCheckEnabled());
+        assertEquals(24, settings.getUpdateSettings().getCheckIntervalHours());
 
         assertEquals(Set.of(
                 "database/pool",
@@ -1355,7 +1502,8 @@ class SettingsValidationTest {
                 "floodgate",
                 "alerts",
                 "audit-log",
-                "two-factor"), settings.getPendingRestartChanges());
+                "two-factor",
+                "updates"), settings.getPendingRestartChanges());
     }
 
     @Test

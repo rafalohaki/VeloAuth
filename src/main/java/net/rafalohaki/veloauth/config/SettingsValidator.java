@@ -32,6 +32,7 @@ public final class SettingsValidator {
         validateFloodgate(settings);
         validateAuditLog(settings);
         validateTwoFactor(settings);
+        validateUpdates(settings);
         settings.normalizeLanguage();
         logger.debug("Configuration validation completed successfully");
     }
@@ -48,6 +49,11 @@ public final class SettingsValidator {
         if (twoFactor.isQrLinkEnabled()) {
             logger.warn("Config 'two-factor.qr-link-enabled=true' sends each newly generated TOTP enrollment secret to an external QR service. Keep it false for local-only enrollment.");
         }
+    }
+
+    static void validateUpdates(Settings settings) {
+        requireAtLeast(settings.getUpdateSettings().getCheckIntervalHours(), 0,
+                "updates.check-interval-hours must be >= 0 (0 = check only at startup)");
     }
 
     private static void validateTwoFactorTimeout(int timeout) {
