@@ -35,7 +35,7 @@ fi
 
 python3 - "${PROJECT_DIR}/pom.xml" \
   "${PROJECT_DIR}/.github/workflows/build-and-release.yml" \
-  "${PROJECT_DIR}/README.md" "${JAR_PATH}" "${SBOM_PATH}" "${PROJECT_VERSION}" <<'PY'
+  "${PROJECT_DIR}/docs/verification.md" "${JAR_PATH}" "${SBOM_PATH}" "${PROJECT_VERSION}" <<'PY'
 import json
 import pathlib
 import sys

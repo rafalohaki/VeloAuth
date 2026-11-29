@@ -349,7 +349,7 @@ audit-log:
 
 # Two-Factor Authentication (TOTP / RFC 6238) — opt-in per player.
 # Compatible with Google Authenticator, Authy, Aegis, FreeOTP, and LimboAuth tokens.
-# See 2FA.md for the full setup flow and operator handbook.
+# See docs/two-factor.md for the full setup flow and operator handbook.
 two-factor:
   # Master switch.
   # - true  → players can /2fa setup; existing tokens are enforced at /login.
@@ -393,4 +393,4 @@ report:
 # online client protocol versions, active auth mode, database family, built-in
 # language/custom, premium/Floodgate routing and whether 2FA support is enabled.
 # Nicknames, UUIDs, IP addresses, hostnames, database names and secrets are never
-# included. See README.md for chart IDs and the one-time bStats panel setup.
+# included. See docs/configuration.md for chart IDs and the one-time bStats panel setup.

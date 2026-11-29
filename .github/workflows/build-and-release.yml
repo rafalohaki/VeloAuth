@@ -8,7 +8,6 @@ on:
     # LICENSE and THIRD_PARTY_NOTICES.md are packaged into META-INF/veloauth and therefore
     # change the artifact bytes. Editing any of those must still run the full matrix.
     paths-ignore:
-      - '2FA.md'
       - 'docs/**'
       - '.github/skills/**'
   pull_request:
