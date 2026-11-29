@@ -1,14 +1,11 @@
 package net.rafalohaki.veloauth.config;
 
-import net.rafalohaki.veloauth.database.DatabaseType;
-import org.spongepowered.configurate.loader.ParsingException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
@@ -19,15 +16,11 @@ import java.util.concurrent.locks.ReentrantLock;
  *
  * <p><b>Concurrency model:</b> a validated immutable generation is published through one
  * volatile {@link Publication} reference. Reload retains restart-only values in the active
- * generation, stores the complete valid candidate as configured state, and reports the differing
+ * generation, stores the complete valid candidate as configured state, and reports differing
  * groups through {@link #getPendingRestartChanges()}.
  *
- * <h2>Extracted Components</h2>
- * <ul>
- *   <li>{@link SettingsValidator} - configuration validation</li>
- *   <li>{@link DefaultConfigGenerator} - default config.yml generation</li>
- *   <li>{@link YamlParserUtils} - YAML value parsing utilities</li>
- * </ul>
+ * <p>Validation, default generation and YAML parsing live in {@link SettingsValidator},
+ * {@link DefaultConfigGenerator} and {@link YamlParserUtils}.
  */
 public class Settings {
 
@@ -95,9 +88,6 @@ public class Settings {
             logger.debug("Configuration loaded successfully");
             return true;
 
-        } catch (ParsingException e) {
-            logger.error("YAML parse error in config file: {}", configFile, e);
-            return false;
         } catch (IllegalArgumentException e) {
             logger.error("Invalid configuration in {}: {}", configFile, e.getMessage());
             if (logger.isDebugEnabled()) {
@@ -105,7 +95,7 @@ public class Settings {
             }
             return false;
         } catch (IOException e) {
-            logger.error("Error reading config file: {}", configFile, e);
+            SettingsLoader.logReadFailure(configFile, logger, e);
             return false;
         } finally {
             loadLock.unlock();
@@ -173,10 +163,6 @@ public class Settings {
 
     public String getDatabasePassword() {
         return activeSnapshot().database().password();
-    }
-
-    public String getDatabaseConnectionUrl() {
-        return activeSnapshot().database().connectionUrl();
     }
 
     public int getConnectionTimeoutSeconds() {
@@ -386,10 +372,6 @@ public class Settings {
         return publication.pendingRestartChanges();
     }
 
-    public boolean hasPendingRestartChanges() {
-        return !getPendingRestartChanges().isEmpty();
-    }
-
     /** Captures related command/auth settings and pending status from one publication. */
     public OperationSettings captureOperationSettings() {
         Publication current = publication;
@@ -432,11 +414,13 @@ public class Settings {
         }
 
         static AuthServerMode parse(String value) {
-            return Arrays.stream(values())
-                    .filter(candidate -> candidate.configValue.equals(value))
-                    .findFirst()
-                    .orElseThrow(() -> new IllegalArgumentException(
-                            "auth-server.mode must be 'external' or 'embedded' (got '" + value + "')"));
+            for (AuthServerMode candidate : values()) {
+                if (candidate.configValue.equals(value)) {
+                    return candidate;
+                }
+            }
+            throw new IllegalArgumentException(
+                    "auth-server.mode must be 'external' or 'embedded' (got '" + value + "')");
         }
     }
 
@@ -802,7 +786,7 @@ public class Settings {
         static Snapshot defaults() {
             return new Snapshot(
                     new DatabaseConfig(
-                            DatabaseType.H2.getName(), "localhost", 3306, DEFAULT_DATABASE_NAME,
+                            "H2", "localhost", 3306, DEFAULT_DATABASE_NAME,
                             DEFAULT_DATABASE_NAME, "", null, "", 20, 1_800_000L,
                             new PostgreSQLSettings()),
                     new CacheConfig(60, 10_000, 5, 60, 24, 0.8),
