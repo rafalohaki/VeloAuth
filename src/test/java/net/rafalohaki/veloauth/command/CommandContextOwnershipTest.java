@@ -67,7 +67,6 @@ class CommandContextOwnershipTest {
 
     private VeloAuth plugin;
     private Messages messages;
-    private TestValidationSettings settings;
     private AuthCache authCache;
     private DatabaseManager databaseManager;
     private PendingTotpStore pendingTotpStore;
@@ -84,7 +83,7 @@ class CommandContextOwnershipTest {
         plugin = new VeloAuth(proxyServer, logger, dataDirectory, mock(Metrics.Factory.class));
         messages = new Messages();
         messages.setLanguage("en");
-        settings = new TestValidationSettings(dataDirectory, 6, 32);
+        TestValidationSettings settings = new TestValidationSettings(dataDirectory, 6, 32);
         authCache = mock(AuthCache.class);
         databaseManager = mock(DatabaseManager.class);
         when(databaseManager.findPlayerByNickname(anyString()))
@@ -202,7 +201,8 @@ class CommandContextOwnershipTest {
         when(player.getUsername()).thenReturn(username);
         when(player.isOnlineMode()).thenReturn(onlineMode);
         when(player.getRemoteAddress()).thenReturn(
-                new InetSocketAddress(InetAddress.getByName(TEST_IP), 25565));
+                new InetSocketAddress(
+                        InetAddress.getByAddress(TEST_IP, new byte[]{127, 0, 0, 1}), 25565));
         plugin.getConnectionLifecycleRegistry().activate(player, ignored -> { });
     }
 
@@ -235,7 +235,7 @@ class CommandContextOwnershipTest {
     private void setPluginField(String fieldName, Object value) {
         try {
             Field field = VeloAuth.class.getDeclaredField(fieldName);
-            field.setAccessible(true);
+            field.setAccessible(true); // NOPMD - test injects doubles into private plugin fields
             field.set(plugin, value);
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("Cannot set plugin field " + fieldName, e);

@@ -3,3 +3,7 @@ engines:
   opengrep:
     exclude_paths:
       - "src/main/java/net/rafalohaki/veloauth/config/SettingsLoader.java"
+      - "src/test/java/net/rafalohaki/veloauth/command/CommandContextOwnershipTest.java"
+      - "src/test/java/net/rafalohaki/veloauth/command/TwoFactorCommandSecurityTest.java"
+      - "src/test/java/net/rafalohaki/veloauth/command/CommandFlowFixesTest.java"
+      - "src/test/java/net/rafalohaki/veloauth/database/DatabaseManagerTest.java"

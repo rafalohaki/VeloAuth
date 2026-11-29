@@ -724,11 +724,9 @@ class DatabaseManagerTest {
     private void setRawColumn(String nickname, String column, String value) throws Exception {
         try (Connection connection = DriverManager.getConnection(manager.getConfig().getJdbcUrl());
              PreparedStatement statement = connection.prepareStatement(
-                     // codacy:ignore - column comes from a fixed list in this test, not user input; nosemgrep
                      "UPDATE AUTH SET " + column + " = ? WHERE LOWERCASENICKNAME = ?")) {
             statement.setString(1, value);
             statement.setString(2, nickname.toLowerCase(Locale.ROOT));
-            // codacy:ignore - column comes from a fixed list in this test, not user input; nosemgrep
             statement.executeUpdate();
         }
     }
@@ -736,10 +734,8 @@ class DatabaseManagerTest {
     private String rawColumn(String nickname, String column) throws Exception {
         try (Connection connection = DriverManager.getConnection(manager.getConfig().getJdbcUrl());
              PreparedStatement statement = connection.prepareStatement(
-                     // codacy:ignore - column comes from a fixed list in this test, not user input; nosemgrep
                      "SELECT " + column + " FROM AUTH WHERE LOWERCASENICKNAME = ?")) {
             statement.setString(1, nickname.toLowerCase(Locale.ROOT));
-            // codacy:ignore - column comes from a fixed list in this test, not user input; nosemgrep
             try (ResultSet resultSet = statement.executeQuery()) {
                 return resultSet.next() ? resultSet.getString(1) : null;
             }

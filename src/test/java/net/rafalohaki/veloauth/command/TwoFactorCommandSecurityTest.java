@@ -250,21 +250,7 @@ class TwoFactorCommandSecurityTest {
                     invocation.<Runnable>getArgument(1).run();
                     return true;
                 });
-        when(context.playerComponent(any(Player.class), anyString(), any(NamedTextColor.class)))
-                .thenAnswer(invocation -> messages.component(
-                        invocation.getArgument(1, String.class),
-                        invocation.getArgument(2, NamedTextColor.class)));
-        when(context.playerComponent(
-                any(Player.class), anyString(), any(NamedTextColor.class), any(Object[].class)))
-                .thenAnswer(invocation -> {
-                    Object[] callArguments = invocation.getArguments();
-                    Object[] formatArguments = java.util.Arrays.copyOfRange(
-                            callArguments, 3, callArguments.length);
-                    return messages.component(
-                            invocation.getArgument(1, String.class),
-                            invocation.getArgument(2, NamedTextColor.class),
-                            formatArguments);
-                });
+        stubPlayerComponents(context, messages);
         AuthenticationContext authenticated = new AuthenticationContext(
                 player, row.getNickname(), playerAddress, row, operation);
         when(context.validateAndAuthenticatePlayer(player, "2fa setup", operation))
@@ -280,6 +266,24 @@ class TwoFactorCommandSecurityTest {
                 any(Runnable.class),
                 anyString());
         return context;
+    }
+
+    private void stubPlayerComponents(CommandContext context, Messages messages) {
+        when(context.playerComponent(any(Player.class), anyString(), any(NamedTextColor.class)))
+                .thenAnswer(invocation -> messages.component(
+                        invocation.getArgument(1, String.class),
+                        invocation.getArgument(2, NamedTextColor.class)));
+        when(context.playerComponent(
+                any(Player.class), anyString(), any(NamedTextColor.class), any(Object[].class)))
+                .thenAnswer(invocation -> {
+                    Object[] callArguments = invocation.getArguments();
+                    Object[] formatArguments = java.util.Arrays.copyOfRange(
+                            callArguments, 3, callArguments.length);
+                    return messages.component(
+                            invocation.getArgument(1, String.class),
+                            invocation.getArgument(2, NamedTextColor.class),
+                            formatArguments);
+                });
     }
 
     private Player player(UUID uuid, String username, String ip) {

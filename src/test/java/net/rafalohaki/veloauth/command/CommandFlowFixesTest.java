@@ -822,7 +822,6 @@ class CommandFlowFixesTest {
 
     @Test
     void twoFactorDisable_SaveKeepsPlayerAuthorized() throws Exception {
-        // codacy:ignore - RFC 6238 test vector, not a credential; nosemgrep
         String secret = "JBSWY3DPEHPK3PXP";
         RegisteredPlayer registeredPlayer = createRegisteredPlayer(
                 TEST_PLAYER_NAME, playerUuid, hash("secret123"));

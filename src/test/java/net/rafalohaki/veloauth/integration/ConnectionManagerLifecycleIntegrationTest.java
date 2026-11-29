@@ -219,8 +219,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         connectionManager.setForcedHostTarget(player, "backend");
         Object state = getMap("transferStates").get(playerUuid);
         Field retryAttempts = state.getClass().getDeclaredField("retryAttempts");
-        // codacy:ignore - test reflects on the private field to force retry exhaustion
-        retryAttempts.setAccessible(true); // NOPMD
+        retryAttempts.setAccessible(true); // NOPMD - test reflects on the private field to force retry exhaustion
         ((java.util.concurrent.atomic.AtomicInteger) retryAttempts.get(state)).set(3);
 
         assertFalse(connectionManager.transferToBackend(player),
