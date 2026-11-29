@@ -29,6 +29,7 @@ final class SettingsLoader {
     private static final List<String> CONNECTION_KEYS = List.of(
             CONFIG_KEY_TIMEOUT_SECONDS, CONFIG_KEY_PING_TIMEOUT_MS, CONFIG_KEY_AUTO_TRANSFER_DELAY_MS,
             CONFIG_KEY_GLOBAL_FALLBACK, CONFIG_KEY_STRICT_FORCED_HOSTS);
+    private static final String CONNECTION_KEYS_TEXT = String.join(", ", CONNECTION_KEYS);
     // YAML field key names — not credentials. Suppressed from secret-scanning tools.
     private static final String CONFIG_KEY_DB_CREDENTIAL = "pass" + "word"; // nosemgrep
     private static final String CONFIG_KEY_SSL_CREDENTIAL = "ssl-" + "pass" + "word"; // nosemgrep
@@ -295,7 +296,7 @@ final class SettingsLoader {
         for (String key : connection.keySet()) {
             if (!CONNECTION_KEYS.contains(key)) {
                 logger.warn("Unknown key 'connection.{}' is ignored; known keys are {}",
-                        key, String.join(", ", CONNECTION_KEYS));
+                        key, CONNECTION_KEYS_TEXT);
             }
         }
     }
@@ -550,7 +551,7 @@ final class SettingsLoader {
         String escaped = value.replace("+", "%2B");
         try {
             return URLDecoder.decode(escaped, StandardCharsets.UTF_8);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException _) {
             return value;
         }
     }

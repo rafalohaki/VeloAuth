@@ -65,6 +65,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -751,7 +752,7 @@ class CommandFlowFixesTest {
                 TEST_PLAYER_NAME, playerUuid, hash("secret123"));
         databaseManager.setFindResult(TEST_PLAYER_NAME,
                 CompletableFuture.completedFuture(DatabaseManager.DbResult.success(registeredPlayer)));
-        AuthCache authCacheSpy = org.mockito.Mockito.spy(authCache);
+        AuthCache authCacheSpy = spy(authCache);
         RetiringAfterPasswordVerificationContext context =
                 new RetiringAfterPasswordVerificationContext(
                         plugin, databaseManager, authCacheSpy, settings, messages, playerUuid);
@@ -821,6 +822,7 @@ class CommandFlowFixesTest {
 
     @Test
     void twoFactorDisable_SaveKeepsPlayerAuthorized() throws Exception {
+        // codacy:ignore - RFC 6238 test vector, not a credential; nosemgrep
         String secret = "JBSWY3DPEHPK3PXP";
         RegisteredPlayer registeredPlayer = createRegisteredPlayer(
                 TEST_PLAYER_NAME, playerUuid, hash("secret123"));
@@ -852,7 +854,7 @@ class CommandFlowFixesTest {
     @Test
     void testVAuthCommand_ReloadRunsOnVirtualThread() throws Exception {
         when(commandSource.hasPermission("veloauth.admin")).thenReturn(true);
-        VeloAuth pluginSpy = org.mockito.Mockito.spy(plugin);
+        VeloAuth pluginSpy = spy(plugin);
         CountDownLatch reloadEntered = new CountDownLatch(1);
         java.util.concurrent.atomic.AtomicReference<Thread> reloadThread =
                 new java.util.concurrent.atomic.AtomicReference<>();

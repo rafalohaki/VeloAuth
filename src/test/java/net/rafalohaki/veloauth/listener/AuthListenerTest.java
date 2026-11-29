@@ -77,6 +77,7 @@ import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -450,9 +451,9 @@ class AuthListenerTest {
 
     @Test
     void onServerPreConnect_premiumBypassRevokedWhileSelectingBackend_disconnectsInsteadOfParking() {
-        Player player = org.mockito.Mockito.mock(Player.class);
-        RegisteredServer authServer = org.mockito.Mockito.mock(RegisteredServer.class);
-        RegisteredServer backendServer = org.mockito.Mockito.mock(RegisteredServer.class);
+        Player player = mock(Player.class);
+        RegisteredServer authServer = mock(RegisteredServer.class);
+        RegisteredServer backendServer = mock(RegisteredServer.class);
         CompletableFuture<Optional<RegisteredServer>> pendingBackend = new CompletableFuture<>();
         when(settings.isPremiumBypassAuthServerEnabled()).thenReturn(true);
         when(player.getUsername()).thenReturn("PremiumBypassRevokedWhileSelecting");
@@ -632,7 +633,7 @@ class AuthListenerTest {
         when(settings.isFloodgateIntegrationEnabled()).thenReturn(true);
         when(settings.isFloodgateBypassAuthServerEnabled()).thenReturn(true);
 
-        Player player = org.mockito.Mockito.mock(Player.class);
+        Player player = mock(Player.class);
         RegisteredServer authServer = org.mockito.Mockito.mock(RegisteredServer.class);
         when(player.getUsername()).thenReturn(".BedrockWithoutBackend");
         when(player.getUniqueId()).thenReturn(bedrockUuid);
@@ -663,7 +664,7 @@ class AuthListenerTest {
         when(player.getUsername()).thenReturn(".Pretender");
         when(player.getUniqueId()).thenReturn(unverifiedUuid);
         RegisteredServer backendServer = org.mockito.Mockito.mock(RegisteredServer.class);
-        RegisteredServer authServer = org.mockito.Mockito.mock(RegisteredServer.class);
+        RegisteredServer authServer = mock(RegisteredServer.class);
         when(backendServer.getServerInfo()).thenReturn(
                 new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
         when(authServer.getServerInfo()).thenReturn(
@@ -1281,10 +1282,10 @@ class AuthListenerTest {
         when(databaseManager.isPlayerPremiumRuntime(passwordAccount)).thenReturn(false);
 
         com.velocitypowered.api.proxy.LoginPhaseConnection keyedConnection =
-                org.mockito.Mockito.mock(com.velocitypowered.api.proxy.LoginPhaseConnection.class);
+                mock(com.velocitypowered.api.proxy.LoginPhaseConnection.class);
         when(keyedConnection.getRemoteAddress()).thenReturn(new InetSocketAddress("192.0.2.33", 25565));
         when(keyedConnection.getIdentifiedKey()).thenReturn(
-                org.mockito.Mockito.mock(com.velocitypowered.api.proxy.crypto.IdentifiedKey.class));
+                mock(com.velocitypowered.api.proxy.crypto.IdentifiedKey.class));
         PreLoginEvent event = new PreLoginEvent(keyedConnection, username);
 
         EventTask task = authListener.onPreLogin(event);

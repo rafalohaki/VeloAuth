@@ -14,7 +14,7 @@ final class YamlStructureGuard {
 
     private static final Pattern NULL_OR_CONTAINER = Pattern.compile(
             "^([ \\t]*)([\"']?)([A-Za-z0-9_-]+)\\2[ \\t]*:[ \\t]*"
-                    + "(?:(?:~|null|Null|NULL)[ \\t]*)?(?:#.*)?$");
+                    + "(?:~|[nN]ull|NULL)?[ \\t]*(?:#.*)?$");
     private static final Set<String> MAP_KEYS = Set.of(
             "database", "postgresql", "cache", "auth-server", "embedded", "picolimbo",
             "connection", "security", "password-policy", "premium", "resolver", "floodgate",

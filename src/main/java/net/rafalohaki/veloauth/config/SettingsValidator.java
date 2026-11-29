@@ -203,6 +203,17 @@ public final class SettingsValidator {
         if (!alerts.isEnabled()) {
             return;
         }
+        validateAlertThresholds(alerts);
+        if (alerts.isDiscordEnabled()) {
+            String webhookUrl = alerts.getDiscordWebhookUrl();
+            if (webhookUrl == null || webhookUrl.isBlank()) {
+                throw new IllegalArgumentException(
+                        "alerts.discord.webhook-url must not be blank when alerts.discord.enabled=true");
+            }
+        }
+    }
+
+    private static void validateAlertThresholds(Settings.AlertSettings alerts) {
         if (alerts.getCheckIntervalMinutes() < 1) {
             throw new IllegalArgumentException("alerts.check-interval-minutes must be >= 1");
         }
@@ -215,13 +226,6 @@ public final class SettingsValidator {
         double threshold = alerts.getFailureRateThreshold();
         if (!(threshold > 0.0 && threshold <= 1.0)) {
             throw new IllegalArgumentException("alerts.failure-rate-threshold must be in range (0.0-1.0]");
-        }
-        if (alerts.isDiscordEnabled()) {
-            String webhookUrl = alerts.getDiscordWebhookUrl();
-            if (webhookUrl == null || webhookUrl.isBlank()) {
-                throw new IllegalArgumentException(
-                        "alerts.discord.webhook-url must not be blank when alerts.discord.enabled=true");
-            }
         }
     }
 

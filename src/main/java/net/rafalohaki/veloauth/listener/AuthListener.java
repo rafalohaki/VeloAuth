@@ -796,7 +796,7 @@ public class AuthListener {
             connectionLifecycleRegistry.runIfCurrent(operation,
                     () -> event.getPlayer().disconnect(playerMessage(
                             event.getPlayer(), settings, messages,
-                            "connection.error.generic", NamedTextColor.RED)));
+                            MSG_CONNECTION_ERROR_GENERIC, NamedTextColor.RED)));
         }
     }
 
@@ -831,7 +831,7 @@ public class AuthListener {
                 playerName, publicationFailure);
         try {
             player.disconnect(playerMessage(
-                    player, settings, messages, "connection.error.generic", NamedTextColor.RED));
+                    player, settings, messages, MSG_CONNECTION_ERROR_GENERIC, NamedTextColor.RED));
         } catch (RuntimeException disconnectFailure) {
             logger.error(SECURITY_MARKER,
                     "Failed to disconnect {} after PostLogin publication failure",
