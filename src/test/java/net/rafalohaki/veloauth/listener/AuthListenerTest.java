@@ -13,7 +13,6 @@ import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
 import com.velocitypowered.api.proxy.server.ServerInfo;
-import com.velocitypowered.api.proxy.server.ServerPing;
 import com.velocitypowered.api.util.GameProfile;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
@@ -1281,12 +1280,6 @@ class AuthListenerTest {
         RegisteredServer server = mock(RegisteredServer.class);
         when(server.getServerInfo()).thenReturn(
                 new ServerInfo(name, InetSocketAddress.createUnresolved("127.0.0.1", port)));
-        return server;
-    }
-
-    private static RegisteredServer reachableServer(String name, int port) {
-        RegisteredServer server = server(name, port);
-        when(server.ping()).thenReturn(CompletableFuture.completedFuture(mock(ServerPing.class)));
         return server;
     }
 

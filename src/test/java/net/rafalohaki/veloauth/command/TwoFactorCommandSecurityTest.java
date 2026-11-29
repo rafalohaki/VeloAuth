@@ -249,7 +249,8 @@ class TwoFactorCommandSecurityTest {
         when(context.totpService()).thenReturn(totpService);
         when(context.pendingTotpStore()).thenReturn(pendingTotpStore);
         when(context.databaseManager()).thenReturn(databaseManager);
-        when(context.logger()).thenReturn(mock(Logger.class));
+        Logger logger = mock(Logger.class);
+        when(context.logger()).thenReturn(logger);
         when(context.captureConnectionOperation(player)).thenReturn(operation);
         when(context.isConnectionCurrent(operation)).thenReturn(true);
         when(context.runIfConnectionCurrent(eq(operation), any(Runnable.class)))

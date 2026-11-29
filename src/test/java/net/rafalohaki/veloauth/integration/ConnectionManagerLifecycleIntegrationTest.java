@@ -1292,7 +1292,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         when(proxyServer.getScheduler()).thenReturn(scheduler);
         when(scheduler.buildTask(any(), org.mockito.ArgumentMatchers.<Consumer<ScheduledTask>>any()))
                 .thenReturn(taskBuilder);
-        when(taskBuilder.delay(eq(delay), eq(unit))).thenReturn(taskBuilder);
+        when(taskBuilder.delay(delay, unit)).thenReturn(taskBuilder);
     }
 
     private static ArgumentCaptor<Consumer<ScheduledTask>> schedulerCallbackCaptor() {

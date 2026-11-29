@@ -686,7 +686,7 @@ class CommandFlowFixesTest {
     void testLoginCommand_ClientLocalePolish_UsesPolishSuccessMessage() throws Exception {
         // Issue #88: command results must follow the client locale like auth prompts already do.
         when(player.getEffectiveLocale()).thenReturn(Locale.forLanguageTag("pl-PL"));
-        RegisteredPlayer registeredPlayer = stubExistingPlayer("secret123");
+        stubExistingPlayer("secret123");
         stubSuccessfulLoginArtifacts();
         stubSuccessfulPostAuth();
 
@@ -722,7 +722,7 @@ class CommandFlowFixesTest {
         // A client can close the socket while BCrypt runs. The failure counters must be
         // updated before the connection-currency check, otherwise such a client gets
         // unlimited unthrottled guesses.
-        RegisteredPlayer registeredPlayer = stubExistingPlayer("secret123");
+        stubExistingPlayer("secret123");
         AuthCache authCacheSpy = spy(authCache);
         RetiringAfterPasswordVerificationContext context =
                 new RetiringAfterPasswordVerificationContext(
