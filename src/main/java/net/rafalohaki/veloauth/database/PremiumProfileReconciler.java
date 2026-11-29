@@ -41,6 +41,10 @@ final class PremiumProfileReconciler {
                      Supplier<PremiumUuidDao> premium) {
     }
 
+    /** Message source, logger and failure reporter used while reconciling a premium profile. */
+    record Reporting(Messages messages, Logger logger, DatabaseFailureLogger failureLogger) {
+    }
+
     private final DaoAccess daos;
     private final Cache<String, RegisteredPlayer> playerCache;
     private final TransactionRunner transactions;
@@ -55,17 +59,15 @@ final class PremiumProfileReconciler {
                              TransactionRunner transactions,
                              PlayerSaver playerSaver,
                              Predicate<RegisteredPlayer> premiumDetector,
-                             Messages messages,
-                             Logger logger,
-                             DatabaseFailureLogger failureLogger) {
+                             Reporting reporting) {
         this.daos = daos;
         this.playerCache = playerCache;
         this.transactions = transactions;
         this.playerSaver = playerSaver;
         this.premiumDetector = premiumDetector;
-        this.messages = messages;
-        this.logger = logger;
-        this.failureLogger = failureLogger;
+        this.messages = reporting.messages();
+        this.logger = reporting.logger();
+        this.failureLogger = reporting.failureLogger();
     }
 
     DatabaseManager.DbResult<DatabaseManager.PremiumProfileBinding> reconcile(

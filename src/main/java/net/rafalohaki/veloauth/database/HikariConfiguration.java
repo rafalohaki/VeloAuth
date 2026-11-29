@@ -18,7 +18,7 @@ final class HikariConfiguration {
         configureBasicSettings(hikariConfig, jdbcUrl, params);
         configureDatabaseOptimizations(hikariConfig, dbType, params.postgreSQLSettings());
         hikariConfig.setDriverClassName(driverClass);
-        loadDriver(driverClass);
+        loadDriver(dbType);
         return hikariConfig;
     }
 
@@ -34,8 +34,9 @@ final class HikariConfiguration {
         hikariConfig.setIdleTimeout(300000);
         hikariConfig.setAutoCommit(true);
         hikariConfig.setPoolName("VeloAuth-HikariCP");
-        // loginTimeout is in seconds for both MySQL Connector/J and pgJDBC;
-        // socketTimeout is driver-specific (ms vs s) and set in configureDatabaseOptimizations.
+        // loginTimeout is expressed in seconds by both MySQL Connector/J and pgJDBC. The
+        // socketTimeout unit depends on the driver (milliseconds or seconds), so
+        // configureDatabaseOptimizations applies it separately.
         hikariConfig.addDataSourceProperty("loginTimeout", "3");
         hikariConfig.setValidationTimeout(5000);
         hikariConfig.setLeakDetectionThreshold(10000);
@@ -78,18 +79,11 @@ final class HikariConfiguration {
         }
     }
 
-    @SuppressWarnings("java:S2139")
-    // S2139: Class.forName loads JDBC drivers from trusted DatabaseType enum only, not user input
-    private static void loadDriver(String driverClass) {
+    private static void loadDriver(DatabaseType dbType) {
         try {
-            // Safe: Loading trusted JDBC driver from internal configuration constants only (DatabaseType enum)
-            @SuppressWarnings("java:S2658") // Driver class name is derived from trusted enum mapping
-            Class<?> driver = Class.forName(driverClass); // NOSONAR
-            if (driver == null) {
-                throw new ClassNotFoundException("Driver class loaded as null");
-            }
+            dbType.initializeDriver();
         } catch (ClassNotFoundException e) {
-            throw new IllegalStateException("Nie znaleziono sterownika JDBC: " + driverClass, e);
+            throw new IllegalStateException("Nie znaleziono sterownika JDBC: " + dbType.getDriverClass(), e);
         }
     }
 }

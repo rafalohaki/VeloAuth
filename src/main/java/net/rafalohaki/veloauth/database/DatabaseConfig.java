@@ -259,21 +259,28 @@ public final class DatabaseConfig {
     }
 
     @Override
-    @SuppressWarnings("java:S3776") // Thorough equality check - complexity 11, necessary for value object
     public boolean equals(Object obj) {
-        if (this == obj) return true;
-        if (obj == null || getClass() != obj.getClass()) return false;
-
+        if (this == obj) {
+            return true;
+        }
+        if (obj == null || getClass() != obj.getClass()) {
+            return false;
+        }
         DatabaseConfig that = (DatabaseConfig) obj;
-        return port == that.port &&
-                connectionPoolSize == that.connectionPoolSize &&
-                Objects.equals(storageType, that.storageType) &&
-                Objects.equals(hostname, that.hostname) &&
-                Objects.equals(database, that.database) &&
-                Objects.equals(user, that.user) &&
-                Objects.equals(password, that.password) &&
-                Objects.equals(jdbcUrl, that.jdbcUrl) &&
-                Objects.equals(localDataDirectory, that.localDataDirectory);
+        return port == that.port
+                && connectionPoolSize == that.connectionPoolSize
+                && sameConnectionIdentity(that);
+    }
+
+    /** Compares the nullable connection fields of both configurations. */
+    private boolean sameConnectionIdentity(DatabaseConfig that) {
+        return Objects.equals(storageType, that.storageType)
+                && Objects.equals(hostname, that.hostname)
+                && Objects.equals(database, that.database)
+                && Objects.equals(user, that.user)
+                && Objects.equals(password, that.password)
+                && Objects.equals(jdbcUrl, that.jdbcUrl)
+                && Objects.equals(localDataDirectory, that.localDataDirectory);
     }
 
     @Override

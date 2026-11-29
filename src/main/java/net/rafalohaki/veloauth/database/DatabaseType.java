@@ -6,19 +6,22 @@ package net.rafalohaki.veloauth.database;
  */
 public enum DatabaseType {
 
-    MYSQL("MYSQL", "com.mysql.cj.jdbc.Driver", "mysql", 3306),
-    POSTGRESQL("POSTGRESQL", "org.postgresql.Driver", "postgresql", 5432),
-    H2("H2", "org.h2.Driver", "h2", 0),
-    SQLITE("SQLITE", "org.sqlite.JDBC", "sqlite", 0);
+    MYSQL("MYSQL", "mysql", 3306),
+    POSTGRESQL("POSTGRESQL", "postgresql", 5432),
+    H2("H2", "h2", 0),
+    SQLITE("SQLITE", "sqlite", 0);
+
+    private static final String MYSQL_DRIVER = "com.mysql.cj.jdbc.Driver";
+    private static final String POSTGRESQL_DRIVER = "org.postgresql.Driver";
+    private static final String H2_DRIVER = "org.h2.Driver";
+    private static final String SQLITE_DRIVER = "org.sqlite.JDBC";
 
     private final String name;
-    private final String driverClass;
     private final String urlPrefix;
     private final int defaultPort;
 
-    DatabaseType(String name, String driverClass, String urlPrefix, int defaultPort) {
+    DatabaseType(String name, String urlPrefix, int defaultPort) {
         this.name = name;
-        this.driverClass = driverClass;
         this.urlPrefix = urlPrefix;
         this.defaultPort = defaultPort;
     }
@@ -66,7 +69,26 @@ public enum DatabaseType {
     }
 
     public String getDriverClass() {
-        return driverClass;
+        return switch (this) {
+            case MYSQL -> MYSQL_DRIVER;
+            case POSTGRESQL -> POSTGRESQL_DRIVER;
+            case H2 -> H2_DRIVER;
+            case SQLITE -> SQLITE_DRIVER;
+        };
+    }
+
+    /**
+     * Initialises the JDBC driver class so its static registration runs before a pool opens.
+     *
+     * @throws ClassNotFoundException if the driver is missing from the runtime classpath
+     */
+    void initializeDriver() throws ClassNotFoundException {
+        switch (this) {
+            case MYSQL -> Class.forName(MYSQL_DRIVER);
+            case POSTGRESQL -> Class.forName(POSTGRESQL_DRIVER);
+            case H2 -> Class.forName(H2_DRIVER);
+            case SQLITE -> Class.forName(SQLITE_DRIVER);
+        }
     }
 
     public String getUrlPrefix() {

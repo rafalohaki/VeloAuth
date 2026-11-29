@@ -151,9 +151,7 @@ public class DatabaseManager {
                 this::runInOrmTransaction,
                 this::executePlayerSave,
                 this::isPlayerPremiumRuntime,
-                messages,
-                logger,
-                failureLogger
+                new PremiumProfileReconciler.Reporting(messages, logger, failureLogger)
         );
 
         if (logger.isDebugEnabled()) {
