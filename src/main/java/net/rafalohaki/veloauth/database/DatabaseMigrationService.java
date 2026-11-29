@@ -202,28 +202,21 @@ class DatabaseMigrationService {
     }
 
     private void addMissingColumns(java.sql.Connection connection, ColumnMigrationResult result, String quote) throws SQLException {
-        if (!result.hasPremiumUuid) {
-            addColumn(connection, quote, COLUMN_PREMIUM_UUID, "VARCHAR(36)", "Added column " + COLUMN_PREMIUM_UUID + " to AUTH table");
+        addColumnIfMissing(connection, quote, result.hasPremiumUuid, COLUMN_PREMIUM_UUID, "VARCHAR(36)");
+        addColumnIfMissing(connection, quote, result.hasTotpToken, "TOTPTOKEN", "VARCHAR(32)");
+        addColumnIfMissing(connection, quote, result.hasIssuedTime, "ISSUEDTIME", "BIGINT DEFAULT 0");
+        addColumnIfMissing(connection, quote, result.hasConflictMode, "CONFLICT_MODE", "BOOLEAN DEFAULT FALSE");
+        addColumnIfMissing(connection, quote, result.hasConflictTimestamp, "CONFLICT_TIMESTAMP", "BIGINT DEFAULT 0");
+        addColumnIfMissing(connection, quote, result.hasOriginalNickname, "ORIGINAL_NICKNAME", "VARCHAR(16)");
+        addColumnIfMissing(connection, quote, result.hasPreserveUuid, COLUMN_PRESERVE_UUID, "BOOLEAN DEFAULT FALSE");
+    }
+
+    private void addColumnIfMissing(java.sql.Connection connection, String quote, boolean alreadyPresent,
+                                    String columnName, String columnDefinition) throws SQLException {
+        if (alreadyPresent) {
+            return;
         }
-        if (!result.hasTotpToken) {
-            addColumn(connection, quote, "TOTPTOKEN", "VARCHAR(32)", "Added column TOTPTOKEN to AUTH table");
-        }
-        if (!result.hasIssuedTime) {
-            addColumn(connection, quote, "ISSUEDTIME", "BIGINT DEFAULT 0", "Added column ISSUEDTIME to AUTH table");
-        }
-        if (!result.hasConflictMode) {
-            addColumn(connection, quote, "CONFLICT_MODE", "BOOLEAN DEFAULT FALSE", "Added column CONFLICT_MODE to AUTH table");
-        }
-        if (!result.hasConflictTimestamp) {
-            addColumn(connection, quote, "CONFLICT_TIMESTAMP", "BIGINT DEFAULT 0", "Added column CONFLICT_TIMESTAMP to AUTH table");
-        }
-        if (!result.hasOriginalNickname) {
-            addColumn(connection, quote, "ORIGINAL_NICKNAME", "VARCHAR(16)", "Added column ORIGINAL_NICKNAME to AUTH table");
-        }
-        if (!result.hasPreserveUuid) {
-            addColumn(connection, quote, COLUMN_PRESERVE_UUID, "BOOLEAN DEFAULT FALSE",
-                    "Added column " + COLUMN_PRESERVE_UUID + " to AUTH table");
-        }
+        addColumn(connection, quote, columnName, columnDefinition, "Added column " + columnName + " to AUTH table");
     }
 
     private void addColumn(java.sql.Connection connection, String quote, String columnName, String columnDefinition, String logMessage) throws SQLException {
@@ -264,15 +257,13 @@ class DatabaseMigrationService {
     }
 
     private boolean columnExists(java.sql.Connection connection, String tableName, String columnName) throws SQLException {
-        java.sql.DatabaseMetaData metaData = connection.getMetaData();
-        MetadataScope scope = metadataScope(connection);
-        String resolvedTableName = findTableName(metaData, scope, tableName);
-        if (resolvedTableName == null) {
+        TableMetadata metadata = tableMetadata(connection, tableName);
+        if (metadata.resolvedName() == null) {
             return false;
         }
 
-        try (java.sql.ResultSet columns = metaData.getColumns(
-                scope.catalog(), scope.schema(), resolvedTableName, null)) {
+        try (java.sql.ResultSet columns = metadata.metaData().getColumns(
+                metadata.scope().catalog(), metadata.scope().schema(), metadata.resolvedName(), null)) {
             while (columns.next()) {
                 String existingColumn = columns.getString("COLUMN_NAME");
                 if (existingColumn != null && existingColumn.equalsIgnoreCase(columnName)) {
@@ -312,24 +303,15 @@ class DatabaseMigrationService {
     private void createIndexesIfNotExists(ConnectionSource connectionSource) {
         DatabaseType dbType = DatabaseType.fromName(config.getStorageType());
         String quote = identifierQuote(dbType);
-        createIndexIfMissing(connectionSource, AUTH_TABLE, "idx_auth_ip",
-                buildCreateIndexSql(quote, "idx_auth_ip", AUTH_TABLE, "IP"));
-        createIndexIfMissing(connectionSource, AUTH_TABLE, "idx_auth_uuid",
-                buildCreateIndexSql(quote, "idx_auth_uuid", AUTH_TABLE, "UUID"));
-        createIndexIfMissing(connectionSource, AUTH_TABLE, "idx_auth_logindate",
-                buildCreateIndexSql(quote, "idx_auth_logindate", AUTH_TABLE, "LOGINDATE"));
-        createIndexIfMissing(connectionSource, AUTH_TABLE, "idx_auth_regdate",
-                buildCreateIndexSql(quote, "idx_auth_regdate", AUTH_TABLE, "REGDATE"));
-        createIndexIfMissing(connectionSource, PREMIUM_UUIDS_TABLE, "idx_premium_uuids_nickname",
-                buildCreateIndexSql(quote, "idx_premium_uuids_nickname", PREMIUM_UUIDS_TABLE, "NICKNAME"));
-        createIndexIfMissing(connectionSource, PREMIUM_UUIDS_TABLE, "idx_premium_uuids_last_seen",
-                buildCreateIndexSql(quote, "idx_premium_uuids_last_seen", PREMIUM_UUIDS_TABLE, "LAST_SEEN"));
-        createIndexIfMissing(connectionSource, AUTH_TABLE, "idx_auth_premiumuuid",
-                buildCreateIndexSql(quote, "idx_auth_premiumuuid", AUTH_TABLE, COLUMN_PREMIUM_UUID));
-        createIndexIfMissing(connectionSource, AUDIT_LOG_TABLE, "idx_audit_player",
-                buildCreateIndexSql(quote, "idx_audit_player", AUDIT_LOG_TABLE, "PLAYER_LOWERCASE"));
-        createIndexIfMissing(connectionSource, AUDIT_LOG_TABLE, "idx_audit_timestamp",
-                buildCreateIndexSql(quote, "idx_audit_timestamp", AUDIT_LOG_TABLE, "TIMESTAMP"));
+        createIndexIfMissing(connectionSource, quote, AUTH_TABLE, "idx_auth_ip", "IP");
+        createIndexIfMissing(connectionSource, quote, AUTH_TABLE, "idx_auth_uuid", "UUID");
+        createIndexIfMissing(connectionSource, quote, AUTH_TABLE, "idx_auth_logindate", "LOGINDATE");
+        createIndexIfMissing(connectionSource, quote, AUTH_TABLE, "idx_auth_regdate", "REGDATE");
+        createIndexIfMissing(connectionSource, quote, PREMIUM_UUIDS_TABLE, "idx_premium_uuids_nickname", "NICKNAME");
+        createIndexIfMissing(connectionSource, quote, PREMIUM_UUIDS_TABLE, "idx_premium_uuids_last_seen", "LAST_SEEN");
+        createIndexIfMissing(connectionSource, quote, AUTH_TABLE, "idx_auth_premiumuuid", COLUMN_PREMIUM_UUID);
+        createIndexIfMissing(connectionSource, quote, AUDIT_LOG_TABLE, "idx_audit_player", "PLAYER_LOWERCASE");
+        createIndexIfMissing(connectionSource, quote, AUDIT_LOG_TABLE, "idx_audit_timestamp", "TIMESTAMP");
     }
 
     private String buildCreateIndexSql(String quote, String indexName, String tableName, String columnName) {
@@ -341,7 +323,9 @@ class DatabaseMigrationService {
         return quote + identifier + quote;
     }
 
-    private void createIndexIfMissing(ConnectionSource connectionSource, String tableName, String indexName, String sql) {
+    private void createIndexIfMissing(ConnectionSource connectionSource, String quote, String tableName,
+                                      String indexName, String columnName) {
+        String sql = buildCreateIndexSql(quote, indexName, tableName, columnName);
         if (connectionSource == null) {
             return;
         }
@@ -375,11 +359,15 @@ class DatabaseMigrationService {
     }
 
     private boolean indexExists(java.sql.Connection connection, String tableName, String indexName) throws SQLException {
+        TableMetadata metadata = tableMetadata(connection, tableName);
+        return metadata.resolvedName() != null
+                && indexExists(metadata.metaData(), metadata.scope(), metadata.resolvedName(), indexName);
+    }
+
+    private TableMetadata tableMetadata(java.sql.Connection connection, String tableName) throws SQLException {
         java.sql.DatabaseMetaData metaData = connection.getMetaData();
         MetadataScope scope = metadataScope(connection);
-        String resolvedTableName = findTableName(metaData, scope, tableName);
-        return resolvedTableName != null
-                && indexExists(metaData, scope, resolvedTableName, indexName);
+        return new TableMetadata(metaData, scope, findTableName(metaData, scope, tableName));
     }
 
     private boolean indexExists(java.sql.DatabaseMetaData metaData, MetadataScope scope,
@@ -414,5 +402,8 @@ class DatabaseMigrationService {
     }
 
     private record MetadataScope(String catalog, String schema) {
+    }
+
+    private record TableMetadata(java.sql.DatabaseMetaData metaData, MetadataScope scope, String resolvedName) {
     }
 }

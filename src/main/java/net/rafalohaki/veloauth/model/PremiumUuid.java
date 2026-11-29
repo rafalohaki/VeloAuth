@@ -140,6 +140,14 @@ public class PremiumUuid {
         this.verifiedAt = verifiedAt;
     }
 
+    private static String requireUuid(String uuid) {
+        return ModelValidation.requireValidUuid(uuid, UUID_INVALID_ERROR);
+    }
+
+    private static String requireNickname(String nickname) {
+        return ModelValidation.requireNonBlank(nickname, NICKNAME_EMPTY_ERROR);
+    }
+
     @Override
     public boolean equals(Object o) {
         if (this == o) return true;
@@ -161,19 +169,5 @@ public class PremiumUuid {
                 ", lastSeen=" + lastSeen +
                 ", verifiedAt=" + verifiedAt +
                 '}';
-    }
-
-    private static String requireUuid(String uuid) {
-        if (UuidUtils.parseUuidSafely(uuid) == null) {
-            throw new IllegalArgumentException(UUID_INVALID_ERROR);
-        }
-        return uuid;
-    }
-
-    private static String requireNickname(String nickname) {
-        if (nickname == null || nickname.isBlank()) {
-            throw new IllegalArgumentException(NICKNAME_EMPTY_ERROR);
-        }
-        return nickname;
     }
 }

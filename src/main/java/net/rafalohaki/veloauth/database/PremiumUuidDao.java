@@ -109,24 +109,24 @@ public class PremiumUuidDao {
         try {
             return saveOrUpdateStrict(uuid, nickname);
         } catch (Exception e) {
-            if (logger.isErrorEnabled()) {
-                logger.error(DB_MARKER, "Error saving/updating premium UUID mapping: {} -> {}", uuid, nickname);
-            }
-            if (logger.isDebugEnabled()) {
-                logger.debug(DB_MARKER, "Premium UUID save/update failure details for {} -> {}", uuid, nickname, e);
-            }
+            logFailure("Error saving/updating premium UUID mapping: {} -> {}",
+                    "Premium UUID save/update failure details for {} -> {}", uuid, nickname, e);
             return false;
         }
     }
 
     private void logFailOpenLookupFailure(String keyType, Object keyValue, SQLException e) {
+        logFailure("Database error looking up premium UUID by {} '{}' — returning empty (fail-open: caller may treat this as 'not premium')",
+                "Premium UUID lookup failure details for {} '{}'", keyType, keyValue, e);
+    }
+
+    private void logFailure(String errorFormat, String debugFormat,
+                            Object firstArgument, Object secondArgument, Exception failure) {
         if (logger.isErrorEnabled()) {
-            logger.error(DB_MARKER,
-                    "Database error looking up premium UUID by {} '{}' — returning empty (fail-open: caller may treat this as 'not premium')",
-                    keyType, keyValue);
+            logger.error(DB_MARKER, errorFormat, firstArgument, secondArgument);
         }
         if (logger.isDebugEnabled()) {
-            logger.debug(DB_MARKER, "Premium UUID lookup failure details for {} '{}'", keyType, keyValue, e);
+            logger.debug(DB_MARKER, debugFormat, firstArgument, secondArgument, failure);
         }
     }
 

@@ -78,28 +78,22 @@ final class ReportGenerator {
     }
 
     private String readAndRedactPluginConfig() {
-        Path configFile = settings.getConfigFile();
-        if (!Files.isRegularFile(configFile)) {
-            return "[config.yml not found at " + configFile + "]";
-        }
-        try {
-            String raw = Files.readString(configFile, StandardCharsets.UTF_8);
-            return ReportRedactor.redact(raw);
-        } catch (IOException e) {
-            return "[failed to read config.yml: " + e.getMessage() + "]";
-        }
+        return readAndRedact(settings.getConfigFile(), "config.yml");
     }
 
     private String readAndRedactVelocityConfig() {
-        Path velocityConfig = resolveVelocityConfigPath();
-        if (!Files.isRegularFile(velocityConfig)) {
-            return "[velocity.toml not found at " + velocityConfig + "]";
+        return readAndRedact(resolveVelocityConfigPath(), VELOCITY_CONFIG_RELATIVE);
+    }
+
+    private static String readAndRedact(Path file, String fileName) {
+        if (!Files.isRegularFile(file)) {
+            return "[" + fileName + " not found at " + file + "]";
         }
         try {
-            String raw = Files.readString(velocityConfig, StandardCharsets.UTF_8);
+            String raw = Files.readString(file, StandardCharsets.UTF_8);
             return ReportRedactor.redact(raw);
         } catch (IOException e) {
-            return "[failed to read velocity.toml: " + e.getMessage() + "]";
+            return "[failed to read " + fileName + ": " + e.getMessage() + "]";
         }
     }
 
@@ -121,33 +115,30 @@ final class ReportGenerator {
             Settings.OperationSettings operationSettings) {
         ProxyServer server = plugin.getServer();
         List<McLogsClient.MetadataEntry> meta = new ArrayList<>();
-        meta.add(McLogsClient.MetadataEntry.visible("veloauth_version", "v" + BuildConstants.VERSION, "VeloAuth"));
-        meta.add(McLogsClient.MetadataEntry.visible("velocity_version", server.getVersion().getVersion(), "Velocity"));
-        meta.add(McLogsClient.MetadataEntry.visible("java_version", System.getProperty("java.version"), "Java"));
-        meta.add(McLogsClient.MetadataEntry.visible("online_mode", server.getConfiguration().isOnlineMode(), "Online mode"));
-        meta.add(McLogsClient.MetadataEntry.visible("server_count", server.getAllServers().size(), "Servers"));
-        meta.add(McLogsClient.MetadataEntry.visible("players_online", server.getPlayerCount(), "Players online"));
-        meta.add(McLogsClient.MetadataEntry.visible("database_type", settings.getDatabaseStorageType(), "Database"));
-        meta.add(McLogsClient.MetadataEntry.visible(
-                "ping_timeout_ms", operationSettings.connection().pingTimeoutMillis(), "Ping timeout (ms)"));
-        meta.add(McLogsClient.MetadataEntry.visible(
-                "global_fallback", operationSettings.connection().globalFallback(), "Global fallback"));
-        meta.add(McLogsClient.MetadataEntry.visible(
-                "strict_forced_hosts", operationSettings.connection().strictForcedHosts(),
-                "Strict forced hosts"));
+        addVisible(meta, "veloauth_version", "v" + BuildConstants.VERSION, "VeloAuth");
+        addVisible(meta, "velocity_version", server.getVersion().getVersion(), "Velocity");
+        addVisible(meta, "java_version", System.getProperty("java.version"), "Java");
+        addVisible(meta, "online_mode", server.getConfiguration().isOnlineMode(), "Online mode");
+        addVisible(meta, "server_count", server.getAllServers().size(), "Servers");
+        addVisible(meta, "players_online", server.getPlayerCount(), "Players online");
+        addVisible(meta, "database_type", settings.getDatabaseStorageType(), "Database");
+        addVisible(meta, "ping_timeout_ms", operationSettings.connection().pingTimeoutMillis(),
+                "Ping timeout (ms)");
+        addVisible(meta, "global_fallback", operationSettings.connection().globalFallback(),
+                "Global fallback");
+        addVisible(meta, "strict_forced_hosts", operationSettings.connection().strictForcedHosts(),
+                "Strict forced hosts");
         Settings.PremiumSettings premiumSettings = operationSettings.premium();
-        meta.add(McLogsClient.MetadataEntry.visible(
-                "premium_check", premiumSettings.isCheckEnabled(), "Premium check"));
-        meta.add(McLogsClient.MetadataEntry.visible("allow_cracked_on_premium_nicks",
-                premiumSettings.isAllowCrackedOnPremiumNicks(), "Allow cracked on premium nicks"));
-        meta.add(McLogsClient.MetadataEntry.visible("premium_bypass_auth_server",
-                premiumSettings.isBypassAuthServer(), "Premium auth-server bypass"));
-        meta.add(McLogsClient.MetadataEntry.visible(
-                "pending_restart_changes",
+        addVisible(meta, "premium_check", premiumSettings.isCheckEnabled(), "Premium check");
+        addVisible(meta, "allow_cracked_on_premium_nicks",
+                premiumSettings.isAllowCrackedOnPremiumNicks(), "Allow cracked on premium nicks");
+        addVisible(meta, "premium_bypass_auth_server",
+                premiumSettings.isBypassAuthServer(), "Premium auth-server bypass");
+        addVisible(meta, "pending_restart_changes",
                 operationSettings.pendingRestartChanges().isEmpty()
                         ? "none"
                         : String.join(",", operationSettings.pendingRestartChanges()),
-                "Pending restart"));
+                "Pending restart");
         // Hidden metadata — useful for support but not displayed on the public page.
         AuthServerProvider authServerProvider = plugin.getAuthServerProvider();
         String authServerName = authServerProvider == null
@@ -155,20 +146,27 @@ final class ReportGenerator {
         String authServerMode = authServerProvider == null
                 ? settings.getAuthServerMode().getConfigValue()
                 : authServerProvider.mode().getConfigValue();
-        meta.add(McLogsClient.MetadataEntry.hidden("auth_server", authServerName));
-        meta.add(McLogsClient.MetadataEntry.hidden("auth_server_mode", authServerMode));
+        addHidden(meta, "auth_server", authServerName);
+        addHidden(meta, "auth_server_mode", authServerMode);
         if (authServerProvider != null) {
-            meta.add(McLogsClient.MetadataEntry.hidden(
-                    "auth_server_client_compatibility", authServerProvider.compatibilityDescription()));
+            addHidden(meta, "auth_server_client_compatibility",
+                    authServerProvider.compatibilityDescription());
         }
-        meta.add(McLogsClient.MetadataEntry.hidden("try_list",
-                server.getConfiguration().getAttemptConnectionOrder().toString()));
+        addHidden(meta, "try_list", server.getConfiguration().getAttemptConnectionOrder().toString());
         List<String> serverNames = server.getAllServers().stream()
                 .map(RegisteredServer::getServerInfo)
                 .map(ServerInfo::getName)
                 .toList();
-        meta.add(McLogsClient.MetadataEntry.hidden("servers", String.join(", ", serverNames)));
+        addHidden(meta, "servers", String.join(", ", serverNames));
         return meta;
+    }
+
+    private static void addVisible(List<McLogsClient.MetadataEntry> meta, String key, Object value, String label) {
+        meta.add(McLogsClient.MetadataEntry.visible(key, value, label));
+    }
+
+    private static void addHidden(List<McLogsClient.MetadataEntry> meta, String key, Object value) {
+        meta.add(McLogsClient.MetadataEntry.hidden(key, value));
     }
 
     private static void appendSection(StringBuilder sb, String title, String body) {
