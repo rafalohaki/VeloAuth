@@ -95,13 +95,13 @@ public final class TotpService {
         int input;
         try {
             input = Integer.parseInt(code);
-        } catch (NumberFormatException e) {
+        } catch (NumberFormatException _) {
             return NO_WINDOW_MATCH;
         }
         byte[] key;
         try {
             key = Base32.decode(secretBase32);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException _) {
             return NO_WINDOW_MATCH;
         }
         if (key.length == 0) {

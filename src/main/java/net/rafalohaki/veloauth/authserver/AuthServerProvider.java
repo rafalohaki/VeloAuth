@@ -282,9 +282,9 @@ public final class AuthServerProvider implements AutoCloseable {
         try {
             engine.expectPlayer(player.getUniqueId(), player.getUsername());
             return Preparation.READY;
-        } catch (ExpectedRedirectRegistry.CapacityExceededException exception) {
+        } catch (ExpectedRedirectRegistry.CapacityExceededException _) {
             return Preparation.CAPACITY_REACHED;
-        } catch (IllegalArgumentException | IllegalStateException exception) {
+        } catch (IllegalArgumentException | IllegalStateException _) {
             return Preparation.UNAVAILABLE;
         }
     }
@@ -319,11 +319,12 @@ public final class AuthServerProvider implements AutoCloseable {
             return;
         }
         try {
+            String activeRuntimeVersion = runtime.runtimeVersion();
             RuntimeSnapshotManager.UpdateResult result = new RuntimeSnapshotManager(dataDirectory, logger)
-                    .stageReviewedRuntime(runtime.runtimeVersion());
+                    .stageReviewedRuntime(activeRuntimeVersion);
             if (result == RuntimeSnapshotManager.UpdateResult.CURRENT) {
                 logger.debug("Embedded ViaVersion runtime {} matches the reviewed candidate",
-                        runtime.runtimeVersion());
+                        activeRuntimeVersion);
             }
         } catch (RuntimeException exception) {
             logger.warn("Unable to stage the maintainer-reviewed embedded ViaVersion runtime; "

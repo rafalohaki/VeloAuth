@@ -227,7 +227,7 @@ public final class LanguageFileManager {
         }
         try {
             validateLanguageCode(language);
-        } catch (IllegalArgumentException invalidCode) {
+        } catch (IllegalArgumentException _) {
             return false;
         }
         String filename = MESSAGES_PREFIX + language.toLowerCase(java.util.Locale.ROOT) + PROPERTIES_SUFFIX;

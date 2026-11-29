@@ -64,7 +64,7 @@ final class HttpJsonClient {
                 return null;
             }
             return value.getAsString();
-        } catch (JsonParseException | IllegalStateException | UnsupportedOperationException e) {
+        } catch (JsonParseException | IllegalStateException | UnsupportedOperationException _) {
             return null;
         }
     }

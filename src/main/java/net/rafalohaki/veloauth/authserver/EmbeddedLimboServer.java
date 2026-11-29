@@ -111,7 +111,7 @@ final class EmbeddedLimboServer implements AutoCloseable {
                 throw new IllegalStateException(
                         "Embedded limbo startup was cancelled (state=" + state.get() + ')');
             }
-            candidate = new BoundedNetworkServer(
+            candidate = BoundedNetworkServer.create(
                     LoopbackAddress.socket(config.port()),
                     EmbeddedLimboServer::createProtocol,
                     protocolRuntime,

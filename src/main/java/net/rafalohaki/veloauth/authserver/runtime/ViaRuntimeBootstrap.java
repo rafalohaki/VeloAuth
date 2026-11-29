@@ -82,6 +82,7 @@ public final class ViaRuntimeBootstrap implements AutoCloseable {
         EmbeddedPlatform platform = new EmbeddedPlatform(
                 configDirectory.toFile(), pluginVersion);
         initializeManager(platform);
+        boolean initialized = false;
         try {
             awaitMappings();
             ProtocolMatrix matrix = discoverSupportedProtocols();
@@ -91,9 +92,11 @@ public final class ViaRuntimeBootstrap implements AutoCloseable {
             logger.info("Embedded protocol translator ready (Minecraft {}-{}, {} protocol IDs)",
                     MINIMUM_VERSION_NAME, maximumVersionName,
                     supportedProtocols.size());
-        } catch (RuntimeException | Error e) {
-            destroyManager();
-            throw e;
+            initialized = true;
+        } finally {
+            if (!initialized) {
+                destroyManager();
+            }
         }
     }
 

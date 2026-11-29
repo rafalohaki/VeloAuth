@@ -83,8 +83,10 @@ final class RuntimeArtifactManager {
     }
 
     private Path downloadAndPublish(Path target) throws IOException {
-        logger.info("Downloading verified embedded protocol runtime {} from {}",
-                artifact.artifactName(), artifact.uri().getHost());
+        if (logger.isInfoEnabled()) {
+            logger.info("Downloading verified embedded protocol runtime {} from {}",
+                    artifact.artifactName(), artifact.uri().getHost());
+        }
         Path temporary = Files.createTempFile(runtimeDirectory, ".viaversion-", ".download");
         try {
             HttpResponse<InputStream> response = RuntimeIo.send(
@@ -117,7 +119,9 @@ final class RuntimeArtifactManager {
             if (!isValidArtifact(target)) {
                 throw new IOException("Published protocol runtime failed post-move validation");
             }
-            logger.info("Embedded protocol runtime {} verified and cached", artifact.artifactName());
+            if (logger.isInfoEnabled()) {
+                logger.info("Embedded protocol runtime {} verified and cached", artifact.artifactName());
+            }
             return target;
         } finally {
             Files.deleteIfExists(temporary);
@@ -136,7 +140,7 @@ final class RuntimeArtifactManager {
             try (JarFile jar = new JarFile(artifact.toFile(), true)) {
                 return REQUIRED_ENTRIES.stream().allMatch(entry -> jar.getJarEntry(entry) != null);
             }
-        } catch (IOException e) {
+        } catch (IOException _) {
             return false;
         }
     }

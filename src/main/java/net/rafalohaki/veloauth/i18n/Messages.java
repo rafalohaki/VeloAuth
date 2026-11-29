@@ -506,7 +506,7 @@ public class Messages {
         }
         try {
             return resourceBundle.getString(key);
-        } catch (MissingResourceException missing) {
+        } catch (MissingResourceException _) {
             return null;
         }
     }
@@ -624,7 +624,7 @@ public class Messages {
         try {
             String message = current.bundle.getString(resolvedKey);
             return formatMessageSafely(message, resolvedKey, args);
-        } catch (MissingResourceException e) {
+        } catch (MissingResourceException _) {
             // Per-key fallback to English. Triggered when the active language file is
             // corrupted, manually edited to remove keys, or simply missing newer keys
             // that fillMissingKeysFromEnglish() failed to backfill. Keeps user-facing
@@ -635,7 +635,7 @@ public class Messages {
                     logger.warn("Missing translation key '{}' in language '{}' — falling back to English",
                             resolvedKey, current.language);
                     return formatMessageSafely(message, resolvedKey, args);
-                } catch (MissingResourceException ignoredEn) {
+                } catch (MissingResourceException _) {
                     // Both the active language and the English fallback lack this entry, so we
                     // fall through to the placeholder branch below. A debug line gives
                     // translators a hint when they add new strings.

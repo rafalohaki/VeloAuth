@@ -160,7 +160,7 @@ abstract class AbstractPremiumResolver implements PremiumResolver {
     protected UUID parseUuid(String uuidStr) {
         try {
             return UUID.fromString(uuidStr);
-        } catch (IllegalArgumentException ex) {
+        } catch (IllegalArgumentException _) {
             return null;
         }
     }
