@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -90,15 +91,15 @@ class HttpJsonClientTest {
             try {
                 exchange.sendResponseHeaders(200, 0);
                 OutputStream body = exchange.getResponseBody();
-                while (true) {
+                // Bounded, flush-paced chunks keep the body trickling below the per-read timeout,
+                // so only the client's total deadline can abort the read.
+                for (int chunk = 0; chunk < 100 && !Thread.currentThread().isInterrupted(); chunk++) {
                     body.write('x');
                     body.flush();
-                    Thread.sleep(20);
+                    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
                 }
-            } catch (IOException ignored) {
+            } catch (IOException _) {
                 // The client aborted after its deadline.
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
             } finally {
                 exchange.close();
             }

@@ -258,9 +258,9 @@ class RuntimeArtifactManagerTest {
                     exchange.getResponseBody().write(response, 0, partial);
                     exchange.getResponseBody().flush();
                     releaseBody.await(5, TimeUnit.SECONDS);
-                } catch (InterruptedException e) {
+                } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
-                } catch (java.io.IOException ignored) {
+                } catch (java.io.IOException _) {
                     // The client aborted after its deadline.
                 } finally {
                     exchange.close();

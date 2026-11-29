@@ -6,6 +6,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -647,18 +648,39 @@ class SettingsValidationTest {
         assertFalse(settings.load());
     }
 
-    @Test
-    void shouldRejectInvalidResolverLimitsWhenPremiumCheckIsDisabled() {
-        // Regression: validation returned early on check-enabled=false, so a limit that the
-        // resolver still uses at startup (0 concurrent lookups) was accepted.
-        writeConfigFile(tempDir.resolve("config.yml"), """
-                premium:
-                  check-enabled: false
-                  resolver:
-                    max-concurrent-lookups: 0
-                """);
+    @ParameterizedTest(name = "shouldReject invalid {0}")
+    @MethodSource("invalidConfigurationSections")
+    void shouldRejectInvalidConfigurationSection(String description, String yaml) {
+        writeConfigFile(tempDir.resolve("config.yml"), yaml);
 
-        assertFalse(settings.load());
+        assertFalse(settings.load(), description);
+    }
+
+    private static Stream<Arguments> invalidConfigurationSections() {
+        return Stream.of(
+                // Regression: validation returned early on check-enabled=false, so a limit that the
+                // resolver still uses at startup (0 concurrent lookups) was accepted.
+                Arguments.of("premium resolver limits when premium checks are disabled", """
+                        premium:
+                          check-enabled: false
+                          resolver:
+                            max-concurrent-lookups: 0
+                        """),
+                Arguments.of("discord webhook when alerts are enabled", """
+                        alerts:
+                          enabled: true
+                          discord:
+                            enabled: true
+                            webhook-url: ""
+                        """),
+                Arguments.of("embedded auth-server limits", """
+                        auth-server:
+                          mode: embedded
+                          embedded:
+                            max-connections: 0
+                            handshake-timeout-seconds: 0
+                            login-timeout-seconds: 0
+                        """));
     }
 
     @Test
@@ -693,19 +715,6 @@ class SettingsValidationTest {
                   enabled: true
                   %s: %s
                 """.formatted(key, value));
-
-        assertFalse(settings.load());
-    }
-
-    @Test
-    void shouldRejectDiscordAlertsWithBlankWebhookWhenEnabled() {
-        writeConfigFile(tempDir.resolve("config.yml"), """
-                alerts:
-                  enabled: true
-                  discord:
-                    enabled: true
-                    webhook-url: ""
-                """);
 
         assertFalse(settings.load());
     }
@@ -1184,20 +1193,6 @@ class SettingsValidationTest {
                   embedded:
                     port: %d
                 """.formatted(port));
-
-        assertFalse(settings.load());
-    }
-
-    @Test
-    void invalidEmbeddedLimitsShouldBeRejected() {
-        writeConfigFile(tempDir.resolve("config.yml"), """
-                auth-server:
-                  mode: embedded
-                  embedded:
-                    max-connections: 0
-                    handshake-timeout-seconds: 0
-                    login-timeout-seconds: 0
-                """);
 
         assertFalse(settings.load());
     }

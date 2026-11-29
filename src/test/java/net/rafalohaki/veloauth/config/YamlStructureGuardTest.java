@@ -2,6 +2,8 @@ package net.rafalohaki.veloauth.config;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -15,11 +17,18 @@ class YamlStructureGuardTest {
     @TempDir
     Path tempDir;
 
-    @Test
-    void quotedKeyWithEmptyValueIsRejected() throws IOException {
-        Path config = configFile("\"database\":");
+    @ParameterizedTest(name = "{0}")
+    @CsvSource({
+        "quoted key with empty value, '\"database\":'",
+        "explicit null with trailing comment, 'database: null # note'",
+        "tilde null, 'database: ~'",
+        "quoted key with empty value again, '\"mode\":'"
+    })
+    void nullLikeValueIsRejected(String description, String content) throws IOException {
+        Path config = configFile(content);
 
-        assertThrows(IllegalArgumentException.class, () -> YamlStructureGuard.validate(config));
+        assertThrows(IllegalArgumentException.class,
+                () -> YamlStructureGuard.validate(config), description);
     }
 
     @Test
@@ -30,31 +39,10 @@ class YamlStructureGuardTest {
     }
 
     @Test
-    void explicitNullWithTrailingCommentIsRejected() throws IOException {
-        Path config = configFile("database: null # note");
-
-        assertThrows(IllegalArgumentException.class, () -> YamlStructureGuard.validate(config));
-    }
-
-    @Test
-    void tildeNullIsRejected() throws IOException {
-        Path config = configFile("database: ~");
-
-        assertThrows(IllegalArgumentException.class, () -> YamlStructureGuard.validate(config));
-    }
-
-    @Test
     void nullPrefixedScalarIsAccepted() throws IOException {
         Path config = configFile("database: nullx");
 
         assertDoesNotThrow(() -> YamlStructureGuard.validate(config));
-    }
-
-    @Test
-    void quotedKeyWithEmptyValueIsRejectedAgain() throws IOException {
-        Path config = configFile("\"mode\":");
-
-        assertThrows(IllegalArgumentException.class, () -> YamlStructureGuard.validate(config));
     }
 
     private Path configFile(String content) throws IOException {
