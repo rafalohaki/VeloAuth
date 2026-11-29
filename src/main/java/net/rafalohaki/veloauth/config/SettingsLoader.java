@@ -65,6 +65,13 @@ final class SettingsLoader {
         return state.build();
     }
 
+    static void logReadFailure(Path configFile, Logger logger, IOException failure) {
+        String message = failure instanceof ParsingException
+                ? "YAML parse error in config file: {}"
+                : "Error reading config file: {}";
+        logger.error(message, configFile, failure);
+    }
+
     private static Object toJavaValue(ConfigurationNode node, String location) {
         if (node.isMap()) {
             return toJavaMap(node, location);

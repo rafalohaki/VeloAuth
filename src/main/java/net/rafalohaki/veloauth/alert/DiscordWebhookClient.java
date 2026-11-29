@@ -17,10 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
-/**
- * Discord webhook client for sending alerts.
- * Thread-safe implementation using Java 11 HttpClient.
- */
+/** Discord webhook client for sending alerts; thread-safe, backed by Java's HttpClient. */
 public class DiscordWebhookClient {
 
     private static final Logger logger = LoggerFactory.getLogger(DiscordWebhookClient.class);
@@ -159,30 +156,15 @@ public class DiscordWebhookClient {
      */
     private boolean sendPayload(Map<String, Object> payload) {
         try {
-            String jsonBody = JSON_MAPPER.toJson(payload);
-
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(webhookUrl))
-                    .header("Content-Type", "application/json")
-                    .timeout(REQUEST_TIMEOUT)
-                    .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
-                    .build();
-
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpRequest request = createRequest(payload);
+            HttpResponse<String> response = httpClient.send(
+                    request, HttpResponse.BodyHandlers.ofString());
             return handleHttpResponse(response);
         } catch (IOException e) {
-            if (logger.isWarnEnabled()) {
-                logger.warn(ALERT_MARKER, "Discord webhook IO error (webhook: {})",
-                        maskWebhookUrl(), e);
-            }
-            return false;
+            return logFailure(true, "Discord webhook IO error (webhook: {})", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            if (logger.isWarnEnabled()) {
-                logger.warn(ALERT_MARKER, "Discord webhook interrupted (webhook: {})",
-                        maskWebhookUrl(), e);
-            }
-            return false;
+            return logFailure(true, "Discord webhook interrupted (webhook: {})", e);
         } catch (IllegalArgumentException e) {
             // URI.create embeds the raw URL (and its token) in the exception message; log only
             // the exception type and the masked URL, never the exception object.
@@ -193,11 +175,19 @@ public class DiscordWebhookClient {
             return false;
         } catch (Exception e) {
             // SECURITY: Don't log exception with webhook URL in message
-            if (logger.isErrorEnabled()) {
-                logger.error(ALERT_MARKER, "Discord webhook unexpected error (webhook: {})", maskWebhookUrl(), e);
-            }
-            return false;
+            return logFailure(false, "Discord webhook unexpected error (webhook: {})", e);
         }
+    }
+
+    private boolean logFailure(boolean warn, String message, Exception failure) {
+        if (warn) {
+            if (logger.isWarnEnabled()) {
+                logger.warn(ALERT_MARKER, message, maskWebhookUrl(), failure);
+            }
+        } else if (logger.isErrorEnabled()) {
+            logger.error(ALERT_MARKER, message, maskWebhookUrl(), failure);
+        }
+        return false;
     }
 
     private HttpRequest createRequest(Map<String, Object> payload) {
