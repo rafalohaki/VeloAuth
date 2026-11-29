@@ -88,21 +88,30 @@ public class PreLoginHandler {
         }
 
         String validatedUsername = stripFloodgatePrefix(username);
+        return hasValidUsernameLength(validatedUsername)
+                && containsOnlyAllowedUsernameCharacters(validatedUsername);
+    }
 
-        // Minecraft username limit: 3-16 characters
-        if (validatedUsername.length() < 3 || validatedUsername.length() > 16) {
-            return false;
-        }
+    /** Minecraft username limit: 3-16 characters. */
+    private boolean hasValidUsernameLength(String username) {
+        return username.length() >= 3 && username.length() <= 16;
+    }
 
-        // Minecraft usernames: letters, numbers, underscore
-        for (int i = 0; i < validatedUsername.length(); i++) {
-            char c = validatedUsername.charAt(i);
-            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) {
+    /** Minecraft usernames: letters, numbers, underscore. */
+    private boolean containsOnlyAllowedUsernameCharacters(String username) {
+        for (int i = 0; i < username.length(); i++) {
+            if (!isAllowedUsernameCharacter(username.charAt(i))) {
                 return false;
             }
         }
-
         return true;
+    }
+
+    private boolean isAllowedUsernameCharacter(char c) {
+        return (c >= 'a' && c <= 'z')
+                || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9')
+                || c == '_';
     }
 
     private String stripFloodgatePrefix(String username) {

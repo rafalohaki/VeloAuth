@@ -77,60 +77,85 @@ class LoginCommand implements SimpleCommand {
                 return;
             }
 
-            // Short-circuit only when BOTH authorization and an active session are valid.
-            // If authorized but the session has expired (TTL timeout or IP/nickname eviction),
-            // fall through to the password check — the player has reached the auth server and
-            // must re-authenticate. This closes the pre-1.3.3 deadlock where /login replied
-            // "already logged in" while ServerPreConnectEvent blocked the backend transfer.
-            String playerIp = PlayerAddressUtils.getPlayerIp(player);
-            if (ctx.authCache().isPlayerAuthorized(player.getUniqueId(), playerIp)
-                    && ctx.authCache().hasActiveSession(player.getUniqueId(), authContext.username(), playerIp)) {
-                ctx.runIfConnectionCurrent(authContext.connectionOperation(),
-                        () -> player.sendMessage(ctx.playerComponent(
-                                player, "auth.login.already_logged_in", NamedTextColor.YELLOW)));
+            if (alreadyLoggedIn(player, authContext)) {
                 return;
             }
 
-            if (authContext.registeredPlayer() == null) {
-                ctx.runIfConnectionCurrent(authContext.connectionOperation(),
-                        () -> player.sendMessage(ctx.playerComponent(
-                                player, "auth.login.not_registered", NamedTextColor.RED)));
-                return;
-            }
-            String hash = authContext.registeredPlayer().getHash();
-            if (hash == null || hash.isBlank()) {
-                ctx.runIfConnectionCurrent(authContext.connectionOperation(),
-                        () -> player.sendMessage(ctx.playerComponent(
-                                player, "auth.login.not_registered", NamedTextColor.RED)));
+            String hash = authenticatedHashOrNull(player, authContext);
+            if (hash == null) {
                 return;
             }
 
-            BCrypt.Result result = BCrypt.verifyer().verify(password.toCharArray(), hash);
-
-            if (!result.verified) {
-                // Account the guess before the currency check: a client can close the socket
-                // while BCrypt runs, and skipping the counters here would grant it unlimited
-                // unthrottled guesses. Only the user-visible effects stay connection-bound.
-                boolean blocked = SecurityUtils.registerFailedLogin(
-                        authContext.playerAddress(), authContext.username(), ctx.authCache());
-                if (playerAddress != null) {
-                    ctx.ipRateLimiter().incrementAttempts(playerAddress);
-                }
-                if (!ctx.isConnectionCurrent(authContext.connectionOperation())) {
-                    return;
-                }
-                handleFailedLogin(authContext, blocked);
-                return;
-            }
-
-            if (!ctx.isConnectionCurrent(authContext.connectionOperation())) {
-                return;
-            }
-
-            handleSuccessfulLogin(authContext);
+            handlePasswordCheck(playerAddress, password, hash, authContext);
         } finally {
             ctx.releaseCommandLock(operation.playerId(), operation);
         }
+    }
+
+    /**
+     * Short-circuits only when BOTH authorization and an active session are valid.
+     * If authorized but the session has expired (TTL timeout or IP/nickname eviction),
+     * the login flow falls through to the password check — the player has reached the auth
+     * server and must re-authenticate. This closes the pre-1.3.3 deadlock where /login
+     * replied "already logged in" while ServerPreConnectEvent blocked the backend transfer.
+     */
+    private boolean alreadyLoggedIn(Player player, AuthenticationContext authContext) {
+        String playerIp = PlayerAddressUtils.getPlayerIp(player);
+        if (!ctx.authCache().isPlayerAuthorized(player.getUniqueId(), playerIp)
+                || !ctx.authCache().hasActiveSession(player.getUniqueId(), authContext.username(), playerIp)) {
+            return false;
+        }
+        ctx.runIfConnectionCurrent(authContext.connectionOperation(),
+                () -> player.sendMessage(ctx.playerComponent(
+                        player, "auth.login.already_logged_in", NamedTextColor.YELLOW)));
+        return true;
+    }
+
+    private String authenticatedHashOrNull(Player player, AuthenticationContext authContext) {
+        if (authContext.registeredPlayer() == null) {
+            sendNotRegistered(player, authContext);
+            return null;
+        }
+        String hash = authContext.registeredPlayer().getHash();
+        if (hash == null || hash.isBlank()) {
+            sendNotRegistered(player, authContext);
+            return null;
+        }
+        return hash;
+    }
+
+    private void sendNotRegistered(Player player, AuthenticationContext authContext) {
+        ctx.runIfConnectionCurrent(authContext.connectionOperation(),
+                () -> player.sendMessage(ctx.playerComponent(
+                        player, "auth.login.not_registered", NamedTextColor.RED)));
+    }
+
+    private void handlePasswordCheck(
+            InetAddress playerAddress, String password, String hash,
+            AuthenticationContext authContext) {
+        BCrypt.Result result = BCrypt.verifyer().verify(password.toCharArray(), hash);
+
+        if (!result.verified) {
+            // Account the guess before the currency check: a client can close the socket
+            // while BCrypt runs, and skipping the counters here would grant it unlimited
+            // unthrottled guesses. Only the user-visible effects stay connection-bound.
+            boolean blocked = SecurityUtils.registerFailedLogin(
+                    authContext.playerAddress(), authContext.username(), ctx.authCache());
+            if (playerAddress != null) {
+                ctx.ipRateLimiter().incrementAttempts(playerAddress);
+            }
+            if (!ctx.isConnectionCurrent(authContext.connectionOperation())) {
+                return;
+            }
+            handleFailedLogin(authContext, blocked);
+            return;
+        }
+
+        if (!ctx.isConnectionCurrent(authContext.connectionOperation())) {
+            return;
+        }
+
+        handleSuccessfulLogin(authContext);
     }
 
     private void handleSuccessfulLogin(AuthenticationContext authContext) {

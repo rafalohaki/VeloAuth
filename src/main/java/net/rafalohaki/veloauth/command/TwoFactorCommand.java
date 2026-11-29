@@ -338,19 +338,31 @@ class TwoFactorCommand implements SimpleCommand {
         if (dbPlayer == null) {
             return;
         }
-        if (!hasTotp(dbPlayer)) {
-            sendIfCurrent(operation, () -> player.sendMessage(ctx.playerComponent(
-                    player, "2fa.disable.not_enabled", NamedTextColor.YELLOW)));
-            return;
-        }
-        long matchedWindow = ctx.totpService().matchedWindow(dbPlayer.getTotpToken(), code);
-        if (!claimTotpWindow(player, dbPlayer.getNickname(), matchedWindow,
-                SUBCOMMAND_DISABLE, ctx.playerComponent(
-                        player, "2fa.disable.wrong_code", NamedTextColor.RED),
-                operation)) {
+        if (!claimDisableWindow(player, dbPlayer, code, operation)) {
             return;
         }
 
+        persistTotpDisabled(player, dbPlayer, operation);
+    }
+
+    private boolean claimDisableWindow(
+            Player player, RegisteredPlayer dbPlayer, String code,
+            ConnectionLifecycleRegistry.Operation operation) {
+        if (!hasTotp(dbPlayer)) {
+            sendIfCurrent(operation, () -> player.sendMessage(ctx.playerComponent(
+                    player, "2fa.disable.not_enabled", NamedTextColor.YELLOW)));
+            return false;
+        }
+        long matchedWindow = ctx.totpService().matchedWindow(dbPlayer.getTotpToken(), code);
+        return claimTotpWindow(player, dbPlayer.getNickname(), matchedWindow,
+                SUBCOMMAND_DISABLE, ctx.playerComponent(
+                        player, "2fa.disable.wrong_code", NamedTextColor.RED),
+                operation);
+    }
+
+    private void persistTotpDisabled(
+            Player player, RegisteredPlayer dbPlayer,
+            ConnectionLifecycleRegistry.Operation operation) {
         if (!ctx.isConnectionCurrent(operation)) {
             return;
         }
@@ -359,6 +371,12 @@ class TwoFactorCommand implements SimpleCommand {
             return;
         }
 
+        announceTotpDisabled(player, dbPlayer, operation);
+    }
+
+    private void announceTotpDisabled(
+            Player player, RegisteredPlayer dbPlayer,
+            ConnectionLifecycleRegistry.Operation operation) {
         ctx.runIfConnectionCurrent(operation, () -> {
             emit(AuditEventType.TWO_FACTOR_DISABLED, dbPlayer.getNickname(),
                     PlayerAddressUtils.getPlayerIp(player), "self-disable");

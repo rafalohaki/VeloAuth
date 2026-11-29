@@ -80,46 +80,70 @@ class VAuthCommand implements SimpleCommand {
             return;
         }
 
-        DatabaseManager.DbResult<RegisteredPlayer> dbResult;
-        try {
-            dbResult = ctx.databaseManager().findPlayerByNickname(nickname).join();
-        } catch (CompletionException e) {
-            ctx.logger().error(DB_MARKER, "Admin 2fa-remove lookup failed for {}", nickname, e);
-            ctx.sendDatabaseErrorMessage(source);
-            return;
-        }
-        if (ctx.handleDatabaseError(dbResult, source, nickname, "Admin 2fa-remove lookup")) {
-            return;
-        }
-
-        RegisteredPlayer registered = dbResult.getValue();
+        RegisteredPlayer registered = findRemovableTwoFactorPlayer(source, nickname);
         if (registered == null) {
-            source.sendMessage(ctx.messages().component(
-                    "admin.2fa.remove.not_found", NamedTextColor.RED, nickname));
-            return;
-        }
-        if (registered.getTotpToken() == null || registered.getTotpToken().isBlank()) {
-            source.sendMessage(ctx.messages().component(
-                    "admin.2fa.remove.not_enabled", NamedTextColor.YELLOW, nickname));
             return;
         }
 
         registered.setTotpToken(null);
-        var saveResult = ctx.databaseManager().savePlayer(registered).join();
-        if (ctx.handleDatabaseError(saveResult, source, nickname, "Admin 2fa-remove save")) {
-            return;
-        }
-        if (!Boolean.TRUE.equals(saveResult.getValue())) {
-            ctx.sendDatabaseErrorMessage(source);
+        if (!saveTwoFactorRemoval(source, nickname, registered)) {
             return;
         }
 
-        // Disconnect the online player so they re-/login without 2FA (token is gone now).
-        // Mirrors /unregister behavior: don't leave the player in a stale session.
-        // Also wipe any in-flight pending TOTP verification: if the admin is removing 2FA
-        // because of a suspected compromise, leaving a stale `pending LOGIN` state (with
-        // the now-old token cached on it) would let an attacker mid-flow complete their
-        // verification against the soon-to-be-deleted token. Belt and suspenders.
+        disconnectAfterTwoFactorRemoval(nickname);
+        emitAdminAudit(source, nickname, registered);
+
+        source.sendMessage(ctx.messages().component(
+                "admin.2fa.remove.success", NamedTextColor.GREEN, nickname));
+    }
+
+    private RegisteredPlayer findRemovableTwoFactorPlayer(CommandSource source, String nickname) {
+        DatabaseManager.DbResult<RegisteredPlayer> lookupResult;
+        try {
+            lookupResult = ctx.databaseManager().findPlayerByNickname(nickname).join();
+        } catch (CompletionException e) {
+            ctx.logger().error(DB_MARKER, "Admin 2fa-remove lookup failed for {}", nickname, e);
+            ctx.sendDatabaseErrorMessage(source);
+            return null;
+        }
+        if (ctx.handleDatabaseError(lookupResult, source, nickname, "Admin 2fa-remove lookup")) {
+            return null;
+        }
+
+        RegisteredPlayer registered = lookupResult.getValue();
+        if (registered == null) {
+            source.sendMessage(ctx.messages().component(
+                    "admin.2fa.remove.not_found", NamedTextColor.RED, nickname));
+            return null;
+        }
+        if (registered.getTotpToken() == null || registered.getTotpToken().isBlank()) {
+            source.sendMessage(ctx.messages().component(
+                    "admin.2fa.remove.not_enabled", NamedTextColor.YELLOW, nickname));
+            return null;
+        }
+        return registered;
+    }
+
+    private boolean saveTwoFactorRemoval(
+            CommandSource source, String nickname, RegisteredPlayer registered) {
+        var saveResult = ctx.databaseManager().savePlayer(registered).join();
+        if (ctx.handleDatabaseError(saveResult, source, nickname, "Admin 2fa-remove save")) {
+            return false;
+        }
+        if (!Boolean.TRUE.equals(saveResult.getValue())) {
+            ctx.sendDatabaseErrorMessage(source);
+            return false;
+        }
+        return true;
+    }
+
+    // Disconnect the online player so they re-/login without 2FA (token is gone now).
+    // Mirrors /unregister behavior: don't leave the player in a stale session.
+    // Also wipe any in-flight pending TOTP verification: if the admin is removing 2FA
+    // because of a suspected compromise, leaving a stale `pending LOGIN` state (with
+    // the now-old token cached on it) would let an attacker mid-flow complete their
+    // verification against the soon-to-be-deleted token. Belt and suspenders.
+    private void disconnectAfterTwoFactorRemoval(String nickname) {
         ctx.plugin().getServer().getPlayer(nickname).ifPresent(p -> {
             ctx.pendingTotpStore().invalidate(p.getUniqueId());
             p.disconnect(ctx.playerComponent(
@@ -128,11 +152,6 @@ class VAuthCommand implements SimpleCommand {
                 ctx.logger().info(AUTH_MARKER, "Disconnected {} after admin 2FA wipe", nickname);
             }
         });
-
-        emitAdminAudit(source, nickname, registered);
-
-        source.sendMessage(ctx.messages().component(
-                "admin.2fa.remove.success", NamedTextColor.GREEN, nickname));
     }
 
     private void emitAdminAudit(CommandSource source, String nickname, RegisteredPlayer registered) {
@@ -253,33 +272,40 @@ class VAuthCommand implements SimpleCommand {
                 "admin.conflicts.found", NamedTextColor.YELLOW, conflicts.size()));
 
         for (int i = 0; i < conflicts.size(); i++) {
-            RegisteredPlayer conflict = conflicts.get(i);
-            // Initial capacity sized for a typical conflict block: ~5 fields × ~40 chars + headers.
-            StringBuilder conflictInfo = new StringBuilder(256);
-            conflictInfo.append("§e").append(i + 1).append(". §f").append(conflict.getNickname()).append("\n");
-            conflictInfo.append(CONFLICT_PREFIX).append(ctx.messages().get("admin.conflicts.uuid", conflict.getUuid())).append("\n");
-            conflictInfo.append(CONFLICT_PREFIX).append(ctx.messages().get("admin.conflicts.ip", conflict.getIp())).append("\n");
-
-            long conflictTime = conflict.getConflictTimestamp();
-            if (conflictTime > 0) {
-                long hoursAgo = (System.currentTimeMillis() - conflictTime) / (1000 * 60 * 60);
-                conflictInfo.append(CONFLICT_PREFIX).append(ctx.messages().get("admin.conflicts.hours_ago", hoursAgo)).append("\n");
-            }
-
-            if (conflict.getOriginalNickname() != null &&
-                    !conflict.getOriginalNickname().equals(conflict.getNickname())) {
-                conflictInfo.append(CONFLICT_PREFIX)
-                        .append(ctx.messages().get("admin.conflicts.original_nick", conflict.getOriginalNickname()))
-                        .append("\n");
-            }
-
-            boolean isPremium = ctx.databaseManager().isPlayerPremiumRuntime(conflict);
-            String statusKey = isPremium ? "admin.conflicts.status_premium" : "admin.conflicts.status_offline";
-            conflictInfo.append(CONFLICT_PREFIX).append(ctx.messages().get(statusKey)).append("\n");
-
-            source.sendMessage(ValidationUtils.createWarningComponent(conflictInfo.toString()));
+            source.sendMessage(ValidationUtils.createWarningComponent(
+                    buildConflictInfo(conflicts.get(i), i + 1)));
         }
 
+        sendConflictTips(source);
+    }
+
+    private String buildConflictInfo(RegisteredPlayer conflict, int position) {
+        // Initial capacity sized for a typical conflict block: ~5 fields × ~40 chars + headers.
+        StringBuilder conflictInfo = new StringBuilder(256);
+        conflictInfo.append("§e").append(position).append(". §f").append(conflict.getNickname()).append("\n");
+        conflictInfo.append(CONFLICT_PREFIX).append(ctx.messages().get("admin.conflicts.uuid", conflict.getUuid())).append("\n");
+        conflictInfo.append(CONFLICT_PREFIX).append(ctx.messages().get("admin.conflicts.ip", conflict.getIp())).append("\n");
+
+        long conflictTime = conflict.getConflictTimestamp();
+        if (conflictTime > 0) {
+            long hoursAgo = (System.currentTimeMillis() - conflictTime) / (1000 * 60 * 60);
+            conflictInfo.append(CONFLICT_PREFIX).append(ctx.messages().get("admin.conflicts.hours_ago", hoursAgo)).append("\n");
+        }
+
+        if (conflict.getOriginalNickname() != null &&
+                !conflict.getOriginalNickname().equals(conflict.getNickname())) {
+            conflictInfo.append(CONFLICT_PREFIX)
+                    .append(ctx.messages().get("admin.conflicts.original_nick", conflict.getOriginalNickname()))
+                    .append("\n");
+        }
+
+        boolean isPremium = ctx.databaseManager().isPlayerPremiumRuntime(conflict);
+        String statusKey = isPremium ? "admin.conflicts.status_premium" : "admin.conflicts.status_offline";
+        conflictInfo.append(CONFLICT_PREFIX).append(ctx.messages().get(statusKey)).append("\n");
+        return conflictInfo.toString();
+    }
+
+    private void sendConflictTips(CommandSource source) {
         source.sendMessage(ValidationUtils.createWarningComponent(""));
         source.sendMessage(ctx.messages().component("admin.conflicts.tips_header", NamedTextColor.YELLOW));
         source.sendMessage(ctx.messages().component("admin.conflicts.tip_premium", NamedTextColor.YELLOW));

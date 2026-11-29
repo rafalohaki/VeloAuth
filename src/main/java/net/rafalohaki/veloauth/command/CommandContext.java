@@ -178,17 +178,46 @@ class CommandContext {
         }
 
         InetAddress playerAddress = PlayerAddressUtils.getPlayerAddress(player);
-
-        if (playerAddress != null && authCache.isBlocked(playerAddress, player.getUsername())) {
-            messageSender.accept(playerComponent(
-                    player, MSG_BRUTE_FORCE_BLOCKED, NamedTextColor.RED));
-            if (logger.isWarnEnabled()) {
-                logger.warn(SECURITY_MARKER, "[BRUTE FORCE BLOCK] IP {} attempted {}", playerAddress.getHostAddress(), commandName);
-            }
+        if (rejectBruteForceBlocked(player, playerAddress, commandName, messageSender)) {
             return null;
         }
 
         String username = player.getUsername();
+        DatabaseManager.DbResult<RegisteredPlayer> dbResult =
+                lookupPlayerForAuthentication(player, commandName, username, messageSender);
+        if (dbResult == null) {
+            return null;
+        }
+
+        RegisteredPlayer registeredPlayer = dbResult.getValue();
+        if (rejectForeignNamesake(
+                player, username, registeredPlayer, commandName, messageSender)) {
+            return null;
+        }
+
+        if (!isConnectionCurrent(operation)) {
+            return null;
+        }
+        return new AuthenticationContext(player, username, playerAddress, registeredPlayer, operation);
+    }
+
+    private boolean rejectBruteForceBlocked(
+            Player player, InetAddress playerAddress, String commandName,
+            Consumer<Component> messageSender) {
+        if (playerAddress == null || !authCache.isBlocked(playerAddress, player.getUsername())) {
+            return false;
+        }
+        messageSender.accept(playerComponent(
+                player, MSG_BRUTE_FORCE_BLOCKED, NamedTextColor.RED));
+        if (logger.isWarnEnabled()) {
+            logger.warn(SECURITY_MARKER, "[BRUTE FORCE BLOCK] IP {} attempted {}", playerAddress.getHostAddress(), commandName);
+        }
+        return true;
+    }
+
+    private DatabaseManager.DbResult<RegisteredPlayer> lookupPlayerForAuthentication(
+            Player player, String commandName, String username,
+            Consumer<Component> messageSender) {
         DatabaseManager.DbResult<RegisteredPlayer> dbResult;
         try {
             dbResult = databaseManager.findPlayerByNickname(username).join();
@@ -204,22 +233,22 @@ class CommandContext {
                 player, messageSender)) {
             return null;
         }
+        return dbResult;
+    }
 
-        RegisteredPlayer registeredPlayer = dbResult.getValue();
-        if (registeredPlayer != null && isForeignNamesake(player, registeredPlayer)) {
-            messageSender.accept(playerComponent(player, MSG_NAME_SNIPE_DENIED, NamedTextColor.RED));
-            if (logger.isWarnEnabled()) {
-                logger.warn(SECURITY_MARKER,
-                        "Refused {} for {}: password account {} belongs to a different identity",
-                        commandName, username, registeredPlayer.getNickname());
-            }
-            return null;
+    private boolean rejectForeignNamesake(
+            Player player, String username, RegisteredPlayer registeredPlayer, String commandName,
+            Consumer<Component> messageSender) {
+        if (registeredPlayer == null || !isForeignNamesake(player, registeredPlayer)) {
+            return false;
         }
-
-        if (!isConnectionCurrent(operation)) {
-            return null;
+        messageSender.accept(playerComponent(player, MSG_NAME_SNIPE_DENIED, NamedTextColor.RED));
+        if (logger.isWarnEnabled()) {
+            logger.warn(SECURITY_MARKER,
+                    "Refused {} for {}: password account {} belongs to a different identity",
+                    commandName, username, registeredPlayer.getNickname());
         }
-        return new AuthenticationContext(player, username, playerAddress, registeredPlayer, operation);
+        return true;
     }
 
     /**
