@@ -387,10 +387,7 @@ class PreLoginHandlerTest {
     void resolvePremiumStatusAsync_existingOfflineAccount_startsConflictCheckWithoutDelayingLogin() {
         String username = "ReassignedName";
         RegisteredPlayer offlineOwner = offlineOwner(username);
-        when(settings.isPremiumCheckEnabled()).thenReturn(true);
-        when(databaseManager.findPlayerByNickname(username)).thenReturn(
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(offlineOwner)));
-        when(databaseManager.isPlayerPremiumRuntime(offlineOwner)).thenReturn(false);
+        stubOfflineAuthRow(username, offlineOwner);
         CompletableFuture<PremiumResolution> slowLookup = new CompletableFuture<>();
         when(premiumResolverService.resolve(username)).thenAnswer(ignored -> slowLookup.join());
 
@@ -411,15 +408,19 @@ class PreLoginHandlerTest {
                 UUID.randomUUID().toString());
     }
 
+    private void stubOfflineAuthRow(String username, RegisteredPlayer offlineOwner) {
+        when(settings.isPremiumCheckEnabled()).thenReturn(true);
+        when(databaseManager.findPlayerByNickname(username)).thenReturn(
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(offlineOwner)));
+        when(databaseManager.isPlayerPremiumRuntime(offlineOwner)).thenReturn(false);
+    }
+
     @Test
     void resolvePremiumStatusForSignedKeyClientAsync_offlineAccountWithPremiumNamesake_resolvesPremiumForMojangHandshake() {
         String username = "ReassignedName";
         UUID namesakeUuid = UUID.randomUUID();
         RegisteredPlayer offlineOwner = offlineOwner(username);
-        when(settings.isPremiumCheckEnabled()).thenReturn(true);
-        when(databaseManager.findPlayerByNickname(username)).thenReturn(
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(offlineOwner)));
-        when(databaseManager.isPlayerPremiumRuntime(offlineOwner)).thenReturn(false);
+        stubOfflineAuthRow(username, offlineOwner);
         when(premiumResolverService.resolve(username)).thenReturn(
                 PremiumResolution.premium(namesakeUuid, username, "mojang"));
         when(databaseManager.markNicknameConflict(offlineOwner)).thenReturn(
@@ -439,10 +440,7 @@ class PreLoginHandlerTest {
     void resolvePremiumStatusForSignedKeyClientAsync_offlineAccountWithoutPremiumNamesake_keepsPasswordFlow() {
         String username = "ReassignedName";
         RegisteredPlayer offlineOwner = offlineOwner(username);
-        when(settings.isPremiumCheckEnabled()).thenReturn(true);
-        when(databaseManager.findPlayerByNickname(username)).thenReturn(
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(offlineOwner)));
-        when(databaseManager.isPlayerPremiumRuntime(offlineOwner)).thenReturn(false);
+        stubOfflineAuthRow(username, offlineOwner);
         when(premiumResolverService.resolve(username)).thenReturn(
                 PremiumResolution.offline(username, "mojang", "not-found"));
 
@@ -458,10 +456,7 @@ class PreLoginHandlerTest {
     void resolvePremiumStatusForSignedKeyClientAsync_slowNamesakeCheck_keepsPasswordFlowWithinDeadline() {
         String username = "ReassignedName";
         RegisteredPlayer offlineOwner = offlineOwner(username);
-        when(settings.isPremiumCheckEnabled()).thenReturn(true);
-        when(databaseManager.findPlayerByNickname(username)).thenReturn(
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(offlineOwner)));
-        when(databaseManager.isPlayerPremiumRuntime(offlineOwner)).thenReturn(false);
+        stubOfflineAuthRow(username, offlineOwner);
         CompletableFuture<PremiumResolution> slowLookup = new CompletableFuture<>();
         when(premiumResolverService.resolve(username)).thenAnswer(ignored -> slowLookup.join());
 

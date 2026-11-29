@@ -232,12 +232,8 @@ class CommandFlowFixesTest {
         when(duplicateSession.getUsername()).thenReturn(TEST_PLAYER_NAME.toLowerCase(Locale.ROOT));
         when(proxyServer.getAllPlayers()).thenReturn(List.of(player, duplicateSession));
 
-        RegisteredPlayer registeredPlayer = createRegisteredPlayer(TEST_PLAYER_NAME, playerUuid, hash("oldPassword"));
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(registeredPlayer)));
-        databaseManager.enqueueSavePlayerResult(DatabaseManager.DbResult.success(true));
-        databaseManager.setPremiumResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(false)));
+        RegisteredPlayer registeredPlayer = stubExistingPlayer("oldPassword");
+        stubSuccessfulLoginArtifacts();
         authCache.addAuthorizedPlayer(playerUuid, CachedAuthUser.fromRegisteredPlayer(registeredPlayer, false));
         authCache.startSession(playerUuid, TEST_PLAYER_NAME, TEST_IP);
 
@@ -388,12 +384,9 @@ class CommandFlowFixesTest {
 
     @Test
     void testLoginCommand_WhenPostAuthFlowFails_DoesNotSendSuccess() {
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(
-                        createRegisteredPlayer(TEST_PLAYER_NAME, playerUuid, hash("secret123")))));
+        stubExistingPlayer("secret123");
         databaseManager.enqueueSavePlayerResult(DatabaseManager.DbResult.success(true));
-        databaseManager.setPremiumResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.databaseError("premium lookup failed")));
+        stubPremiumLookupFailure();
 
         LoginCommand command = new LoginCommand(inlineContext);
         command.execute(invocation(player, "secret123"));
@@ -408,11 +401,9 @@ class CommandFlowFixesTest {
 
     @Test
     void testRegisterCommand_WhenPostAuthFlowFails_DoesNotSendSuccess() {
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
+        stubMissingPlayer();
         databaseManager.enqueueRegistrationResult(DatabaseManager.DbResult.success(true));
-        databaseManager.setPremiumResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.databaseError("premium lookup failed")));
+        stubPremiumLookupFailure();
 
         RegisterCommand command = new RegisterCommand(inlineContext);
         command.execute(invocation(player, "secret123", "secret123"));
@@ -491,8 +482,7 @@ class CommandFlowFixesTest {
         // "feature disabled". exceedsIpRegistrationLimit must agree, otherwise disabling the
         // limit blocks every registration on the proxy.
         settings.setIpLimitRegistrationsForTesting(0);
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
+        stubMissingPlayer();
         databaseManager.setRegistrationCount(CompletableFuture.completedFuture(0L));
         // DUPLICATE stops the flow right after the persist attempt, so the assertion isolates
         // the IP gate without dragging PostAuthFlow's collaborators into this test.
@@ -512,8 +502,7 @@ class CommandFlowFixesTest {
     @Test
     void testRegisterCommand_IpLimitPositive_StillEnforcedAtThreshold() {
         settings.setIpLimitRegistrationsForTesting(3);
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
+        stubMissingPlayer();
         databaseManager.setRegistrationCount(CompletableFuture.completedFuture(3L));
 
         new RegisterCommand(inlineContext).execute(invocation(player, "secret123", "secret123"));
@@ -526,8 +515,7 @@ class CommandFlowFixesTest {
 
     @Test
     void testRegisterCommand_ConcurrentNicknameOwnerCreated_ShowsAlreadyRegistered() {
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
+        stubMissingPlayer();
         databaseManager.enqueueRegistrationResult(DatabaseManager.DbResult.success(false));
 
         RegisterCommand command = new RegisterCommand(inlineContext);
@@ -623,8 +611,7 @@ class CommandFlowFixesTest {
 
     @Test
     void testRegisterCommand_CommitOutcomeUnknown_ShowsConservativeMessageAndNoSuccess() {
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
+        stubMissingPlayer();
         databaseManager.enqueueRegistrationOutcome(
                 DatabaseManager.DbResult.success(
                         DatabaseManager.RegistrationResult.COMMIT_UNKNOWN));
@@ -643,8 +630,7 @@ class CommandFlowFixesTest {
 
     @Test
     void testRegisterCommand_TimeoutCancelledTransaction_DoesNotRunPostAuthFlow() {
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
+        stubMissingPlayer();
         databaseManager.enqueueRegistrationOutcome(
                 DatabaseManager.DbResult.success(DatabaseManager.RegistrationResult.CANCELLED));
 
@@ -663,12 +649,8 @@ class CommandFlowFixesTest {
         // isPlayerAuthorized alone and replied "already logged in" while ServerPreConnectEvent
         // blocked the backend (no active session). The fix makes the "already logged in"
         // short-circuit require BOTH authorization AND an active session.
-        RegisteredPlayer registeredPlayer = createRegisteredPlayer(TEST_PLAYER_NAME, playerUuid, hash("secret123"));
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(registeredPlayer)));
-        databaseManager.enqueueSavePlayerResult(DatabaseManager.DbResult.success(true));
-        databaseManager.setPremiumResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(false)));
+        RegisteredPlayer registeredPlayer = stubExistingPlayer("secret123");
+        stubSuccessfulLoginArtifacts();
 
         // Authorized in cache, but NO active session (simulates TTL/eviction-driven expiry).
         authCache.addAuthorizedPlayer(playerUuid, CachedAuthUser.fromRegisteredPlayer(registeredPlayer, false));
@@ -704,15 +686,9 @@ class CommandFlowFixesTest {
     void testLoginCommand_ClientLocalePolish_UsesPolishSuccessMessage() throws Exception {
         // Issue #88: command results must follow the client locale like auth prompts already do.
         when(player.getEffectiveLocale()).thenReturn(Locale.forLanguageTag("pl-PL"));
-        RegisteredPlayer registeredPlayer = createRegisteredPlayer(
-                TEST_PLAYER_NAME, playerUuid, hash("secret123"));
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(registeredPlayer)));
-        databaseManager.enqueueSavePlayerResult(DatabaseManager.DbResult.success(true));
-        databaseManager.setPremiumResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(false)));
-        when(connectionManager.transferToBackend(player)).thenReturn(true);
-        injectAuthTimeoutScheduler();
+        RegisteredPlayer registeredPlayer = stubExistingPlayer("secret123");
+        stubSuccessfulLoginArtifacts();
+        stubSuccessfulPostAuth();
 
         new LoginCommand(inlineContext).execute(invocation(player, "secret123"));
 
@@ -727,9 +703,7 @@ class CommandFlowFixesTest {
     void testLoginCommand_AuthorizedAndSessionActive_ShortCircuitsToAlreadyLogged() {
         // Counter-regression: when BOTH authorization and session are valid, /login must
         // still short-circuit. The fix must not weaken the normal "already logged in" path.
-        RegisteredPlayer registeredPlayer = createRegisteredPlayer(TEST_PLAYER_NAME, playerUuid, hash("secret123"));
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(registeredPlayer)));
+        RegisteredPlayer registeredPlayer = stubExistingPlayer("secret123");
 
         authCache.addAuthorizedPlayer(playerUuid, CachedAuthUser.fromRegisteredPlayer(registeredPlayer, false));
         authCache.startSession(playerUuid, TEST_PLAYER_NAME, TEST_IP);
@@ -748,10 +722,7 @@ class CommandFlowFixesTest {
         // A client can close the socket while BCrypt runs. The failure counters must be
         // updated before the connection-currency check, otherwise such a client gets
         // unlimited unthrottled guesses.
-        RegisteredPlayer registeredPlayer = createRegisteredPlayer(
-                TEST_PLAYER_NAME, playerUuid, hash("secret123"));
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(registeredPlayer)));
+        RegisteredPlayer registeredPlayer = stubExistingPlayer("secret123");
         AuthCache authCacheSpy = spy(authCache);
         RetiringAfterPasswordVerificationContext context =
                 new RetiringAfterPasswordVerificationContext(
@@ -768,11 +739,8 @@ class CommandFlowFixesTest {
 
     @Test
     void testLoginCommand_TotpAccount_PasswordOnlyAttempt_DoesNotPersistLoginData() throws Exception {
-        RegisteredPlayer registeredPlayer = createRegisteredPlayer(
-                TEST_PLAYER_NAME, playerUuid, hash("secret123"));
+        RegisteredPlayer registeredPlayer = stubExistingPlayer("secret123");
         registeredPlayer.setTotpToken("JBSWY3DPEHPK3PXP");
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(registeredPlayer)));
         setPluginField("pendingTotpStore",
                 new net.rafalohaki.veloauth.auth.totp.PendingTotpStore(
                         java.time.Duration.ofMinutes(5), null));
@@ -823,11 +791,8 @@ class CommandFlowFixesTest {
     @Test
     void twoFactorDisable_SaveKeepsPlayerAuthorized() throws Exception {
         String secret = "JBSWY3DPEHPK3PXP";
-        RegisteredPlayer registeredPlayer = createRegisteredPlayer(
-                TEST_PLAYER_NAME, playerUuid, hash("secret123"));
+        RegisteredPlayer registeredPlayer = stubExistingPlayer("secret123");
         registeredPlayer.setTotpToken(secret);
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(registeredPlayer)));
         authCache.addAuthorizedPlayer(
                 playerUuid, CachedAuthUser.fromRegisteredPlayer(registeredPlayer, false));
         net.rafalohaki.veloauth.auth.totp.TotpService totpService =
@@ -877,7 +842,7 @@ class CommandFlowFixesTest {
     @Test
     void testPostAuthFlow_DoesNotPersistResolverSourcedPremiumUuidFromOfflinePath() throws Exception {
         UUID premiumUuid = UUID.randomUUID();
-        RegisteredPlayer registeredPlayer = createRegisteredPlayer(TEST_PLAYER_NAME, playerUuid, hash("secret123"));
+        RegisteredPlayer registeredPlayer = stubExistingPlayer("secret123");
         AuthenticationContext authContext = new AuthenticationContext(
                 player,
                 TEST_PLAYER_NAME,
@@ -886,13 +851,8 @@ class CommandFlowFixesTest {
                 plugin.getConnectionLifecycleRegistry().capture(player)
         );
 
-        authCache.addPremiumPlayer(TEST_PLAYER_NAME, premiumUuid);
-        databaseManager.setPremiumResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(true)));
-        databaseManager.setSavePremiumUuidResult(
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.databaseError("must not be called")));
-        when(connectionManager.transferToBackend(player)).thenReturn(true);
-        injectAuthTimeoutScheduler();
+        stubPostAuthPremiumLookup(premiumUuid);
+        stubSuccessfulPostAuth();
 
         boolean result = PostAuthFlow.execute(inlineContext, authContext, registeredPlayer, "logged in");
 
@@ -911,7 +871,7 @@ class CommandFlowFixesTest {
     void testPostAuthFlow_PreservesStoredVerifiedPremiumUuidInCache() throws Exception {
         UUID storedPremiumUuid = UUID.randomUUID();
         UUID resolverPremiumUuid = UUID.randomUUID();
-        RegisteredPlayer registeredPlayer = createRegisteredPlayer(TEST_PLAYER_NAME, playerUuid, hash("secret123"));
+        RegisteredPlayer registeredPlayer = stubExistingPlayer("secret123");
         registeredPlayer.setPremiumUuid(storedPremiumUuid.toString());
         AuthenticationContext authContext = new AuthenticationContext(
                 player,
@@ -921,13 +881,8 @@ class CommandFlowFixesTest {
                 plugin.getConnectionLifecycleRegistry().capture(player)
         );
 
-        authCache.addPremiumPlayer(TEST_PLAYER_NAME, resolverPremiumUuid);
-        databaseManager.setPremiumResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(true)));
-        databaseManager.setSavePremiumUuidResult(
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.databaseError("must not be called")));
-        when(connectionManager.transferToBackend(player)).thenReturn(true);
-        injectAuthTimeoutScheduler();
+        stubPostAuthPremiumLookup(resolverPremiumUuid);
+        stubSuccessfulPostAuth();
 
         boolean result = PostAuthFlow.execute(inlineContext, authContext, registeredPlayer, "logged in");
 
@@ -938,6 +893,43 @@ class CommandFlowFixesTest {
         verify(connectionManager).transferToBackend(player);
         assertFalse(databaseManager.wasSavePremiumUuidCalled(),
                 "Preserving stored AUTH.PREMIUMUUID must not trigger a new premium UUID sync");
+    }
+
+    private RegisteredPlayer stubExistingPlayer(String password) {
+        RegisteredPlayer registeredPlayer = createRegisteredPlayer(
+                TEST_PLAYER_NAME, playerUuid, hash(password));
+        databaseManager.setFindResult(TEST_PLAYER_NAME,
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(registeredPlayer)));
+        return registeredPlayer;
+    }
+
+    private void stubMissingPlayer() {
+        databaseManager.setFindResult(TEST_PLAYER_NAME,
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
+    }
+
+    private void stubPremiumLookupFailure() {
+        databaseManager.setPremiumResult(TEST_PLAYER_NAME,
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.databaseError("premium lookup failed")));
+    }
+
+    private void stubSuccessfulLoginArtifacts() {
+        databaseManager.enqueueSavePlayerResult(DatabaseManager.DbResult.success(true));
+        databaseManager.setPremiumResult(TEST_PLAYER_NAME,
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(false)));
+    }
+
+    private void stubSuccessfulPostAuth() throws Exception {
+        when(connectionManager.transferToBackend(player)).thenReturn(true);
+        injectAuthTimeoutScheduler();
+    }
+
+    private void stubPostAuthPremiumLookup(UUID premiumUuid) {
+        authCache.addPremiumPlayer(TEST_PLAYER_NAME, premiumUuid);
+        databaseManager.setPremiumResult(TEST_PLAYER_NAME,
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(true)));
+        databaseManager.setSavePremiumUuidResult(
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.databaseError("must not be called")));
     }
 
     private void injectAuthTimeoutScheduler() throws Exception {

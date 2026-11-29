@@ -44,40 +44,21 @@ class TwoFactorCommandSecurityTest {
     void qr_existingEnrollment_neverRedisplaysStoredSecret() {
         String storedSecret = "JBSWY3DPEHPK3PXP";
         UUID uuid = UUID.randomUUID();
-        Player player = mock(Player.class);
-        when(player.getUniqueId()).thenReturn(uuid);
-        when(player.getUsername()).thenReturn("ProtectedPlayer");
-        when(player.getRemoteAddress()).thenReturn(new InetSocketAddress("192.0.2.60", 25565));
+        Player player = player(uuid, "ProtectedPlayer", "192.0.2.60");
 
-        RegisteredPlayer registeredPlayer = new RegisteredPlayer();
-        registeredPlayer.setNickname("ProtectedPlayer");
-        registeredPlayer.setUuid(uuid.toString());
-        registeredPlayer.setTotpToken(storedSecret);
+        RegisteredPlayer registeredPlayer = totpRow("ProtectedPlayer", uuid, storedSecret);
 
-        Messages messages = new Messages();
-        messages.setLanguage("en");
-        Settings settings = mock(Settings.class);
-        when(settings.getTwoFactorSettings()).thenReturn(new Settings.TwoFactorSettings());
-        AuthCache authCache = mock(AuthCache.class);
-        when(authCache.isPlayerAuthorized(uuid, "192.0.2.60")).thenReturn(true);
-        CommandContext context = mock(CommandContext.class);
-        when(context.messages()).thenReturn(messages);
-        when(context.settings()).thenReturn(settings);
+        Messages messages = englishMessages();
+        Settings settings = twoFactorSettings();
+        AuthCache authCache = authorizedCache(uuid, "192.0.2.60");
+        CommandContext context = baseContext(messages, settings, authCache);
         when(context.playerComponent(
                 any(Player.class), anyString(), any(NamedTextColor.class)))
                 .thenAnswer(invocation -> messages.component(
                         invocation.getArgument(1, String.class),
                         invocation.getArgument(2, NamedTextColor.class)));
-        when(context.authCache()).thenReturn(authCache);
         ConnectionLifecycleRegistry.Operation operation = allowConnection(context, player);
-        org.mockito.Mockito.doAnswer(invocation -> {
-            invocation.getArgument(2, Runnable.class).run();
-            return null;
-        }).when(context).runAsyncCommand(
-                any(Player.class),
-                any(ConnectionLifecycleRegistry.Operation.class),
-                any(Runnable.class),
-                anyString());
+        runAsyncInline(context);
         java.net.InetAddress playerAddress = player.getRemoteAddress().getAddress();
         when(context.validateAndAuthenticatePlayer(player, "2fa qr", operation))
                 .thenReturn(new AuthenticationContext(
@@ -103,50 +84,31 @@ class TwoFactorCommandSecurityTest {
         String nickname = "ProtectedPlayer";
         String storedSecret = "JBSWY3DPEHPK3PXP";
         UUID uuid = UUID.randomUUID();
-        Player player = mock(Player.class);
-        InetSocketAddress remoteAddress = new InetSocketAddress("192.0.2.61", 25565);
-        when(player.getUniqueId()).thenReturn(uuid);
-        when(player.getUsername()).thenReturn(nickname);
-        when(player.getRemoteAddress()).thenReturn(remoteAddress);
+        Player player = player(uuid, nickname, "192.0.2.61");
 
-        RegisteredPlayer registeredPlayer = new RegisteredPlayer();
-        registeredPlayer.setNickname(nickname);
-        registeredPlayer.setUuid(uuid.toString());
-        registeredPlayer.setTotpToken(storedSecret);
-        Messages messages = new Messages();
-        messages.setLanguage("en");
-        Settings settings = mock(Settings.class);
-        when(settings.getTwoFactorSettings()).thenReturn(new Settings.TwoFactorSettings());
-        AuthCache authCache = mock(AuthCache.class);
-        when(authCache.isPlayerAuthorized(uuid, "192.0.2.61")).thenReturn(true);
+        RegisteredPlayer registeredPlayer = totpRow(nickname, uuid, storedSecret);
+        Messages messages = englishMessages();
+        Settings settings = twoFactorSettings();
+        AuthCache authCache = authorizedCache(uuid, "192.0.2.61");
         TotpService totpService = mock(TotpService.class);
         when(totpService.matchedWindow(storedSecret, "000000"))
                 .thenReturn(TotpService.NO_WINDOW_MATCH);
 
-        CommandContext context = mock(CommandContext.class);
-        when(context.messages()).thenReturn(messages);
-        when(context.settings()).thenReturn(settings);
-        when(context.authCache()).thenReturn(authCache);
+        CommandContext context = baseContext(messages, settings, authCache);
         when(context.totpService()).thenReturn(totpService);
         ConnectionLifecycleRegistry.Operation operation = allowConnection(context, player);
-        org.mockito.Mockito.doAnswer(invocation -> {
-            invocation.getArgument(2, Runnable.class).run();
-            return null;
-        }).when(context).runAsyncCommand(
-                any(Player.class),
-                any(ConnectionLifecycleRegistry.Operation.class),
-                any(Runnable.class),
-                anyString());
+        runAsyncInline(context);
+        InetAddress playerAddress = player.getRemoteAddress().getAddress();
         when(context.validateAndAuthenticatePlayer(player, "2fa disable", operation))
                 .thenReturn(new AuthenticationContext(
-                        player, nickname, remoteAddress.getAddress(), registeredPlayer, operation));
+                        player, nickname, playerAddress, registeredPlayer, operation));
         SimpleCommand.Invocation invocation = mock(SimpleCommand.Invocation.class);
         when(invocation.source()).thenReturn(player);
         when(invocation.arguments()).thenReturn(new String[]{"disable", "000000"});
 
         new TwoFactorCommand(context).execute(invocation);
 
-        verify(authCache).registerFailedLogin(remoteAddress.getAddress(), nickname);
+        verify(authCache).registerFailedLogin(player.getRemoteAddress().getAddress(), nickname);
     }
 
     @Test
@@ -209,6 +171,51 @@ class TwoFactorCommandSecurityTest {
         assertEquals("KRSXG5CTMVRXEZLU", pending.getValue().newSecret());
         assertTrue(sentText(player).stream().anyMatch(line -> line.contains("2FA Setup")));
         verify(databaseManager, never()).savePlayerKeepingSession(any());
+    }
+
+    private static Messages englishMessages() {
+        Messages messages = new Messages();
+        messages.setLanguage("en");
+        return messages;
+    }
+
+    private static Settings twoFactorSettings() {
+        Settings settings = mock(Settings.class);
+        when(settings.getTwoFactorSettings()).thenReturn(new Settings.TwoFactorSettings());
+        return settings;
+    }
+
+    private static AuthCache authorizedCache(UUID uuid, String ip) {
+        AuthCache authCache = mock(AuthCache.class);
+        when(authCache.isPlayerAuthorized(uuid, ip)).thenReturn(true);
+        return authCache;
+    }
+
+    private static CommandContext baseContext(Messages messages, Settings settings, AuthCache authCache) {
+        CommandContext context = mock(CommandContext.class);
+        when(context.messages()).thenReturn(messages);
+        when(context.settings()).thenReturn(settings);
+        when(context.authCache()).thenReturn(authCache);
+        return context;
+    }
+
+    private static RegisteredPlayer totpRow(String nickname, UUID uuid, String secret) {
+        RegisteredPlayer row = new RegisteredPlayer();
+        row.setNickname(nickname);
+        row.setUuid(uuid.toString());
+        row.setTotpToken(secret);
+        return row;
+    }
+
+    private static void runAsyncInline(CommandContext context) {
+        org.mockito.Mockito.doAnswer(invocation -> {
+            invocation.getArgument(2, Runnable.class).run();
+            return null;
+        }).when(context).runAsyncCommand(
+                any(Player.class),
+                any(ConnectionLifecycleRegistry.Operation.class),
+                any(Runnable.class),
+                anyString());
     }
 
     private ConnectionLifecycleRegistry.Operation allowConnection(

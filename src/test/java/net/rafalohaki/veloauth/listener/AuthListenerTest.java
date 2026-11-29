@@ -13,6 +13,7 @@ import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
 import com.velocitypowered.api.proxy.server.ServerInfo;
+import com.velocitypowered.api.proxy.server.ServerPing;
 import com.velocitypowered.api.util.GameProfile;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
@@ -325,17 +326,11 @@ class AuthListenerTest {
     @Test
     void testOnServerPreConnect_firstConnectionShouldUsePreviousServerInsteadOfCurrentServer() {
         UUID playerUuid = UUID.randomUUID();
-        Player player = org.mockito.Mockito.mock(Player.class);
-        RegisteredServer backendServer = org.mockito.Mockito.mock(RegisteredServer.class);
-        RegisteredServer authServer = org.mockito.Mockito.mock(RegisteredServer.class);
+        Player player = player(playerUuid, "RoutingPlayer");
+        RegisteredServer backendServer = server("backend", 25566);
+        RegisteredServer authServer = server("auth", 25565);
 
-        when(player.getUsername()).thenReturn("RoutingPlayer");
-        when(player.getUniqueId()).thenReturn(playerUuid);
         when(player.isOnlineMode()).thenReturn(true);
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
         when(proxyServer.getServer("auth")).thenReturn(Optional.of(authServer));
 
         activateConnection(player);
@@ -352,14 +347,10 @@ class AuthListenerTest {
     @Test
     void onServerPreConnect_premiumBypassEnabled_allowsOriginalBackendWithoutTransferState() {
         UUID playerUuid = UUID.randomUUID();
-        Player player = org.mockito.Mockito.mock(Player.class);
-        RegisteredServer backendServer = org.mockito.Mockito.mock(RegisteredServer.class);
+        Player player = player(playerUuid, "VerifiedPremium");
+        RegisteredServer backendServer = server("backend", 25566);
         when(settings.isPremiumBypassAuthServerEnabled()).thenReturn(true);
-        when(player.getUsername()).thenReturn("VerifiedPremium");
-        when(player.getUniqueId()).thenReturn(playerUuid);
         when(player.isOnlineMode()).thenReturn(true);
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
         activateConnection(player);
         ServerPreConnectEvent event = new ServerPreConnectEvent(player, backendServer);
 
@@ -375,17 +366,11 @@ class AuthListenerTest {
     @Test
     void onServerPreConnect_premiumBypassEnabled_offlinePlayerStillUsesAuthServer() {
         UUID playerUuid = UUID.randomUUID();
-        Player player = org.mockito.Mockito.mock(Player.class);
-        RegisteredServer backendServer = org.mockito.Mockito.mock(RegisteredServer.class);
-        RegisteredServer authServer = org.mockito.Mockito.mock(RegisteredServer.class);
+        Player player = player(playerUuid, "OfflinePlayer");
+        RegisteredServer backendServer = server("backend", 25566);
+        RegisteredServer authServer = server("auth", 25565);
         when(settings.isPremiumBypassAuthServerEnabled()).thenReturn(true);
-        when(player.getUsername()).thenReturn("OfflinePlayer");
-        when(player.getUniqueId()).thenReturn(playerUuid);
         when(player.isOnlineMode()).thenReturn(false);
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
         when(proxyServer.getServer("auth")).thenReturn(Optional.of(authServer));
         activateConnection(player);
         ServerPreConnectEvent event = new ServerPreConnectEvent(player, backendServer);
@@ -399,18 +384,11 @@ class AuthListenerTest {
 
     @Test
     void onServerPreConnect_premiumBypassEnabled_initialAuthTargetSelectsBackendAsync() {
-        Player player = org.mockito.Mockito.mock(Player.class);
-        RegisteredServer authServer = org.mockito.Mockito.mock(RegisteredServer.class);
-        RegisteredServer backendServer = org.mockito.Mockito.mock(RegisteredServer.class);
+        Player player = activePlayer(UUID.randomUUID(), "PremiumAuthTarget");
+        RegisteredServer authServer = server("auth", 25565);
+        RegisteredServer backendServer = server("backend", 25566);
         when(settings.isPremiumBypassAuthServerEnabled()).thenReturn(true);
-        when(player.getUsername()).thenReturn("PremiumAuthTarget");
-        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
         when(player.isOnlineMode()).thenReturn(true);
-        when(player.isActive()).thenReturn(true);
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
         when(connectionManager.findAvailableBackendServerForInitialConnectionAsync(player))
                 .thenReturn(CompletableFuture.completedFuture(Optional.of(backendServer)));
         activateConnection(player);
@@ -427,15 +405,10 @@ class AuthListenerTest {
 
     @Test
     void onServerPreConnect_premiumBypassEnabled_withoutAvailableBackendDisconnectsWithLocalizedReason() {
-        Player player = org.mockito.Mockito.mock(Player.class);
-        RegisteredServer authServer = org.mockito.Mockito.mock(RegisteredServer.class);
+        Player player = activePlayer(UUID.randomUUID(), "PremiumWithoutBackend");
+        RegisteredServer authServer = server("auth", 25565);
         when(settings.isPremiumBypassAuthServerEnabled()).thenReturn(true);
-        when(player.getUsername()).thenReturn("PremiumWithoutBackend");
-        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
         when(player.isOnlineMode()).thenReturn(true);
-        when(player.isActive()).thenReturn(true);
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
         when(connectionManager.findAvailableBackendServerForInitialConnectionAsync(player))
                 .thenReturn(CompletableFuture.completedFuture(Optional.empty()));
         activateConnection(player);
@@ -451,20 +424,13 @@ class AuthListenerTest {
 
     @Test
     void onServerPreConnect_premiumBypassRevokedWhileSelectingBackend_disconnectsInsteadOfParking() {
-        Player player = mock(Player.class);
-        RegisteredServer authServer = mock(RegisteredServer.class);
-        RegisteredServer backendServer = mock(RegisteredServer.class);
+        Player player = activePlayer(UUID.randomUUID(), "PremiumBypassRevokedWhileSelecting");
+        RegisteredServer authServer = server("auth", 25565);
+        RegisteredServer backendServer = server("backend", 25566);
         CompletableFuture<Optional<RegisteredServer>> pendingBackend = new CompletableFuture<>();
         when(settings.isPremiumBypassAuthServerEnabled()).thenReturn(true);
-        when(player.getUsername()).thenReturn("PremiumBypassRevokedWhileSelecting");
-        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
         // Verified when the bypass starts, no longer verified when the selection completes.
         when(player.isOnlineMode()).thenReturn(true, false);
-        when(player.isActive()).thenReturn(true);
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
         when(connectionManager.findAvailableBackendServerForInitialConnectionAsync(player))
                 .thenReturn(pendingBackend);
         activateConnection(player);
@@ -481,15 +447,10 @@ class AuthListenerTest {
 
     @Test
     void onServerPreConnect_premiumBypassEnabled_backendSelectionFailureDeniesFailSecure() {
-        Player player = org.mockito.Mockito.mock(Player.class);
-        RegisteredServer authServer = org.mockito.Mockito.mock(RegisteredServer.class);
+        Player player = activePlayer(UUID.randomUUID(), "PremiumSelectionFailure");
+        RegisteredServer authServer = server("auth", 25565);
         when(settings.isPremiumBypassAuthServerEnabled()).thenReturn(true);
-        when(player.getUsername()).thenReturn("PremiumSelectionFailure");
-        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
         when(player.isOnlineMode()).thenReturn(true);
-        when(player.isActive()).thenReturn(true);
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
         when(connectionManager.findAvailableBackendServerForInitialConnectionAsync(player))
                 .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("selection failed")));
         activateConnection(player);
@@ -505,19 +466,12 @@ class AuthListenerTest {
 
     @Test
     void onServerPreConnect_premiumBypassReloadedWhileSelectingBackendUsesCapturedGeneration() {
-        Player player = org.mockito.Mockito.mock(Player.class);
-        RegisteredServer authServer = org.mockito.Mockito.mock(RegisteredServer.class);
-        RegisteredServer backendServer = org.mockito.Mockito.mock(RegisteredServer.class);
+        Player player = activePlayer(UUID.randomUUID(), "PremiumBypassRevoked");
+        RegisteredServer authServer = server("auth", 25565);
+        RegisteredServer backendServer = server("backend", 25566);
         CompletableFuture<Optional<RegisteredServer>> pendingBackend = new CompletableFuture<>();
         when(settings.isPremiumBypassAuthServerEnabled()).thenReturn(true, false);
-        when(player.getUsername()).thenReturn("PremiumBypassRevoked");
-        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
         when(player.isOnlineMode()).thenReturn(true);
-        when(player.isActive()).thenReturn(true);
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
         when(connectionManager.findAvailableBackendServerForInitialConnectionAsync(player))
                 .thenReturn(pendingBackend);
         activateConnection(player);
@@ -534,13 +488,8 @@ class AuthListenerTest {
 
     @Test
     void testOnServerPreConnect_firstConnectionToAuthServerShouldBeAllowedWithoutForcedHostTarget() {
-        Player player = org.mockito.Mockito.mock(Player.class);
-        RegisteredServer authServer = org.mockito.Mockito.mock(RegisteredServer.class);
-
-        when(player.getUsername()).thenReturn("AuthRoutingPlayer");
-        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
+        Player player = player(UUID.randomUUID(), "AuthRoutingPlayer");
+        RegisteredServer authServer = server("auth", 25565);
 
         activateConnection(player);
         ServerPreConnectEvent event = new ServerPreConnectEvent(player, authServer);
@@ -555,12 +504,8 @@ class AuthListenerTest {
 
     @Test
     void onServerPreConnect_embeddedPreparationFailure_ShouldDenyFailSecure() {
-        Player player = org.mockito.Mockito.mock(Player.class);
-        RegisteredServer authServer = org.mockito.Mockito.mock(RegisteredServer.class);
-        when(player.getUsername()).thenReturn("RejectedEmbeddedPlayer");
-        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
+        Player player = player(UUID.randomUUID(), "RejectedEmbeddedPlayer");
+        RegisteredServer authServer = server("auth", 25565);
         when(connectionManager.prepareAuthServerConnection(player)).thenReturn(false);
         activateConnection(player);
         ServerPreConnectEvent event = new ServerPreConnectEvent(player, authServer);
@@ -575,17 +520,10 @@ class AuthListenerTest {
 
     @Test
     void onServerPreConnect_floodgateConfirmedUuid_bypassesAuthServer() {
-        UUID bedrockUuid = UUID.randomUUID();
-        FloodgateApi.install(".", Set.of(bedrockUuid), List.of());
-        when(settings.isFloodgateIntegrationEnabled()).thenReturn(true);
-        when(settings.isFloodgateBypassAuthServerEnabled()).thenReturn(true);
+        UUID bedrockUuid = installFloodgateBypass();
 
-        Player player = org.mockito.Mockito.mock(Player.class);
-        when(player.getUsername()).thenReturn(".BedrockUser");
-        when(player.getUniqueId()).thenReturn(bedrockUuid);
-        RegisteredServer backendServer = org.mockito.Mockito.mock(RegisteredServer.class);
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
+        Player player = player(bedrockUuid, ".BedrockUser");
+        RegisteredServer backendServer = server("backend", 25566);
         activateConnection(player);
         ServerPreConnectEvent event = new ServerPreConnectEvent(player, backendServer);
 
@@ -598,21 +536,11 @@ class AuthListenerTest {
 
     @Test
     void onServerPreConnect_floodgateConfirmedUuid_initialAuthTargetSelectsBackendAsync() {
-        UUID bedrockUuid = UUID.randomUUID();
-        FloodgateApi.install(".", Set.of(bedrockUuid), List.of());
-        when(settings.isFloodgateIntegrationEnabled()).thenReturn(true);
-        when(settings.isFloodgateBypassAuthServerEnabled()).thenReturn(true);
+        UUID bedrockUuid = installFloodgateBypass();
 
-        Player player = org.mockito.Mockito.mock(Player.class);
-        RegisteredServer authServer = org.mockito.Mockito.mock(RegisteredServer.class);
-        RegisteredServer backendServer = org.mockito.Mockito.mock(RegisteredServer.class);
-        when(player.getUsername()).thenReturn(".BedrockAuthTarget");
-        when(player.getUniqueId()).thenReturn(bedrockUuid);
-        when(player.isActive()).thenReturn(true);
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
+        Player player = activePlayer(bedrockUuid, ".BedrockAuthTarget");
+        RegisteredServer authServer = server("auth", 25565);
+        RegisteredServer backendServer = server("backend", 25566);
         when(connectionManager.findAvailableBackendServerForInitialConnectionAsync(player))
                 .thenReturn(CompletableFuture.completedFuture(Optional.of(backendServer)));
         activateConnection(player);
@@ -628,18 +556,10 @@ class AuthListenerTest {
 
     @Test
     void onServerPreConnect_floodgateConfirmedUuid_withoutAvailableBackendDisconnectsWithLocalizedReason() {
-        UUID bedrockUuid = UUID.randomUUID();
-        FloodgateApi.install(".", Set.of(bedrockUuid), List.of());
-        when(settings.isFloodgateIntegrationEnabled()).thenReturn(true);
-        when(settings.isFloodgateBypassAuthServerEnabled()).thenReturn(true);
+        UUID bedrockUuid = installFloodgateBypass();
 
-        Player player = mock(Player.class);
-        RegisteredServer authServer = org.mockito.Mockito.mock(RegisteredServer.class);
-        when(player.getUsername()).thenReturn(".BedrockWithoutBackend");
-        when(player.getUniqueId()).thenReturn(bedrockUuid);
-        when(player.isActive()).thenReturn(true);
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
+        Player player = activePlayer(bedrockUuid, ".BedrockWithoutBackend");
+        RegisteredServer authServer = server("auth", 25565);
         when(connectionManager.findAvailableBackendServerForInitialConnectionAsync(player))
                 .thenReturn(CompletableFuture.completedFuture(Optional.empty()));
         activateConnection(player);
@@ -660,15 +580,9 @@ class AuthListenerTest {
         when(settings.isFloodgateIntegrationEnabled()).thenReturn(true);
         when(settings.isFloodgateBypassAuthServerEnabled()).thenReturn(true);
 
-        Player player = org.mockito.Mockito.mock(Player.class);
-        when(player.getUsername()).thenReturn(".Pretender");
-        when(player.getUniqueId()).thenReturn(unverifiedUuid);
-        RegisteredServer backendServer = org.mockito.Mockito.mock(RegisteredServer.class);
-        RegisteredServer authServer = mock(RegisteredServer.class);
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
+        Player player = player(unverifiedUuid, ".Pretender");
+        RegisteredServer backendServer = server("backend", 25566);
+        RegisteredServer authServer = server("auth", 25565);
         when(proxyServer.getServer("auth")).thenReturn(Optional.of(authServer));
         activateConnection(player);
         ServerPreConnectEvent event = new ServerPreConnectEvent(player, backendServer);
@@ -687,12 +601,8 @@ class AuthListenerTest {
         UUID playerUuid = UUID.randomUUID();
         String playerIp = "192.0.2.42";
 
-        Player player = org.mockito.Mockito.mock(Player.class);
-        when(player.getUsername()).thenReturn(username);
-        when(player.getUniqueId()).thenReturn(playerUuid);
+        Player player = activePlayer(playerUuid, username, playerIp);
         when(player.isOnlineMode()).thenReturn(false);
-        when(player.isActive()).thenReturn(true);
-        when(player.getRemoteAddress()).thenReturn(new InetSocketAddress(playerIp, 25565));
 
         RegisteredPlayer storedPlayer = new RegisteredPlayer();
         storedPlayer.setNickname(username);
@@ -702,12 +612,8 @@ class AuthListenerTest {
         when(authCache.isPlayerAuthorized(playerUuid, playerIp)).thenReturn(true);
         when(authCache.hasActiveSession(playerUuid, username, playerIp)).thenReturn(true);
 
-        RegisteredServer backendServer = org.mockito.Mockito.mock(RegisteredServer.class);
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        RegisteredServer previousServer = org.mockito.Mockito.mock(RegisteredServer.class);
-        when(previousServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
+        RegisteredServer backendServer = server("backend", 25566);
+        RegisteredServer previousServer = server("auth", 25565);
 
         activateConnection(player);
         ServerPreConnectEvent event = new ServerPreConnectEvent(player, backendServer, previousServer);
@@ -726,9 +632,7 @@ class AuthListenerTest {
     void onDisconnect_CurrentLogoutOwner_InvalidatesSessionAndPendingTwoFactor(
             PendingTotpState.Kind pendingKind) throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Player player = org.mockito.Mockito.mock(Player.class);
-        when(player.getUniqueId()).thenReturn(playerUuid);
-        when(player.getUsername()).thenReturn("DisconnectedPlayer");
+        Player player = player(playerUuid, "DisconnectedPlayer");
         PendingTotpStore pendingTotpStore = new PendingTotpStore(Duration.ofMinutes(5), null);
         PendingTotpState pendingState = pendingKind == PendingTotpState.Kind.LOGIN
                 ? PendingTotpState.forLogin(
@@ -759,9 +663,7 @@ class AuthListenerTest {
     void onDisconnect_TransferCleanupFailure_StillCancelsTimeoutAndRetiresOwner()
             throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Player player = org.mockito.Mockito.mock(Player.class);
-        when(player.getUniqueId()).thenReturn(playerUuid);
-        when(player.getUsername()).thenReturn("CleanupFailurePlayer");
+        Player player = player(playerUuid, "CleanupFailurePlayer");
         AuthTimeoutScheduler timeoutScheduler = org.mockito.Mockito.mock(AuthTimeoutScheduler.class);
         setPluginField("authTimeoutScheduler", timeoutScheduler);
         activateConnection(player);
@@ -781,11 +683,8 @@ class AuthListenerTest {
     @Test
     void onDisconnect_conflictingLogin_doesNotClearActivePlayersUuidState() {
         UUID sharedOfflineUuid = UUID.randomUUID();
-        Player activePlayer = org.mockito.Mockito.mock(Player.class);
-        Player conflictingConnection = org.mockito.Mockito.mock(Player.class);
-        when(activePlayer.getUniqueId()).thenReturn(sharedOfflineUuid);
-        when(conflictingConnection.getUniqueId()).thenReturn(sharedOfflineUuid);
-        when(conflictingConnection.getUsername()).thenReturn("DuplicateName");
+        Player activePlayer = player(sharedOfflineUuid);
+        Player conflictingConnection = player(sharedOfflineUuid, "DuplicateName");
         when(proxyServer.getPlayer(sharedOfflineUuid)).thenReturn(Optional.of(activePlayer));
 
         authListener.onDisconnect(new DisconnectEvent(
@@ -799,16 +698,8 @@ class AuthListenerTest {
     @Test
     void onPostLogin_replacementConnection_publishesNewOwnerBeforeClearingOldOwnerAndRouting() {
         UUID sharedOfflineUuid = UUID.randomUUID();
-        Player oldConnection = org.mockito.Mockito.mock(Player.class);
-        Player replacementConnection = org.mockito.Mockito.mock(Player.class);
-        when(oldConnection.getUniqueId()).thenReturn(sharedOfflineUuid);
-        when(oldConnection.getUsername()).thenReturn("ReconnectPlayer");
-        when(oldConnection.getRemoteAddress()).thenReturn(
-                new InetSocketAddress("192.0.2.70", 25565));
-        when(replacementConnection.getUniqueId()).thenReturn(sharedOfflineUuid);
-        when(replacementConnection.getUsername()).thenReturn("ReconnectPlayer");
-        when(replacementConnection.getRemoteAddress()).thenReturn(
-                new InetSocketAddress("192.0.2.70", 25565));
+        Player oldConnection = player(sharedOfflineUuid, "ReconnectPlayer", "192.0.2.70");
+        Player replacementConnection = player(sharedOfflineUuid, "ReconnectPlayer", "192.0.2.70");
 
         AtomicBoolean delayedDisconnectObservedNewOwner = new AtomicBoolean();
         doAnswer(ignored -> {
@@ -835,11 +726,7 @@ class AuthListenerTest {
     @Test
     void onPostLogin_TransferPublicationFailureRetiresAndDisconnectsReplacement() {
         UUID playerUuid = UUID.randomUUID();
-        Player player = org.mockito.Mockito.mock(Player.class);
-        when(player.getUniqueId()).thenReturn(playerUuid);
-        when(player.getUsername()).thenReturn("FailedPublicationPlayer");
-        when(player.getRemoteAddress()).thenReturn(
-                new InetSocketAddress("192.0.2.76", 25565));
+        Player player = player(playerUuid, "FailedPublicationPlayer", "192.0.2.76");
         org.mockito.Mockito.doThrow(new IllegalStateException("controlled task cancellation failure"))
                 .when(connectionManager).beginTransferSession(player);
 
@@ -859,9 +746,7 @@ class AuthListenerTest {
     void onPostLogin_PremiumConnectionRetiredAfterActivation_DoesNotAuthorizeAfterLogout()
             throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Player player = org.mockito.Mockito.mock(Player.class);
-        when(player.getUniqueId()).thenReturn(playerUuid);
-        when(player.getUsername()).thenReturn("RetiredPremiumPlayer");
+        Player player = player(playerUuid, "RetiredPremiumPlayer");
         when(player.isOnlineMode()).thenReturn(true);
         CountDownLatch addressLookupEntered = new CountDownLatch(1);
         CountDownLatch releaseAddressLookup = new CountDownLatch(1);
@@ -893,9 +778,7 @@ class AuthListenerTest {
     void conflictMessageLookup_CompletesAfterLogout_DoesNotMessageRetiredConnection()
             throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Player player = org.mockito.Mockito.mock(Player.class);
-        when(player.getUniqueId()).thenReturn(playerUuid);
-        when(player.getUsername()).thenReturn("RetiredConflictPlayer");
+        Player player = player(playerUuid, "RetiredConflictPlayer");
         CountDownLatch conflictLookupEntered = new CountDownLatch(1);
         CountDownLatch releaseConflictLookup = new CountDownLatch(1);
         doAnswer(ignored -> {
@@ -922,10 +805,7 @@ class AuthListenerTest {
         Player staleConnection = org.mockito.Mockito.mock(Player.class);
         Player replacementConnection = org.mockito.Mockito.mock(Player.class);
         for (Player connection : List.of(staleConnection, replacementConnection)) {
-            when(connection.getUniqueId()).thenReturn(sharedUuid);
-            when(connection.getUsername()).thenReturn("UuidCheckReplacement");
-            when(connection.getRemoteAddress()).thenReturn(
-                    new InetSocketAddress("192.0.2.78", 25565));
+            stubPlayerIdentity(connection, sharedUuid, "UuidCheckReplacement", "192.0.2.78");
             when(connection.isOnlineMode()).thenReturn(false);
             when(connection.isActive()).thenReturn(true);
         }
@@ -962,20 +842,11 @@ class AuthListenerTest {
     @Test
     void onServerPreConnect_PremiumGenerationReplacedDuringCacheRead_DeniesStaleEvent() {
         UUID sharedUuid = UUID.randomUUID();
-        Player staleConnection = org.mockito.Mockito.mock(Player.class);
-        Player replacementConnection = org.mockito.Mockito.mock(Player.class);
-        when(staleConnection.getUniqueId()).thenReturn(sharedUuid);
-        when(staleConnection.getUsername()).thenReturn("PremiumReplacement");
-        when(staleConnection.getRemoteAddress()).thenReturn(
-                new InetSocketAddress("192.0.2.79", 25565));
+        Player staleConnection = player(sharedUuid, "PremiumReplacement", "192.0.2.79");
         when(staleConnection.isOnlineMode()).thenReturn(true);
-        when(replacementConnection.getUniqueId()).thenReturn(sharedUuid);
-        RegisteredServer backendServer = org.mockito.Mockito.mock(RegisteredServer.class);
-        RegisteredServer authServer = org.mockito.Mockito.mock(RegisteredServer.class);
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
+        Player replacementConnection = player(sharedUuid);
+        RegisteredServer backendServer = server("backend", 25566);
+        RegisteredServer authServer = server("auth", 25565);
         activateConnection(staleConnection);
         when(authCache.isPlayerAuthorized(sharedUuid, "192.0.2.79")).thenAnswer(ignored -> {
             assertNotNull(plugin.getConnectionLifecycleRegistry().activate(
@@ -998,11 +869,7 @@ class AuthListenerTest {
     @Test
     void onServerPreConnect_OfflineUuidCompletionForInactiveOwner_DeniesEvent() {
         UUID playerUuid = UUID.randomUUID();
-        Player player = org.mockito.Mockito.mock(Player.class);
-        when(player.getUniqueId()).thenReturn(playerUuid);
-        when(player.getUsername()).thenReturn("InactiveUuidOwner");
-        when(player.getRemoteAddress()).thenReturn(
-                new InetSocketAddress("192.0.2.80", 25565));
+        Player player = player(playerUuid, "InactiveUuidOwner", "192.0.2.80");
         when(player.isOnlineMode()).thenReturn(false);
         when(player.isActive()).thenReturn(false);
         RegisteredPlayer storedPlayer = new RegisteredPlayer();
@@ -1014,12 +881,8 @@ class AuthListenerTest {
         when(authCache.isPlayerAuthorized(playerUuid, "192.0.2.80")).thenReturn(true);
         when(authCache.hasActiveSession(
                 playerUuid, "InactiveUuidOwner", "192.0.2.80")).thenReturn(true);
-        RegisteredServer backendServer = org.mockito.Mockito.mock(RegisteredServer.class);
-        RegisteredServer authServer = org.mockito.Mockito.mock(RegisteredServer.class);
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
+        RegisteredServer backendServer = server("backend", 25566);
+        RegisteredServer authServer = server("auth", 25565);
         activateConnection(player);
         ServerPreConnectEvent event =
                 new ServerPreConnectEvent(player, backendServer, authServer);
@@ -1039,10 +902,7 @@ class AuthListenerTest {
         Player staleConnection = org.mockito.Mockito.mock(Player.class);
         Player currentConnection = org.mockito.Mockito.mock(Player.class);
         for (Player connection : List.of(staleConnection, currentConnection)) {
-            when(connection.getUniqueId()).thenReturn(playerUuid);
-            when(connection.getUsername()).thenReturn("TimeoutOwnerPlayer");
-            when(connection.getRemoteAddress()).thenReturn(
-                    new InetSocketAddress("192.0.2.77", 25565));
+            stubPlayerIdentity(connection, playerUuid, "TimeoutOwnerPlayer", "192.0.2.77");
             when(connection.isOnlineMode()).thenReturn(false);
         }
         when(authCache.isPlayerAuthorized(playerUuid, "192.0.2.77")).thenReturn(false);
@@ -1068,16 +928,8 @@ class AuthListenerTest {
     @Test
     void onDisconnect_LogoutFromReplacedConnection_DoesNotClearReplacementState() throws Exception {
         UUID sharedOfflineUuid = UUID.randomUUID();
-        Player oldConnection = org.mockito.Mockito.mock(Player.class);
-        Player replacementConnection = org.mockito.Mockito.mock(Player.class);
-        when(oldConnection.getUniqueId()).thenReturn(sharedOfflineUuid);
-        when(oldConnection.getUsername()).thenReturn("LogoutReplacementPlayer");
-        when(oldConnection.getRemoteAddress()).thenReturn(
-                new InetSocketAddress("192.0.2.71", 25565));
-        when(replacementConnection.getUniqueId()).thenReturn(sharedOfflineUuid);
-        when(replacementConnection.getUsername()).thenReturn("LogoutReplacementPlayer");
-        when(replacementConnection.getRemoteAddress()).thenReturn(
-                new InetSocketAddress("192.0.2.72", 25565));
+        Player oldConnection = player(sharedOfflineUuid, "LogoutReplacementPlayer", "192.0.2.71");
+        Player replacementConnection = player(sharedOfflineUuid, "LogoutReplacementPlayer", "192.0.2.72");
 
         authListener.onPostLogin(new PostLoginEvent(oldConnection));
         authListener.onPostLogin(new PostLoginEvent(replacementConnection));
@@ -1105,16 +957,8 @@ class AuthListenerTest {
     void onDisconnect_OwnerCleanupInterleavesWithReplacementPublication_DoesNotClearReplacement()
             throws Exception {
         UUID sharedOfflineUuid = UUID.randomUUID();
-        Player oldConnection = org.mockito.Mockito.mock(Player.class);
-        Player replacementConnection = org.mockito.Mockito.mock(Player.class);
-        when(oldConnection.getUniqueId()).thenReturn(sharedOfflineUuid);
-        when(oldConnection.getUsername()).thenReturn("InterleavedReplacementPlayer");
-        when(oldConnection.getRemoteAddress()).thenReturn(
-                new InetSocketAddress("192.0.2.73", 25565));
-        when(replacementConnection.getUniqueId()).thenReturn(sharedOfflineUuid);
-        when(replacementConnection.getUsername()).thenReturn("InterleavedReplacementPlayer");
-        when(replacementConnection.getRemoteAddress()).thenReturn(
-                new InetSocketAddress("192.0.2.74", 25565));
+        Player oldConnection = player(sharedOfflineUuid, "InterleavedReplacementPlayer", "192.0.2.73");
+        Player replacementConnection = player(sharedOfflineUuid, "InterleavedReplacementPlayer", "192.0.2.74");
 
         PendingTotpStore replacementPending = new PendingTotpStore(Duration.ofMinutes(5), null);
         AuthTimeoutScheduler timeoutScheduler = org.mockito.Mockito.mock(AuthTimeoutScheduler.class);
@@ -1165,21 +1009,14 @@ class AuthListenerTest {
     @Test
     void onServerConnected_databaseLookupFails_sendsGenericPromptFallback() throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Player player = org.mockito.Mockito.mock(Player.class);
-        when(player.getUniqueId()).thenReturn(playerUuid);
-        when(player.getUsername()).thenReturn("FallbackPlayer");
-        when(player.getRemoteAddress()).thenReturn(new InetSocketAddress("192.0.2.81", 25565));
+        Player player = player(playerUuid, "FallbackPlayer", "192.0.2.81");
         when(player.isOnlineMode()).thenReturn(false);
         when(authCache.isPlayerAuthorized(playerUuid, "192.0.2.81")).thenReturn(false);
         when(databaseManager.findPlayerByNickname("FallbackPlayer"))
                 .thenReturn(CompletableFuture.failedFuture(new RuntimeException("db down")));
 
-        RegisteredServer authServer = org.mockito.Mockito.mock(RegisteredServer.class);
-        ServerInfo serverInfo = org.mockito.Mockito.mock(ServerInfo.class);
-        when(authServer.getServerInfo()).thenReturn(serverInfo);
-        when(serverInfo.getName()).thenReturn("auth");
-        AuthTimeoutScheduler timeoutScheduler = org.mockito.Mockito.mock(AuthTimeoutScheduler.class);
-        setPluginField("authTimeoutScheduler", timeoutScheduler);
+        RegisteredServer authServer = namedAuthServer();
+        injectAuthTimeoutScheduler();
 
         activateConnection(player);
         authListener.onServerConnected(new ServerConnectedEvent(player, authServer, null));
@@ -1215,21 +1052,14 @@ class AuthListenerTest {
         );
 
         UUID playerUuid = UUID.randomUUID();
-        Player player = org.mockito.Mockito.mock(Player.class);
-        when(player.getUniqueId()).thenReturn(playerUuid);
-        when(player.getUsername()).thenReturn("GradientPlayer");
-        when(player.getRemoteAddress()).thenReturn(new InetSocketAddress("192.0.2.80", 25565));
+        Player player = player(playerUuid, "GradientPlayer", "192.0.2.80");
         when(player.isOnlineMode()).thenReturn(false);
         when(authCache.isPlayerAuthorized(playerUuid, "192.0.2.80")).thenReturn(false);
         when(databaseManager.findPlayerByNickname("GradientPlayer"))
                 .thenReturn(new CompletableFuture<>());
 
-        RegisteredServer authServer = org.mockito.Mockito.mock(RegisteredServer.class);
-        ServerInfo serverInfo = org.mockito.Mockito.mock(ServerInfo.class);
-        when(authServer.getServerInfo()).thenReturn(serverInfo);
-        when(serverInfo.getName()).thenReturn("auth");
-        AuthTimeoutScheduler timeoutScheduler = org.mockito.Mockito.mock(AuthTimeoutScheduler.class);
-        setPluginField("authTimeoutScheduler", timeoutScheduler);
+        RegisteredServer authServer = namedAuthServer();
+        injectAuthTimeoutScheduler();
 
         activateConnection(player);
         authListener.onServerConnected(new ServerConnectedEvent(player, authServer, null));
@@ -1248,11 +1078,7 @@ class AuthListenerTest {
         String username = "CrackedOnPremium";
         UUID premiumUuid = UUID.randomUUID();
         when(settings.isAllowCrackedOnPremiumNicks()).thenReturn(true);
-        when(preLoginHandler.resolvePremiumStatusAsync(eq(username), any(InetAddress.class)))
-                .thenReturn(CompletableFuture.completedFuture(
-                        new PreLoginHandler.PremiumResolutionResult(true, premiumUuid)));
-        when(databaseManager.findPlayerByNicknameOrPremiumUuidReadOnly(username, premiumUuid))
-                .thenReturn(CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
+        stubPremiumResolutionWithoutRecord(username, premiumUuid);
 
         PreLoginEvent event = new PreLoginEvent(createConnection("192.0.2.30"), username);
 
@@ -1303,11 +1129,7 @@ class AuthListenerTest {
         String username = "DefaultPremiumNick";
         UUID premiumUuid = UUID.randomUUID();
         when(settings.isAllowCrackedOnPremiumNicks()).thenReturn(false);
-        when(preLoginHandler.resolvePremiumStatusAsync(eq(username), any(InetAddress.class)))
-                .thenReturn(CompletableFuture.completedFuture(
-                        new PreLoginHandler.PremiumResolutionResult(true, premiumUuid)));
-        when(databaseManager.findPlayerByNicknameOrPremiumUuidReadOnly(username, premiumUuid))
-                .thenReturn(CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
+        stubPremiumResolutionWithoutRecord(username, premiumUuid);
 
         PreLoginEvent event = new PreLoginEvent(createConnection("192.0.2.31"), username);
 
@@ -1417,6 +1239,83 @@ class AuthListenerTest {
         assertNotSame(callingThread, FloodgateApi.getLastGetPlayersThread(),
                 "GameProfile fallback must not scan Floodgate players on the event thread");
         verify(databaseManager, never()).reconcileVerifiedPremiumProfile(anyString(), any(UUID.class));
+    }
+
+    private static Player player(UUID uuid) {
+        Player player = mock(Player.class);
+        when(player.getUniqueId()).thenReturn(uuid);
+        return player;
+    }
+
+    private static Player player(UUID uuid, String username) {
+        Player player = player(uuid);
+        when(player.getUsername()).thenReturn(username);
+        return player;
+    }
+
+    private static Player player(UUID uuid, String username, String address) {
+        Player player = player(uuid, username);
+        when(player.getRemoteAddress()).thenReturn(new InetSocketAddress(address, 25565));
+        return player;
+    }
+
+    private static Player activePlayer(UUID uuid, String username) {
+        Player player = player(uuid, username);
+        when(player.isActive()).thenReturn(true);
+        return player;
+    }
+
+    private static Player activePlayer(UUID uuid, String username, String address) {
+        Player player = activePlayer(uuid, username);
+        when(player.getRemoteAddress()).thenReturn(new InetSocketAddress(address, 25565));
+        return player;
+    }
+
+    private static void stubPlayerIdentity(Player player, UUID uuid, String username, String address) {
+        when(player.getUniqueId()).thenReturn(uuid);
+        when(player.getUsername()).thenReturn(username);
+        when(player.getRemoteAddress()).thenReturn(new InetSocketAddress(address, 25565));
+    }
+
+    private static RegisteredServer server(String name, int port) {
+        RegisteredServer server = mock(RegisteredServer.class);
+        when(server.getServerInfo()).thenReturn(
+                new ServerInfo(name, InetSocketAddress.createUnresolved("127.0.0.1", port)));
+        return server;
+    }
+
+    private static RegisteredServer reachableServer(String name, int port) {
+        RegisteredServer server = server(name, port);
+        when(server.ping()).thenReturn(CompletableFuture.completedFuture(mock(ServerPing.class)));
+        return server;
+    }
+
+    private RegisteredServer namedAuthServer() {
+        RegisteredServer authServer = mock(RegisteredServer.class);
+        ServerInfo serverInfo = mock(ServerInfo.class);
+        when(authServer.getServerInfo()).thenReturn(serverInfo);
+        when(serverInfo.getName()).thenReturn("auth");
+        return authServer;
+    }
+
+    private void injectAuthTimeoutScheduler() throws Exception {
+        setPluginField("authTimeoutScheduler", mock(AuthTimeoutScheduler.class));
+    }
+
+    private void stubPremiumResolutionWithoutRecord(String username, UUID premiumUuid) {
+        when(preLoginHandler.resolvePremiumStatusAsync(eq(username), any(InetAddress.class)))
+                .thenReturn(CompletableFuture.completedFuture(
+                        new PreLoginHandler.PremiumResolutionResult(true, premiumUuid)));
+        when(databaseManager.findPlayerByNicknameOrPremiumUuidReadOnly(username, premiumUuid))
+                .thenReturn(CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
+    }
+
+    private UUID installFloodgateBypass() {
+        UUID bedrockUuid = UUID.randomUUID();
+        FloodgateApi.install(".", Set.of(bedrockUuid), List.of());
+        when(settings.isFloodgateIntegrationEnabled()).thenReturn(true);
+        when(settings.isFloodgateBypassAuthServerEnabled()).thenReturn(true);
+        return bedrockUuid;
     }
 
     private InboundConnection createConnection(String address) {

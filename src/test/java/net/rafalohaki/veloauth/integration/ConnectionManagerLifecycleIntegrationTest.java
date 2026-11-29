@@ -21,6 +21,7 @@ import org.bstats.velocity.Metrics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -125,25 +126,16 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void testTransferToBackend_successShouldCancelTrackedRetries() throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Player player = mock(Player.class);
-        RegisteredServer backendServer = mock(RegisteredServer.class);
+        Player player = activePlayer(playerUuid, "LifecyclePlayer");
+        RegisteredServer backendServer = reachableServer("backend", 25566);
         ScheduledTask pendingTransfer = mock(ScheduledTask.class);
         ScheduledTask backendWaitTask = mock(ScheduledTask.class);
         ScheduledTask timeoutRetryTask = mock(ScheduledTask.class);
         ConnectionRequestBuilder connectionRequestBuilder = mock(ConnectionRequestBuilder.class);
         ConnectionRequestBuilder.Result result = mock(ConnectionRequestBuilder.Result.class);
 
-        when(player.getUniqueId()).thenReturn(playerUuid);
-        when(player.getUsername()).thenReturn("LifecyclePlayer");
-        when(player.isActive()).thenReturn(true);
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(backendServer.ping()).thenReturn(
-                CompletableFuture.completedFuture(mock(com.velocitypowered.api.proxy.server.ServerPing.class)));
-        when(proxyServer.getServer("backend")).thenReturn(Optional.of(backendServer));
-        when(player.createConnectionRequest(backendServer)).thenReturn(connectionRequestBuilder);
-        when(connectionRequestBuilder.connect()).thenReturn(CompletableFuture.completedFuture(result));
-        when(result.isSuccessful()).thenReturn(true);
+        registerServer("backend", backendServer);
+        stubSuccessfulConnect(player, backendServer, connectionRequestBuilder, result);
 
         connectionManager.beginTransferSession(player);
         connectionManager.setForcedHostTarget(player, "backend");
@@ -164,25 +156,16 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void transferToBackend_AfterSuccessfulTransfer_TransfersAgainOnSameConnection() throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Player player = mock(Player.class);
-        RegisteredServer backendServer = mock(RegisteredServer.class);
+        Player player = activePlayer(playerUuid, "RepeatedBackendPlayer");
+        RegisteredServer backendServer = reachableServer("backend", 25566);
         ProxyConfig proxyConfig = mock(ProxyConfig.class);
         ConnectionRequestBuilder connectionRequestBuilder = mock(ConnectionRequestBuilder.class);
         ConnectionRequestBuilder.Result result = mock(ConnectionRequestBuilder.Result.class);
 
-        when(player.getUniqueId()).thenReturn(playerUuid);
-        when(player.getUsername()).thenReturn("RepeatedBackendPlayer");
-        when(player.isActive()).thenReturn(true);
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(backendServer.ping()).thenReturn(CompletableFuture.completedFuture(
-                mock(ServerPing.class)));
         when(proxyServer.getConfiguration()).thenReturn(proxyConfig);
         when(proxyConfig.getAttemptConnectionOrder()).thenReturn(List.of("backend"));
-        when(proxyServer.getServer("backend")).thenReturn(Optional.of(backendServer));
-        when(player.createConnectionRequest(backendServer)).thenReturn(connectionRequestBuilder);
-        when(connectionRequestBuilder.connect()).thenReturn(CompletableFuture.completedFuture(result));
-        when(result.isSuccessful()).thenReturn(true);
+        registerServer("backend", backendServer);
+        stubSuccessfulConnect(player, backendServer, connectionRequestBuilder, result);
 
         connectionManager.beginTransferSession(player);
         connectionManager.setForcedHostTarget(player, "backend");
@@ -198,22 +181,13 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void transferToBackend_AfterRetryLimitExhausted_AllowsLaterTransfer() throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Player player = mock(Player.class);
-        RegisteredServer backendServer = mock(RegisteredServer.class);
+        Player player = activePlayer(playerUuid, "RetryLimitPlayer");
+        RegisteredServer backendServer = reachableServer("backend", 25566);
         ConnectionRequestBuilder connectionRequestBuilder = mock(ConnectionRequestBuilder.class);
         ConnectionRequestBuilder.Result result = mock(ConnectionRequestBuilder.Result.class);
 
-        when(player.getUniqueId()).thenReturn(playerUuid);
-        when(player.getUsername()).thenReturn("RetryLimitPlayer");
-        when(player.isActive()).thenReturn(true);
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(backendServer.ping()).thenReturn(CompletableFuture.completedFuture(
-                mock(ServerPing.class)));
-        when(proxyServer.getServer("backend")).thenReturn(Optional.of(backendServer));
-        when(player.createConnectionRequest(backendServer)).thenReturn(connectionRequestBuilder);
-        when(connectionRequestBuilder.connect()).thenReturn(CompletableFuture.completedFuture(result));
-        when(result.isSuccessful()).thenReturn(true);
+        registerServer("backend", backendServer);
+        stubSuccessfulConnect(player, backendServer, connectionRequestBuilder, result);
 
         connectionManager.beginTransferSession(player);
         connectionManager.setForcedHostTarget(player, "backend");
@@ -258,22 +232,16 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void transferToBackend_NoBackendAvailable_AcceptsOwnedBackgroundWait() throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Player player = mock(Player.class);
+        Player player = activePlayer(playerUuid, "WaitingPlayer");
         ProxyConfig proxyConfig = mock(ProxyConfig.class);
         Scheduler scheduler = mock(Scheduler.class);
         Scheduler.TaskBuilder taskBuilder = mock(Scheduler.TaskBuilder.class);
         ScheduledTask backendWaitTask = mock(ScheduledTask.class);
 
-        when(player.getUniqueId()).thenReturn(playerUuid);
-        when(player.getUsername()).thenReturn("WaitingPlayer");
-        when(player.isActive()).thenReturn(true);
         when(proxyServer.getConfiguration()).thenReturn(proxyConfig);
         when(proxyConfig.getAttemptConnectionOrder()).thenReturn(List.of());
         when(proxyServer.getAllServers()).thenReturn(List.of());
-        when(proxyServer.getScheduler()).thenReturn(scheduler);
-        when(scheduler.buildTask(any(), org.mockito.ArgumentMatchers.<Consumer<ScheduledTask>>any()))
-                .thenReturn(taskBuilder);
-        when(taskBuilder.delay(eq(5L), eq(TimeUnit.SECONDS))).thenReturn(taskBuilder);
+        stubRetryScheduler(scheduler, taskBuilder, 5, TimeUnit.SECONDS);
         when(taskBuilder.schedule()).thenReturn(backendWaitTask);
 
         connectionManager.beginTransferSession(player);
@@ -291,9 +259,9 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void manualAndAutoTransfer_SameGeneration_StartOneBackendConnection() throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Player player = mock(Player.class);
-        RegisteredServer backendServer = mock(RegisteredServer.class);
-        RegisteredServer authServer = mock(RegisteredServer.class);
+        Player player = activePlayer(playerUuid, "ConcurrentPlayer", "127.0.0.1");
+        RegisteredServer backendServer = reachableServer("backend", 25566);
+        RegisteredServer authServer = server("auth", 25565);
         ServerConnection authConnection = mock(ServerConnection.class);
         ConnectionRequestBuilder connectionRequestBuilder = mock(ConnectionRequestBuilder.class);
         ConnectionRequestBuilder.Result result = mock(ConnectionRequestBuilder.Result.class);
@@ -302,32 +270,18 @@ class ConnectionManagerLifecycleIntegrationTest {
         Scheduler scheduler = mock(Scheduler.class);
         Scheduler.TaskBuilder taskBuilder = mock(Scheduler.TaskBuilder.class);
         ScheduledTask autoTransfer = mock(ScheduledTask.class);
-        @SuppressWarnings("unchecked")
-        org.mockito.ArgumentCaptor<Consumer<ScheduledTask>> callbackCaptor =
-                org.mockito.ArgumentCaptor.forClass(Consumer.class);
+        ArgumentCaptor<Consumer<ScheduledTask>> callbackCaptor = schedulerCallbackCaptor();
 
-        when(player.getUniqueId()).thenReturn(playerUuid);
-        when(player.getUsername()).thenReturn("ConcurrentPlayer");
-        when(player.isActive()).thenReturn(true);
-        when(player.getRemoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 25565));
         when(player.getCurrentServer()).thenReturn(Optional.of(authConnection));
         when(authConnection.getServer()).thenReturn(authServer);
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(backendServer.ping()).thenReturn(
-                CompletableFuture.completedFuture(mock(ServerPing.class)));
-        when(proxyServer.getServer("backend")).thenReturn(Optional.of(backendServer));
+        registerServer("backend", backendServer);
         when(player.createConnectionRequest(backendServer)).thenReturn(connectionRequestBuilder);
         when(connectionRequestBuilder.connect()).thenAnswer(ignored -> {
             firstConnectionStarted.countDown();
             return pendingConnection;
         });
         when(result.isSuccessful()).thenReturn(true);
-        when(authCache.getAuthorizedPlayer(playerUuid)).thenReturn(new CachedAuthUser(
-                playerUuid, "ConcurrentPlayer", "127.0.0.1", System.currentTimeMillis(), false, null));
-        when(authCache.hasActiveSession(eq(playerUuid), any(), any())).thenReturn(true);
+        stubAuthorizedSession(playerUuid, "ConcurrentPlayer");
         when(proxyServer.getScheduler()).thenReturn(scheduler);
         when(scheduler.buildTask(any(), callbackCaptor.capture())).thenReturn(taskBuilder);
         when(taskBuilder.delay(eq(1500L), eq(TimeUnit.MILLISECONDS))).thenReturn(taskBuilder);
@@ -356,10 +310,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         // Regression: an authorization cache entry without an active session (session TTL
         // is the re-authentication boundary) must never auto-transfer to a backend.
         UUID playerUuid = UUID.randomUUID();
-        Player player = mock(Player.class);
-        when(player.getUniqueId()).thenReturn(playerUuid);
-        when(player.getUsername()).thenReturn("ExpiredSessionPlayer");
-        when(player.getRemoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 25565));
+        Player player = player(playerUuid, "ExpiredSessionPlayer", "127.0.0.1");
         when(authCache.getAuthorizedPlayer(playerUuid)).thenReturn(new CachedAuthUser(
                 playerUuid, "ExpiredSessionPlayer", "127.0.0.1", System.currentTimeMillis(), false, null));
         when(authCache.hasActiveSession(eq(playerUuid), any(), any())).thenReturn(false);
@@ -373,25 +324,16 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void transferToBackend_LogoutClearsStateDuringConnect_ShouldNotScheduleFallback() throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Player player = mock(Player.class);
-        RegisteredServer backendServer = mock(RegisteredServer.class);
-        RegisteredServer authServer = mock(RegisteredServer.class);
+        Player player = activePlayer(playerUuid, "DisconnectingPlayer");
+        RegisteredServer backendServer = reachableServer("backend", 25566);
+        RegisteredServer authServer = server("auth", 25565);
         ConnectionRequestBuilder backendRequest = mock(ConnectionRequestBuilder.class);
         ConnectionRequestBuilder.Result failedResult = mock(ConnectionRequestBuilder.Result.class);
         CompletableFuture<ConnectionRequestBuilder.Result> pendingConnection = new CompletableFuture<>();
         CountDownLatch connectionStarted = new CountDownLatch(1);
 
-        when(player.getUniqueId()).thenReturn(playerUuid);
-        when(player.getUsername()).thenReturn("DisconnectingPlayer");
-        when(player.isActive()).thenReturn(true);
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
-        when(backendServer.ping()).thenReturn(
-                CompletableFuture.completedFuture(mock(ServerPing.class)));
-        when(proxyServer.getServer("backend")).thenReturn(Optional.of(backendServer));
-        when(proxyServer.getServer("auth")).thenReturn(Optional.of(authServer));
+        registerServer("backend", backendServer);
+        registerServer("auth", authServer);
         when(player.createConnectionRequest(backendServer)).thenReturn(backendRequest);
         when(backendRequest.connect()).thenAnswer(ignored -> {
             connectionStarted.countDown();
@@ -419,10 +361,10 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void directCompletion_OldPlayerAfterReconnect_DoesNotCancelNewAutoTransfer() throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Player oldPlayer = mock(Player.class);
-        Player newPlayer = mock(Player.class);
-        RegisteredServer backendServer = mock(RegisteredServer.class);
-        RegisteredServer authServer = mock(RegisteredServer.class);
+        Player oldPlayer = activePlayer(playerUuid, "OldPlayer");
+        Player newPlayer = activePlayer(playerUuid, "NewPlayer", "127.0.0.1");
+        RegisteredServer backendServer = reachableServer("backend", 25566);
+        RegisteredServer authServer = server("auth", 25565);
         ServerConnection authConnection = mock(ServerConnection.class);
         ConnectionRequestBuilder oldRequest = mock(ConnectionRequestBuilder.class);
         ConnectionRequestBuilder newRequest = mock(ConnectionRequestBuilder.class);
@@ -434,26 +376,11 @@ class ConnectionManagerLifecycleIntegrationTest {
         ScheduledTask newAutoTransfer = mock(ScheduledTask.class);
         CountDownLatch oldConnectionStarted = new CountDownLatch(1);
         CountDownLatch newConnectionStarted = new CountDownLatch(1);
-        @SuppressWarnings("unchecked")
-        org.mockito.ArgumentCaptor<Consumer<ScheduledTask>> callbackCaptor =
-                org.mockito.ArgumentCaptor.forClass(Consumer.class);
+        ArgumentCaptor<Consumer<ScheduledTask>> callbackCaptor = schedulerCallbackCaptor();
 
-        when(oldPlayer.getUniqueId()).thenReturn(playerUuid);
-        when(oldPlayer.getUsername()).thenReturn("OldPlayer");
-        when(oldPlayer.isActive()).thenReturn(true);
-        when(newPlayer.getUniqueId()).thenReturn(playerUuid);
-        when(newPlayer.getUsername()).thenReturn("NewPlayer");
-        when(newPlayer.isActive()).thenReturn(true);
-        when(newPlayer.getRemoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 25565));
         when(newPlayer.getCurrentServer()).thenReturn(Optional.of(authConnection));
         when(authConnection.getServer()).thenReturn(authServer);
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(backendServer.ping()).thenReturn(
-                CompletableFuture.completedFuture(mock(ServerPing.class)));
-        when(proxyServer.getServer("backend")).thenReturn(Optional.of(backendServer));
+        registerServer("backend", backendServer);
         when(oldPlayer.createConnectionRequest(backendServer)).thenReturn(oldRequest);
         when(oldRequest.connect()).thenAnswer(ignored -> {
             oldConnectionStarted.countDown();
@@ -466,9 +393,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         });
         when(oldResult.isSuccessful()).thenReturn(true);
         when(newResult.isSuccessful()).thenReturn(true);
-        when(authCache.getAuthorizedPlayer(playerUuid)).thenReturn(new CachedAuthUser(
-                playerUuid, "NewPlayer", "127.0.0.1", System.currentTimeMillis(), false, null));
-        when(authCache.hasActiveSession(eq(playerUuid), any(), any())).thenReturn(true);
+        stubAuthorizedSession(playerUuid, "NewPlayer");
         when(proxyServer.getScheduler()).thenReturn(scheduler);
         when(scheduler.buildTask(any(), callbackCaptor.capture())).thenReturn(taskBuilder);
         when(taskBuilder.delay(eq(1500L), eq(TimeUnit.MILLISECONDS))).thenReturn(taskBuilder);
@@ -503,30 +428,19 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void directFailure_OldPlayerReplacedDuringFallbackEligibility_DoesNotSendError() throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Player oldPlayer = mock(Player.class);
-        Player newPlayer = mock(Player.class);
-        RegisteredServer backendServer = mock(RegisteredServer.class);
-        RegisteredServer authServer = mock(RegisteredServer.class);
+        Player oldPlayer = activePlayer(playerUuid, "OldFailurePlayer");
+        Player newPlayer = player(playerUuid, "NewFailurePlayer");
+        RegisteredServer backendServer = reachableServer("backend", 25566);
+        RegisteredServer authServer = server("auth", 25565);
         ServerConnection authConnection = mock(ServerConnection.class);
         ConnectionRequestBuilder backendRequest = mock(ConnectionRequestBuilder.class);
         ConnectionRequestBuilder.Result failedResult = mock(ConnectionRequestBuilder.Result.class);
         CountDownLatch fallbackEligibilityReached = new CountDownLatch(1);
         CountDownLatch releaseFallbackEligibility = new CountDownLatch(1);
 
-        when(oldPlayer.getUniqueId()).thenReturn(playerUuid);
-        when(oldPlayer.getUsername()).thenReturn("OldFailurePlayer");
-        when(oldPlayer.isActive()).thenReturn(true);
-        when(newPlayer.getUniqueId()).thenReturn(playerUuid);
-        when(newPlayer.getUsername()).thenReturn("NewFailurePlayer");
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
         when(authConnection.getServer()).thenReturn(authServer);
-        when(backendServer.ping()).thenReturn(
-                CompletableFuture.completedFuture(mock(ServerPing.class)));
-        when(proxyServer.getServer("backend")).thenReturn(Optional.of(backendServer));
-        when(proxyServer.getServer("auth")).thenReturn(Optional.of(authServer));
+        registerServer("backend", backendServer);
+        registerServer("auth", authServer);
         when(oldPlayer.createConnectionRequest(backendServer)).thenReturn(backendRequest);
         when(backendRequest.connect()).thenReturn(CompletableFuture.completedFuture(failedResult));
         when(failedResult.isSuccessful()).thenReturn(false);
@@ -559,10 +473,10 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void authFallbackCompletion_OldGeneration_DoesNotReplaceNewPendingTransfer() {
         UUID playerUuid = UUID.randomUUID();
-        Player oldPlayer = mock(Player.class);
-        Player newPlayer = mock(Player.class);
-        RegisteredServer backendServer = mock(RegisteredServer.class);
-        RegisteredServer authServer = mock(RegisteredServer.class);
+        Player oldPlayer = activePlayer(playerUuid, "OldFallbackPlayer");
+        Player newPlayer = player(playerUuid, "NewFallbackPlayer", "127.0.0.1");
+        RegisteredServer backendServer = reachableServer("backend", 25566);
+        RegisteredServer authServer = server("auth", 25565);
         ServerConnection backendConnection = mock(ServerConnection.class);
         ConnectionRequestBuilder backendRequest = mock(ConnectionRequestBuilder.class);
         ConnectionRequestBuilder authRequest = mock(ConnectionRequestBuilder.class);
@@ -574,31 +488,17 @@ class ConnectionManagerLifecycleIntegrationTest {
         ScheduledTask newPendingTransfer = mock(ScheduledTask.class);
         ScheduledTask staleRetry = mock(ScheduledTask.class);
 
-        when(oldPlayer.getUniqueId()).thenReturn(playerUuid);
-        when(oldPlayer.getUsername()).thenReturn("OldFallbackPlayer");
-        when(oldPlayer.isActive()).thenReturn(true);
         when(oldPlayer.getCurrentServer()).thenReturn(Optional.of(backendConnection));
-        when(newPlayer.getUniqueId()).thenReturn(playerUuid);
-        when(newPlayer.getUsername()).thenReturn("NewFallbackPlayer");
-        when(newPlayer.getRemoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 25565));
         when(backendConnection.getServer()).thenReturn(backendServer);
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
-        when(backendServer.ping()).thenReturn(
-                CompletableFuture.completedFuture(mock(ServerPing.class)));
-        when(proxyServer.getServer("backend")).thenReturn(Optional.of(backendServer));
-        when(proxyServer.getServer("auth")).thenReturn(Optional.of(authServer));
+        registerServer("backend", backendServer);
+        registerServer("auth", authServer);
         when(oldPlayer.createConnectionRequest(backendServer)).thenReturn(backendRequest);
         when(oldPlayer.createConnectionRequest(authServer)).thenReturn(authRequest);
         when(backendRequest.connect()).thenReturn(CompletableFuture.completedFuture(backendFailure));
         when(authRequest.connect()).thenReturn(authFallback);
         when(backendFailure.isSuccessful()).thenReturn(false);
         when(authSuccess.isSuccessful()).thenReturn(true);
-        when(authCache.getAuthorizedPlayer(playerUuid)).thenReturn(new CachedAuthUser(
-                playerUuid, "NewFallbackPlayer", "127.0.0.1", System.currentTimeMillis(), false, null));
-        when(authCache.hasActiveSession(eq(playerUuid), any(), any())).thenReturn(true);
+        stubAuthorizedSession(playerUuid, "NewFallbackPlayer");
         when(proxyServer.getScheduler()).thenReturn(scheduler);
         when(scheduler.buildTask(any(), org.mockito.ArgumentMatchers.<Consumer<ScheduledTask>>any()))
                 .thenReturn(taskBuilder);
@@ -622,28 +522,18 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void authFallbackAdmission_ReplacedAfterLastGuard_DoesNotConnectToAuthServer() throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Player oldPlayer = mock(Player.class);
-        Player newPlayer = mock(Player.class);
-        RegisteredServer backendServer = mock(RegisteredServer.class);
-        RegisteredServer authServer = mock(RegisteredServer.class);
+        Player oldPlayer = activePlayer(playerUuid, "OldFallbackAdmissionPlayer");
+        Player newPlayer = player(playerUuid);
+        RegisteredServer backendServer = reachableServer("backend", 25566);
+        RegisteredServer authServer = server("auth", 25565);
         ServerConnection backendConnection = mock(ServerConnection.class);
         ConnectionRequestBuilder backendRequest = mock(ConnectionRequestBuilder.class);
         ConnectionRequestBuilder authRequest = mock(ConnectionRequestBuilder.class);
         ConnectionRequestBuilder.Result backendFailure = mock(ConnectionRequestBuilder.Result.class);
-        when(oldPlayer.getUniqueId()).thenReturn(playerUuid);
-        when(oldPlayer.getUsername()).thenReturn("OldFallbackAdmissionPlayer");
-        when(oldPlayer.isActive()).thenReturn(true);
         when(oldPlayer.getCurrentServer()).thenReturn(Optional.of(backendConnection));
-        when(newPlayer.getUniqueId()).thenReturn(playerUuid);
         when(backendConnection.getServer()).thenReturn(backendServer);
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
-        when(backendServer.ping()).thenReturn(CompletableFuture.completedFuture(
-                mock(ServerPing.class)));
-        when(proxyServer.getServer("backend")).thenReturn(Optional.of(backendServer));
-        when(proxyServer.getServer("auth")).thenReturn(Optional.of(authServer));
+        registerServer("backend", backendServer);
+        registerServer("auth", authServer);
         when(oldPlayer.createConnectionRequest(backendServer)).thenReturn(backendRequest);
         when(oldPlayer.createConnectionRequest(authServer)).thenReturn(authRequest);
         when(backendRequest.connect()).thenReturn(CompletableFuture.completedFuture(backendFailure));
@@ -665,9 +555,9 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void backendRetryAfterLimbo_CurrentOwner_StartsOneOwnedConnection() throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Player player = mock(Player.class);
-        RegisteredServer backendServer = mock(RegisteredServer.class);
-        RegisteredServer authServer = mock(RegisteredServer.class);
+        Player player = activePlayer(playerUuid, "LimboRetryPlayer");
+        RegisteredServer backendServer = reachableServer("backend", 25566);
+        RegisteredServer authServer = server("auth", 25565);
         ServerConnection backendConnection = mock(ServerConnection.class);
         ServerConnection authConnection = mock(ServerConnection.class);
         ConnectionRequestBuilder initialRequest = mock(ConnectionRequestBuilder.class);
@@ -682,26 +572,15 @@ class ConnectionManagerLifecycleIntegrationTest {
         CountDownLatch retryStarted = new CountDownLatch(1);
         java.util.concurrent.atomic.AtomicInteger currentServerCalls =
                 new java.util.concurrent.atomic.AtomicInteger();
-        @SuppressWarnings("unchecked")
-        org.mockito.ArgumentCaptor<Consumer<ScheduledTask>> callbackCaptor =
-                org.mockito.ArgumentCaptor.forClass(Consumer.class);
-        when(player.getUniqueId()).thenReturn(playerUuid);
-        when(player.getUsername()).thenReturn("LimboRetryPlayer");
-        when(player.isActive()).thenReturn(true);
+        ArgumentCaptor<Consumer<ScheduledTask>> callbackCaptor = schedulerCallbackCaptor();
         when(player.getCurrentServer()).thenAnswer(ignored ->
                 currentServerCalls.getAndIncrement() == 0
                         ? Optional.of(backendConnection)
                         : Optional.of(authConnection));
         when(backendConnection.getServer()).thenReturn(backendServer);
         when(authConnection.getServer()).thenReturn(authServer);
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
-        when(backendServer.ping()).thenReturn(CompletableFuture.completedFuture(
-                mock(ServerPing.class)));
-        when(proxyServer.getServer("backend")).thenReturn(Optional.of(backendServer));
-        when(proxyServer.getServer("auth")).thenReturn(Optional.of(authServer));
+        registerServer("backend", backendServer);
+        registerServer("auth", authServer);
         when(player.createConnectionRequest(backendServer)).thenReturn(initialRequest, retryRequest);
         when(player.createConnectionRequest(authServer)).thenReturn(authRequest);
         when(initialRequest.connect()).thenReturn(CompletableFuture.completedFuture(backendFailure));
@@ -732,10 +611,10 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void timeoutRetryCompletion_OldGeneration_DoesNotMutateNewTimeoutChain() {
         UUID playerUuid = UUID.randomUUID();
-        Player oldPlayer = mock(Player.class);
-        Player newPlayer = mock(Player.class);
-        RegisteredServer backendServer = mock(RegisteredServer.class);
-        RegisteredServer authServer = mock(RegisteredServer.class);
+        Player oldPlayer = activePlayer(playerUuid, "OldTimeoutPlayer");
+        Player newPlayer = activePlayer(playerUuid, "NewTimeoutPlayer");
+        RegisteredServer backendServer = reachableServer("backend", 25566);
+        RegisteredServer authServer = server("auth", 25565);
         ServerConnection authConnection = mock(ServerConnection.class);
         ConnectionRequestBuilder oldInitialRequest = mock(ConnectionRequestBuilder.class);
         ConnectionRequestBuilder oldRetryRequest = mock(ConnectionRequestBuilder.class);
@@ -749,26 +628,12 @@ class ConnectionManagerLifecycleIntegrationTest {
         Scheduler.TaskBuilder taskBuilder = mock(Scheduler.TaskBuilder.class);
         ScheduledTask oldTimeoutTask = mock(ScheduledTask.class);
         ScheduledTask newTimeoutTask = mock(ScheduledTask.class);
-        @SuppressWarnings("unchecked")
-        org.mockito.ArgumentCaptor<Consumer<ScheduledTask>> callbackCaptor =
-                org.mockito.ArgumentCaptor.forClass(Consumer.class);
+        ArgumentCaptor<Consumer<ScheduledTask>> callbackCaptor = schedulerCallbackCaptor();
 
-        when(oldPlayer.getUniqueId()).thenReturn(playerUuid);
-        when(oldPlayer.getUsername()).thenReturn("OldTimeoutPlayer");
-        when(oldPlayer.isActive()).thenReturn(true);
         when(oldPlayer.getCurrentServer()).thenReturn(Optional.of(authConnection));
-        when(newPlayer.getUniqueId()).thenReturn(playerUuid);
-        when(newPlayer.getUsername()).thenReturn("NewTimeoutPlayer");
-        when(newPlayer.isActive()).thenReturn(true);
         when(newPlayer.getCurrentServer()).thenReturn(Optional.of(authConnection));
         when(authConnection.getServer()).thenReturn(authServer);
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(backendServer.ping()).thenReturn(
-                CompletableFuture.completedFuture(mock(ServerPing.class)));
-        when(proxyServer.getServer("backend")).thenReturn(Optional.of(backendServer));
+        registerServer("backend", backendServer);
         when(oldPlayer.createConnectionRequest(backendServer)).thenReturn(oldInitialRequest, oldRetryRequest);
         when(newPlayer.createConnectionRequest(backendServer)).thenReturn(newInitialRequest, newRetryRequest);
         when(oldInitialRequest.connect()).thenReturn(
@@ -805,10 +670,10 @@ class ConnectionManagerLifecycleIntegrationTest {
     @SuppressWarnings("unchecked")
     void backendWaitSelection_OldGeneration_DoesNotConnectOrReschedule() {
         UUID playerUuid = UUID.randomUUID();
-        Player oldPlayer = mock(Player.class);
-        Player newPlayer = mock(Player.class);
-        RegisteredServer forcedBackend = mock(RegisteredServer.class);
-        RegisteredServer authServer = mock(RegisteredServer.class);
+        Player oldPlayer = activePlayer(playerUuid, "OldWaitPlayer");
+        Player newPlayer = activePlayer(playerUuid, "NewWaitPlayer");
+        RegisteredServer forcedBackend = server("forced", 25566);
+        RegisteredServer authServer = server("auth", 25565);
         ServerConnection authConnection = mock(ServerConnection.class);
         ProxyConfig proxyConfig = mock(ProxyConfig.class);
         CompletableFuture<ServerPing> oldWaitSelection = new CompletableFuture<>();
@@ -817,27 +682,15 @@ class ConnectionManagerLifecycleIntegrationTest {
         ScheduledTask oldWaitTask = mock(ScheduledTask.class);
         ScheduledTask newWaitTask = mock(ScheduledTask.class);
         ScheduledTask staleReschedule = mock(ScheduledTask.class);
-        @SuppressWarnings("unchecked")
-        org.mockito.ArgumentCaptor<Consumer<ScheduledTask>> callbackCaptor =
-                org.mockito.ArgumentCaptor.forClass(Consumer.class);
+        ArgumentCaptor<Consumer<ScheduledTask>> callbackCaptor = schedulerCallbackCaptor();
 
-        when(oldPlayer.getUniqueId()).thenReturn(playerUuid);
-        when(oldPlayer.getUsername()).thenReturn("OldWaitPlayer");
-        when(oldPlayer.isActive()).thenReturn(true);
         when(oldPlayer.getCurrentServer()).thenReturn(Optional.of(authConnection));
-        when(newPlayer.getUniqueId()).thenReturn(playerUuid);
-        when(newPlayer.getUsername()).thenReturn("NewWaitPlayer");
-        when(newPlayer.isActive()).thenReturn(true);
         when(newPlayer.getCurrentServer()).thenReturn(Optional.of(authConnection));
         when(authConnection.getServer()).thenReturn(authServer);
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
-        when(forcedBackend.getServerInfo()).thenReturn(
-                new ServerInfo("forced", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
         when(forcedBackend.ping()).thenReturn(
                 CompletableFuture.failedFuture(new IllegalStateException("initial outage")),
                 oldWaitSelection);
-        when(proxyServer.getServer("forced")).thenReturn(Optional.of(forcedBackend));
+        registerServer("forced", forcedBackend);
         when(proxyServer.getConfiguration()).thenReturn(proxyConfig);
         when(proxyConfig.getAttemptConnectionOrder()).thenReturn(List.of());
         when(proxyServer.getAllServers()).thenReturn(List.of());
@@ -864,8 +717,8 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void autoTransfer_RepeatedTriggers_ReplaceOnlySameOwnerTask() {
         UUID playerUuid = UUID.randomUUID();
-        Player oldPlayer = mock(Player.class);
-        Player newPlayer = mock(Player.class);
+        Player oldPlayer = player(playerUuid, "OldAutoPlayer", "127.0.0.1");
+        Player newPlayer = player(playerUuid, "NewAutoPlayer", "127.0.0.1");
         Scheduler scheduler = mock(Scheduler.class);
         Scheduler.TaskBuilder taskBuilder = mock(Scheduler.TaskBuilder.class);
         ScheduledTask oldFirstTask = mock(ScheduledTask.class);
@@ -873,15 +726,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         ScheduledTask newTask = mock(ScheduledTask.class);
         ScheduledTask staleOldTask = mock(ScheduledTask.class);
 
-        when(oldPlayer.getUniqueId()).thenReturn(playerUuid);
-        when(oldPlayer.getUsername()).thenReturn("OldAutoPlayer");
-        when(oldPlayer.getRemoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 25565));
-        when(newPlayer.getUniqueId()).thenReturn(playerUuid);
-        when(newPlayer.getUsername()).thenReturn("NewAutoPlayer");
-        when(newPlayer.getRemoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 25565));
-        when(authCache.getAuthorizedPlayer(playerUuid)).thenReturn(new CachedAuthUser(
-                playerUuid, "AutoPlayer", "127.0.0.1", System.currentTimeMillis(), false, null));
-        when(authCache.hasActiveSession(eq(playerUuid), any(), any())).thenReturn(true);
+        stubAuthorizedSession(playerUuid, "AutoPlayer");
         when(proxyServer.getScheduler()).thenReturn(scheduler);
         when(scheduler.buildTask(any(), org.mockito.ArgumentMatchers.<Consumer<ScheduledTask>>any()))
                 .thenReturn(taskBuilder);
@@ -961,17 +806,14 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void authReadyPingCompletion_OldGeneration_DoesNotScheduleRetryOrHangTransfer() throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Player oldPlayer = mock(Player.class);
-        Player newPlayer = mock(Player.class);
+        Player oldPlayer = player(playerUuid, "OldAuthPingPlayer");
+        Player newPlayer = player(playerUuid);
         RegisteredServer authServer = mock(RegisteredServer.class);
         CompletableFuture<ServerPing> pendingPing = new CompletableFuture<>();
         Scheduler scheduler = mock(Scheduler.class);
         Scheduler.TaskBuilder taskBuilder = mock(Scheduler.TaskBuilder.class);
         ScheduledTask staleRetry = mock(ScheduledTask.class);
-        when(oldPlayer.getUniqueId()).thenReturn(playerUuid);
-        when(oldPlayer.getUsername()).thenReturn("OldAuthPingPlayer");
-        when(newPlayer.getUniqueId()).thenReturn(playerUuid);
-        when(proxyServer.getServer("auth")).thenReturn(Optional.of(authServer));
+        registerServer("auth", authServer);
         when(authServer.ping()).thenReturn(pendingPing);
         when(proxyServer.getScheduler()).thenReturn(scheduler);
         when(scheduler.buildTask(any(), any(Runnable.class)))
@@ -994,15 +836,13 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void authReadyRetry_Shutdown_CancelsTaskAndSettlesTransferFuture() {
         UUID playerUuid = UUID.randomUUID();
-        Player player = mock(Player.class);
+        Player player = player(playerUuid, "ShutdownAuthReadyPlayer");
         RegisteredServer authServer = mock(RegisteredServer.class);
         Scheduler scheduler = mock(Scheduler.class);
         Scheduler.TaskBuilder taskBuilder = mock(Scheduler.TaskBuilder.class);
         ScheduledTask readinessRetry = mock(ScheduledTask.class);
         AtomicReference<Consumer<ScheduledTask>> callback = new AtomicReference<>();
-        when(player.getUniqueId()).thenReturn(playerUuid);
-        when(player.getUsername()).thenReturn("ShutdownAuthReadyPlayer");
-        when(proxyServer.getServer("auth")).thenReturn(Optional.of(authServer));
+        registerServer("auth", authServer);
         when(authServer.ping()).thenReturn(
                 CompletableFuture.failedFuture(new IllegalStateException("not ready")));
         when(proxyServer.getScheduler()).thenReturn(scheduler);
@@ -1029,17 +869,12 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void authConnectCompletion_OldGeneration_DoesNotMessageOrRetireReplacement() throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Player oldPlayer = mock(Player.class);
-        Player newPlayer = mock(Player.class);
-        RegisteredServer authServer = mock(RegisteredServer.class);
+        Player oldPlayer = player(playerUuid, "OldAuthConnectPlayer");
+        Player newPlayer = player(playerUuid);
+        RegisteredServer authServer = reachableServer("auth", 25565);
         ConnectionRequestBuilder request = mock(ConnectionRequestBuilder.class);
         CompletableFuture<ConnectionRequestBuilder.Result> pendingConnect = new CompletableFuture<>();
-        when(oldPlayer.getUniqueId()).thenReturn(playerUuid);
-        when(oldPlayer.getUsername()).thenReturn("OldAuthConnectPlayer");
-        when(newPlayer.getUniqueId()).thenReturn(playerUuid);
-        when(proxyServer.getServer("auth")).thenReturn(Optional.of(authServer));
-        when(authServer.ping()).thenReturn(CompletableFuture.completedFuture(
-                mock(ServerPing.class)));
+        registerServer("auth", authServer);
         when(oldPlayer.createConnectionRequest(authServer)).thenReturn(request);
         when(request.connect()).thenReturn(pendingConnect);
         connectionManager.beginTransferSession(oldPlayer);
@@ -1056,15 +891,11 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void authConnectCompletion_Shutdown_DoesNotMessageOrResurrectState() throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Player player = mock(Player.class);
-        RegisteredServer authServer = mock(RegisteredServer.class);
+        Player player = player(playerUuid, "ShutdownAuthConnectPlayer");
+        RegisteredServer authServer = reachableServer("auth", 25565);
         ConnectionRequestBuilder request = mock(ConnectionRequestBuilder.class);
         CompletableFuture<ConnectionRequestBuilder.Result> pendingConnect = new CompletableFuture<>();
-        when(player.getUniqueId()).thenReturn(playerUuid);
-        when(player.getUsername()).thenReturn("ShutdownAuthConnectPlayer");
-        when(proxyServer.getServer("auth")).thenReturn(Optional.of(authServer));
-        when(authServer.ping()).thenReturn(CompletableFuture.completedFuture(
-                mock(ServerPing.class)));
+        registerServer("auth", authServer);
         when(player.createConnectionRequest(authServer)).thenReturn(request);
         when(request.connect()).thenReturn(pendingConnect);
         connectionManager.beginTransferSession(player);
@@ -1081,20 +912,15 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void backendPingCompletion_Shutdown_DoesNotConnectMessageOrResurrectState() throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Player player = mock(Player.class);
-        RegisteredServer backendServer = mock(RegisteredServer.class);
+        Player player = activePlayer(playerUuid, "ShutdownBackendPingPlayer");
+        RegisteredServer backendServer = server("backend", 25566);
         CompletableFuture<ServerPing> pendingPing = new CompletableFuture<>();
         CountDownLatch pingStarted = new CountDownLatch(1);
-        when(player.getUniqueId()).thenReturn(playerUuid);
-        when(player.getUsername()).thenReturn("ShutdownBackendPingPlayer");
-        when(player.isActive()).thenReturn(true);
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
         when(backendServer.ping()).thenAnswer(ignored -> {
             pingStarted.countDown();
             return pendingPing;
         });
-        when(proxyServer.getServer("backend")).thenReturn(Optional.of(backendServer));
+        registerServer("backend", backendServer);
         connectionManager.beginTransferSession(player);
         connectionManager.setForcedHostTarget(player, "backend");
 
@@ -1115,20 +941,13 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void backendConnectCompletion_Shutdown_DoesNotMessageOrResurrectState() throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Player player = mock(Player.class);
-        RegisteredServer backendServer = mock(RegisteredServer.class);
+        Player player = activePlayer(playerUuid, "ShutdownBackendConnectPlayer");
+        RegisteredServer backendServer = reachableServer("backend", 25566);
         ConnectionRequestBuilder request = mock(ConnectionRequestBuilder.class);
         ConnectionRequestBuilder.Result failedResult = mock(ConnectionRequestBuilder.Result.class);
         CompletableFuture<ConnectionRequestBuilder.Result> pendingConnect = new CompletableFuture<>();
         CountDownLatch connectStarted = new CountDownLatch(1);
-        when(player.getUniqueId()).thenReturn(playerUuid);
-        when(player.getUsername()).thenReturn("ShutdownBackendConnectPlayer");
-        when(player.isActive()).thenReturn(true);
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(backendServer.ping()).thenReturn(CompletableFuture.completedFuture(
-                mock(ServerPing.class)));
-        when(proxyServer.getServer("backend")).thenReturn(Optional.of(backendServer));
+        registerServer("backend", backendServer);
         when(player.createConnectionRequest(backendServer)).thenReturn(request);
         when(request.connect()).thenAnswer(ignored -> {
             connectStarted.countDown();
@@ -1156,7 +975,7 @@ class ConnectionManagerLifecycleIntegrationTest {
     void backendConnectAdmission_ShutdownDuringLastActiveCheck_DoesNotCreateRequest() {
         UUID playerUuid = UUID.randomUUID();
         Player player = mock(Player.class);
-        RegisteredServer backendServer = mock(RegisteredServer.class);
+        RegisteredServer backendServer = reachableServer("backend", 25566);
         ConnectionRequestBuilder request = mock(ConnectionRequestBuilder.class);
         ConnectionRequestBuilder.Result result = mock(ConnectionRequestBuilder.Result.class);
         when(player.getUniqueId()).thenReturn(playerUuid);
@@ -1165,14 +984,8 @@ class ConnectionManagerLifecycleIntegrationTest {
             connectionManager.shutdown();
             return true;
         });
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(backendServer.ping()).thenReturn(CompletableFuture.completedFuture(
-                mock(ServerPing.class)));
-        when(proxyServer.getServer("backend")).thenReturn(Optional.of(backendServer));
-        when(player.createConnectionRequest(backendServer)).thenReturn(request);
-        when(request.connect()).thenReturn(CompletableFuture.completedFuture(result));
-        when(result.isSuccessful()).thenReturn(true);
+        registerServer("backend", backendServer);
+        stubSuccessfulConnect(player, backendServer, request, result);
         connectionManager.beginTransferSession(player);
         connectionManager.setForcedHostTarget(player, "backend");
 
@@ -1185,16 +998,9 @@ class ConnectionManagerLifecycleIntegrationTest {
     @SuppressWarnings("unchecked")
     void forcedHostPingAdmission_ReplacedDuringResolution_DoesNotPingOldTarget() throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Player oldPlayer = mock(Player.class);
-        Player newPlayer = mock(Player.class);
-        RegisteredServer forcedBackend = mock(RegisteredServer.class);
-        when(oldPlayer.getUniqueId()).thenReturn(playerUuid);
-        when(oldPlayer.getUsername()).thenReturn("OldForcedAdmissionPlayer");
-        when(newPlayer.getUniqueId()).thenReturn(playerUuid);
-        when(forcedBackend.getServerInfo()).thenReturn(
-                new ServerInfo("forced", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(forcedBackend.ping()).thenReturn(CompletableFuture.completedFuture(
-                mock(ServerPing.class)));
+        Player oldPlayer = player(playerUuid, "OldForcedAdmissionPlayer");
+        Player newPlayer = player(playerUuid);
+        RegisteredServer forcedBackend = reachableServer("forced", 25566);
         when(proxyServer.getServer("forced")).thenAnswer(ignored -> {
             connectionManager.beginTransferSession(newPlayer);
             return Optional.of(forcedBackend);
@@ -1235,14 +1041,10 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void initialBackendPingAdmission_AfterShutdown_ReturnsEmptyWithoutPing() {
         ProxyConfig proxyConfig = mock(ProxyConfig.class);
-        RegisteredServer backendServer = mock(RegisteredServer.class);
+        RegisteredServer backendServer = reachableServer("backend", 25566);
         when(proxyServer.getConfiguration()).thenReturn(proxyConfig);
         when(proxyConfig.getAttemptConnectionOrder()).thenReturn(List.of("backend"));
-        when(proxyServer.getServer("backend")).thenReturn(Optional.of(backendServer));
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(backendServer.ping()).thenReturn(CompletableFuture.completedFuture(
-                mock(ServerPing.class)));
+        registerServer("backend", backendServer);
         connectionManager.shutdown();
 
         Optional<RegisteredServer> selected = connectionManager
@@ -1255,13 +1057,11 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void initialBackendPingCompletion_AfterShutdown_ReturnsEmpty() {
         ProxyConfig proxyConfig = mock(ProxyConfig.class);
-        RegisteredServer backendServer = mock(RegisteredServer.class);
+        RegisteredServer backendServer = server("backend", 25566);
         CompletableFuture<ServerPing> pendingPing = new CompletableFuture<>();
         when(proxyServer.getConfiguration()).thenReturn(proxyConfig);
         when(proxyConfig.getAttemptConnectionOrder()).thenReturn(List.of("backend"));
-        when(proxyServer.getServer("backend")).thenReturn(Optional.of(backendServer));
-        when(backendServer.getServerInfo()).thenReturn(
-                new ServerInfo("backend", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
+        registerServer("backend", backendServer);
         when(backendServer.ping()).thenReturn(pendingPing);
 
         CompletableFuture<Optional<RegisteredServer>> selection =
@@ -1316,22 +1116,16 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void findAvailableBackendForInitialConnectionShouldPreserveTryOrderAndExcludeAuthServer() {
         ProxyConfig proxyConfig = mock(ProxyConfig.class);
-        RegisteredServer firstBackend = mock(RegisteredServer.class);
-        RegisteredServer secondBackend = mock(RegisteredServer.class);
-        RegisteredServer authServer = mock(RegisteredServer.class);
+        RegisteredServer firstBackend = server("first", 25566);
+        RegisteredServer secondBackend = server("second", 25567);
+        RegisteredServer authServer = server("auth", 25565);
         ServerPing firstPing = mock(ServerPing.class);
         ServerPing secondPing = mock(ServerPing.class);
         when(proxyServer.getConfiguration()).thenReturn(proxyConfig);
         when(proxyConfig.getAttemptConnectionOrder()).thenReturn(List.of("auth", "first", "second"));
-        when(proxyServer.getServer("first")).thenReturn(Optional.of(firstBackend));
-        when(proxyServer.getServer("second")).thenReturn(Optional.of(secondBackend));
-        when(proxyServer.getServer("auth")).thenReturn(Optional.of(authServer));
-        when(firstBackend.getServerInfo()).thenReturn(
-                new ServerInfo("first", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(secondBackend.getServerInfo()).thenReturn(
-                new ServerInfo("second", InetSocketAddress.createUnresolved("127.0.0.1", 25567)));
-        when(authServer.getServerInfo()).thenReturn(
-                new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
+        registerServer("first", firstBackend);
+        registerServer("second", secondBackend);
+        registerServer("auth", authServer);
         when(firstBackend.ping()).thenReturn(CompletableFuture.completedFuture(firstPing));
         when(secondBackend.ping()).thenReturn(CompletableFuture.completedFuture(secondPing));
 
@@ -1345,18 +1139,14 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void findAvailableBackend_FirstReachable_ShouldNotWaitForLowerPriorityPing() throws Exception {
         ProxyConfig proxyConfig = mock(ProxyConfig.class);
-        RegisteredServer firstBackend = mock(RegisteredServer.class);
-        RegisteredServer slowBackend = mock(RegisteredServer.class);
+        RegisteredServer firstBackend = server("first", 25566);
+        RegisteredServer slowBackend = server("slow", 25567);
         ServerPing firstPing = mock(ServerPing.class);
         CompletableFuture<ServerPing> slowPing = new CompletableFuture<>();
         when(proxyServer.getConfiguration()).thenReturn(proxyConfig);
         when(proxyConfig.getAttemptConnectionOrder()).thenReturn(List.of("first", "slow"));
-        when(proxyServer.getServer("first")).thenReturn(Optional.of(firstBackend));
-        when(proxyServer.getServer("slow")).thenReturn(Optional.of(slowBackend));
-        when(firstBackend.getServerInfo()).thenReturn(
-                new ServerInfo("first", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(slowBackend.getServerInfo()).thenReturn(
-                new ServerInfo("slow", InetSocketAddress.createUnresolved("127.0.0.1", 25567)));
+        registerServer("first", firstBackend);
+        registerServer("slow", slowBackend);
         when(firstBackend.ping()).thenReturn(CompletableFuture.completedFuture(firstPing));
         when(slowBackend.ping()).thenReturn(slowPing);
 
@@ -1372,18 +1162,14 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void findAvailableBackend_LowerPriorityReachable_ShouldWaitForEarlierResult() {
         ProxyConfig proxyConfig = mock(ProxyConfig.class);
-        RegisteredServer firstBackend = mock(RegisteredServer.class);
-        RegisteredServer secondBackend = mock(RegisteredServer.class);
+        RegisteredServer firstBackend = server("first", 25566);
+        RegisteredServer secondBackend = server("second", 25567);
         CompletableFuture<ServerPing> firstPing = new CompletableFuture<>();
         ServerPing secondPing = mock(ServerPing.class);
         when(proxyServer.getConfiguration()).thenReturn(proxyConfig);
         when(proxyConfig.getAttemptConnectionOrder()).thenReturn(List.of("first", "second"));
-        when(proxyServer.getServer("first")).thenReturn(Optional.of(firstBackend));
-        when(proxyServer.getServer("second")).thenReturn(Optional.of(secondBackend));
-        when(firstBackend.getServerInfo()).thenReturn(
-                new ServerInfo("first", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(secondBackend.getServerInfo()).thenReturn(
-                new ServerInfo("second", InetSocketAddress.createUnresolved("127.0.0.1", 25567)));
+        registerServer("first", firstBackend);
+        registerServer("second", secondBackend);
         when(firstBackend.ping()).thenReturn(firstPing);
         when(secondBackend.ping()).thenReturn(CompletableFuture.completedFuture(secondPing));
 
@@ -1400,17 +1186,13 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void findAvailableBackend_Fallback_ShouldNotPingTryCandidateTwice() {
         ProxyConfig proxyConfig = mock(ProxyConfig.class);
-        RegisteredServer unavailableTryBackend = mock(RegisteredServer.class);
-        RegisteredServer fallbackBackend = mock(RegisteredServer.class);
+        RegisteredServer unavailableTryBackend = server("offline", 25566);
+        RegisteredServer fallbackBackend = server("fallback", 25567);
         ServerPing fallbackPing = mock(ServerPing.class);
         when(proxyServer.getConfiguration()).thenReturn(proxyConfig);
         when(proxyConfig.getAttemptConnectionOrder()).thenReturn(List.of("offline"));
-        when(proxyServer.getServer("offline")).thenReturn(Optional.of(unavailableTryBackend));
+        registerServer("offline", unavailableTryBackend);
         when(proxyServer.getAllServers()).thenReturn(List.of(unavailableTryBackend, fallbackBackend));
-        when(unavailableTryBackend.getServerInfo()).thenReturn(
-                new ServerInfo("offline", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
-        when(fallbackBackend.getServerInfo()).thenReturn(
-                new ServerInfo("fallback", InetSocketAddress.createUnresolved("127.0.0.1", 25567)));
         when(unavailableTryBackend.ping()).thenReturn(
                 CompletableFuture.failedFuture(new IllegalStateException("offline")));
         when(fallbackBackend.ping()).thenReturn(CompletableFuture.completedFuture(fallbackPing));
@@ -1425,13 +1207,11 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Test
     void findAvailableBackend_RepeatedOutage_ShouldThrottleFallbackWarnings() {
         ProxyConfig proxyConfig = mock(ProxyConfig.class);
-        RegisteredServer unavailableBackend = mock(RegisteredServer.class);
+        RegisteredServer unavailableBackend = server("offline", 25566);
         when(proxyServer.getConfiguration()).thenReturn(proxyConfig);
         when(proxyConfig.getAttemptConnectionOrder()).thenReturn(List.of("offline"));
-        when(proxyServer.getServer("offline")).thenReturn(Optional.of(unavailableBackend));
+        registerServer("offline", unavailableBackend);
         when(proxyServer.getAllServers()).thenReturn(List.of(unavailableBackend));
-        when(unavailableBackend.getServerInfo()).thenReturn(
-                new ServerInfo("offline", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
         when(unavailableBackend.ping()).thenReturn(
                 CompletableFuture.failedFuture(new IllegalStateException("offline")));
 
@@ -1446,30 +1226,98 @@ class ConnectionManagerLifecycleIntegrationTest {
         return mock(Player.class);
     }
 
+    private static Player player(UUID playerUuid) {
+        Player player = mock(Player.class);
+        when(player.getUniqueId()).thenReturn(playerUuid);
+        return player;
+    }
+
+    private static Player player(UUID playerUuid, String username) {
+        Player player = player(playerUuid);
+        when(player.getUsername()).thenReturn(username);
+        return player;
+    }
+
+    private static Player player(UUID playerUuid, String username, String remoteAddress) {
+        Player player = player(playerUuid, username);
+        when(player.getRemoteAddress()).thenReturn(new InetSocketAddress(remoteAddress, 25565));
+        return player;
+    }
+
+    private static Player activePlayer(UUID playerUuid, String username) {
+        Player player = player(playerUuid, username);
+        when(player.isActive()).thenReturn(true);
+        return player;
+    }
+
+    private static Player activePlayer(UUID playerUuid, String username, String remoteAddress) {
+        Player player = activePlayer(playerUuid, username);
+        when(player.getRemoteAddress()).thenReturn(new InetSocketAddress(remoteAddress, 25565));
+        return player;
+    }
+
+    private static RegisteredServer server(String name, int port) {
+        RegisteredServer server = mock(RegisteredServer.class);
+        when(server.getServerInfo()).thenReturn(
+                new ServerInfo(name, InetSocketAddress.createUnresolved("127.0.0.1", port)));
+        return server;
+    }
+
+    private static RegisteredServer reachableServer(String name, int port) {
+        RegisteredServer server = server(name, port);
+        when(server.ping()).thenReturn(CompletableFuture.completedFuture(mock(ServerPing.class)));
+        return server;
+    }
+
+    private void registerServer(String name, RegisteredServer server) {
+        when(proxyServer.getServer(name)).thenReturn(Optional.of(server));
+    }
+
+    private void stubAuthorizedSession(UUID playerUuid, String username) {
+        when(authCache.getAuthorizedPlayer(playerUuid)).thenReturn(new CachedAuthUser(
+                playerUuid, username, "127.0.0.1", System.currentTimeMillis(), false, null));
+        when(authCache.hasActiveSession(eq(playerUuid), any(), any())).thenReturn(true);
+    }
+
+    private static void stubSuccessfulConnect(Player player, RegisteredServer backend,
+                                              ConnectionRequestBuilder builder,
+                                              ConnectionRequestBuilder.Result result) {
+        when(player.createConnectionRequest(backend)).thenReturn(builder);
+        when(builder.connect()).thenReturn(CompletableFuture.completedFuture(result));
+        when(result.isSuccessful()).thenReturn(true);
+    }
+
+    private void stubRetryScheduler(Scheduler scheduler, Scheduler.TaskBuilder taskBuilder,
+                                    long delay, TimeUnit unit) {
+        when(proxyServer.getScheduler()).thenReturn(scheduler);
+        when(scheduler.buildTask(any(), org.mockito.ArgumentMatchers.<Consumer<ScheduledTask>>any()))
+                .thenReturn(taskBuilder);
+        when(taskBuilder.delay(eq(delay), eq(unit))).thenReturn(taskBuilder);
+    }
+
+    private static ArgumentCaptor<Consumer<ScheduledTask>> schedulerCallbackCaptor() {
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Consumer<ScheduledTask>> captor = ArgumentCaptor.forClass(Consumer.class);
+        return captor;
+    }
+
     @Test
     void backendWaitSchedulerCallback_shouldNotBlockWhileForcedHostPingIsPending() throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Player player = mock(Player.class);
-        RegisteredServer forcedBackend = mock(RegisteredServer.class);
+        Player player = activePlayer(playerUuid, "AsyncRetryPlayer");
+        RegisteredServer forcedBackend = server("forced", 25566);
         ServerConnection authConnection = mock(ServerConnection.class);
         Scheduler scheduler = mock(Scheduler.class);
         Scheduler.TaskBuilder taskBuilder = mock(Scheduler.TaskBuilder.class);
         ScheduledTask scheduledTask = mock(ScheduledTask.class);
         CompletableFuture<ServerPing> pendingPing = new CompletableFuture<>();
-        @SuppressWarnings("unchecked")
-        org.mockito.ArgumentCaptor<Consumer<ScheduledTask>> callbackCaptor =
-                org.mockito.ArgumentCaptor.forClass(Consumer.class);
+        ArgumentCaptor<Consumer<ScheduledTask>> callbackCaptor = schedulerCallbackCaptor();
 
-        when(player.getUniqueId()).thenReturn(playerUuid);
-        when(player.getUsername()).thenReturn("AsyncRetryPlayer");
-        when(player.isActive()).thenReturn(true);
         when(player.getCurrentServer()).thenReturn(Optional.of(authConnection));
         when(authConnection.getServerInfo()).thenReturn(
                 new ServerInfo("auth", InetSocketAddress.createUnresolved("127.0.0.1", 25565)));
-        when(forcedBackend.getServerInfo()).thenReturn(
-                new ServerInfo("forced", InetSocketAddress.createUnresolved("127.0.0.1", 25566)));
         when(forcedBackend.ping()).thenReturn(pendingPing);
-        when(proxyServer.getServer("forced")).thenReturn(Optional.of(forcedBackend));
+        registerServer("forced", forcedBackend);
         when(proxyServer.getScheduler()).thenReturn(scheduler);
         when(scheduler.buildTask(any(), callbackCaptor.capture())).thenReturn(taskBuilder);
         when(taskBuilder.delay(eq(5L), eq(TimeUnit.SECONDS))).thenReturn(taskBuilder);
