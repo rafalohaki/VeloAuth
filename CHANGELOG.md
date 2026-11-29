@@ -67,7 +67,7 @@ All notable user-visible changes to VeloAuth are documented in this file.
   secret keys and inline YAML mappings.
 - A `+` or a malformed `%` escape in a connection-URL password is kept as typed.
 - Invalid `alerts` settings are rejected when the configuration is loaded instead of failing
-  during startup, and resolver limits are validated also when the premium check is disabled.
+  during startup, and resolver limits are also validated when the premium check is disabled.
 - A malformed Discord webhook URL is rejected without writing its token to the log.
 - Embedded runtime downloads abort when the repository stalls, and a trickling resolver response
   no longer holds a lookup permit.
