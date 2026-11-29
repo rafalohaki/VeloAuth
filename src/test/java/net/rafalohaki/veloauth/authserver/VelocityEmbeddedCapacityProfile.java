@@ -245,33 +245,53 @@ final class VelocityEmbeddedCapacityProfile {
             Duration controlTimeout,
             Path controlDirectory) {
 
-        @SuppressWarnings("PMD.AvoidUsingHardCodedIP") // Only exact loopback literals are allowed.
         private static ProfileConfiguration fromSystemProperties() {
-            String host = System.getProperty("veloauth.capacity.host", "::1");
-            if (!"127.0.0.1".equals(host) && !"::1".equals(host)) {
-                throw new IllegalArgumentException("Capacity profile may target loopback only");
-            }
-            int port = Integer.getInteger("veloauth.capacity.port", 25565);
-            if (port < 1 || port > 65_535) {
-                throw new IllegalArgumentException("Capacity port must be in range 1-65535");
-            }
+            String host = loopbackHostProperty();
+            int port = portProperty();
             List<Integer> targets = parseTargets(
                     System.getProperty("veloauth.capacity.targets", "1000,5000,10000"));
-            int concurrency = Integer.getInteger("veloauth.capacity.connect-concurrency", 256);
-            if (concurrency < 1 || concurrency > targets.getLast()) {
-                throw new IllegalArgumentException("Capacity connect concurrency is out of range");
-            }
-            Path controlDirectory = Path.of(requiredProperty("veloauth.capacity.control-dir"));
-            if (!controlDirectory.isAbsolute() || Files.isSymbolicLink(controlDirectory)) {
-                throw new IllegalArgumentException(
-                        "Capacity control directory must be an absolute non-symlink path");
-            }
+            int concurrency = connectConcurrencyProperty(targets);
+            Path controlDirectory = controlDirectoryProperty();
             Duration batchTimeout = positiveDurationProperty(
                     "veloauth.capacity.batch-timeout-seconds", DEFAULT_BATCH_TIMEOUT);
             Duration controlTimeout = positiveDurationProperty(
                     "veloauth.capacity.control-timeout-seconds", DEFAULT_CONTROL_TIMEOUT);
             return new ProfileConfiguration(host, port, targets, concurrency,
                     batchTimeout, controlTimeout, controlDirectory.toAbsolutePath().normalize());
+        }
+
+        @SuppressWarnings("PMD.AvoidUsingHardCodedIP") // Only exact loopback literals are allowed.
+        private static String loopbackHostProperty() {
+            String host = System.getProperty("veloauth.capacity.host", "::1");
+            if (!"127.0.0.1".equals(host) && !"::1".equals(host)) {
+                throw new IllegalArgumentException("Capacity profile may target loopback only");
+            }
+            return host;
+        }
+
+        private static int portProperty() {
+            int port = Integer.getInteger("veloauth.capacity.port", 25565);
+            if (port < 1 || port > 65_535) {
+                throw new IllegalArgumentException("Capacity port must be in range 1-65535");
+            }
+            return port;
+        }
+
+        private static int connectConcurrencyProperty(List<Integer> targets) {
+            int concurrency = Integer.getInteger("veloauth.capacity.connect-concurrency", 256);
+            if (concurrency < 1 || concurrency > targets.getLast()) {
+                throw new IllegalArgumentException("Capacity connect concurrency is out of range");
+            }
+            return concurrency;
+        }
+
+        private static Path controlDirectoryProperty() {
+            Path controlDirectory = Path.of(requiredProperty("veloauth.capacity.control-dir"));
+            if (!controlDirectory.isAbsolute() || Files.isSymbolicLink(controlDirectory)) {
+                throw new IllegalArgumentException(
+                        "Capacity control directory must be an absolute non-symlink path");
+            }
+            return controlDirectory;
         }
 
         private static String requiredProperty(String name) {

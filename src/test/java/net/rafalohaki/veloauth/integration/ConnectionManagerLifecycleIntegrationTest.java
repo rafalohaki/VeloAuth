@@ -241,8 +241,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         when(proxyServer.getConfiguration()).thenReturn(proxyConfig);
         when(proxyConfig.getAttemptConnectionOrder()).thenReturn(List.of());
         when(proxyServer.getAllServers()).thenReturn(List.of());
-        stubRetryScheduler(scheduler, taskBuilder, 5, TimeUnit.SECONDS);
-        when(taskBuilder.schedule()).thenReturn(backendWaitTask);
+        stubRetryScheduler(scheduler, taskBuilder, 5, TimeUnit.SECONDS, backendWaitTask);
 
         connectionManager.beginTransferSession(player);
 
@@ -376,28 +375,18 @@ class ConnectionManagerLifecycleIntegrationTest {
         ScheduledTask newAutoTransfer = mock(ScheduledTask.class);
         CountDownLatch oldConnectionStarted = new CountDownLatch(1);
         CountDownLatch newConnectionStarted = new CountDownLatch(1);
-        ArgumentCaptor<Consumer<ScheduledTask>> callbackCaptor = schedulerCallbackCaptor();
 
         when(newPlayer.getCurrentServer()).thenReturn(Optional.of(authConnection));
         when(authConnection.getServer()).thenReturn(authServer);
         registerServer("backend", backendServer);
-        when(oldPlayer.createConnectionRequest(backendServer)).thenReturn(oldRequest);
-        when(oldRequest.connect()).thenAnswer(ignored -> {
-            oldConnectionStarted.countDown();
-            return oldConnection;
-        });
-        when(newPlayer.createConnectionRequest(backendServer)).thenReturn(newRequest);
-        when(newRequest.connect()).thenAnswer(ignored -> {
-            newConnectionStarted.countDown();
-            return CompletableFuture.completedFuture(newResult);
-        });
+        stubStartedConnect(oldPlayer, backendServer, oldRequest, oldConnectionStarted, oldConnection);
+        stubStartedConnect(newPlayer, backendServer, newRequest, newConnectionStarted,
+                CompletableFuture.completedFuture(newResult));
         when(oldResult.isSuccessful()).thenReturn(true);
         when(newResult.isSuccessful()).thenReturn(true);
         stubAuthorizedSession(playerUuid, "NewPlayer");
-        when(proxyServer.getScheduler()).thenReturn(scheduler);
-        when(scheduler.buildTask(any(), callbackCaptor.capture())).thenReturn(taskBuilder);
-        when(taskBuilder.delay(1500L, TimeUnit.MILLISECONDS)).thenReturn(taskBuilder);
-        when(taskBuilder.schedule()).thenReturn(newAutoTransfer);
+        ArgumentCaptor<Consumer<ScheduledTask>> callbackCaptor = stubRetryScheduler(
+                scheduler, taskBuilder, 1500L, TimeUnit.MILLISECONDS, newAutoTransfer);
         connectionManager.beginTransferSession(oldPlayer);
         connectionManager.setForcedHostTarget(oldPlayer, "backend");
 
@@ -572,7 +561,6 @@ class ConnectionManagerLifecycleIntegrationTest {
         CountDownLatch retryStarted = new CountDownLatch(1);
         java.util.concurrent.atomic.AtomicInteger currentServerCalls =
                 new java.util.concurrent.atomic.AtomicInteger();
-        ArgumentCaptor<Consumer<ScheduledTask>> callbackCaptor = schedulerCallbackCaptor();
         when(player.getCurrentServer()).thenAnswer(ignored ->
                 Optional.of(currentServerCalls.getAndIncrement() == 0
                         ? backendConnection
@@ -592,10 +580,8 @@ class ConnectionManagerLifecycleIntegrationTest {
         when(backendFailure.isSuccessful()).thenReturn(false);
         when(authSuccess.isSuccessful()).thenReturn(true);
         when(retrySuccess.isSuccessful()).thenReturn(true);
-        when(proxyServer.getScheduler()).thenReturn(scheduler);
-        when(scheduler.buildTask(any(), callbackCaptor.capture())).thenReturn(taskBuilder);
-        when(taskBuilder.delay(1500L, TimeUnit.MILLISECONDS)).thenReturn(taskBuilder);
-        when(taskBuilder.schedule()).thenReturn(pendingTransfer);
+        ArgumentCaptor<Consumer<ScheduledTask>> callbackCaptor = stubRetryScheduler(
+                scheduler, taskBuilder, 1500L, TimeUnit.MILLISECONDS, pendingTransfer);
         connectionManager.beginTransferSession(player);
         connectionManager.setForcedHostTarget(player, "backend");
 
@@ -628,7 +614,6 @@ class ConnectionManagerLifecycleIntegrationTest {
         Scheduler.TaskBuilder taskBuilder = mock(Scheduler.TaskBuilder.class);
         ScheduledTask oldTimeoutTask = mock(ScheduledTask.class);
         ScheduledTask newTimeoutTask = mock(ScheduledTask.class);
-        ArgumentCaptor<Consumer<ScheduledTask>> callbackCaptor = schedulerCallbackCaptor();
 
         when(oldPlayer.getCurrentServer()).thenReturn(Optional.of(authConnection));
         when(newPlayer.getCurrentServer()).thenReturn(Optional.of(authConnection));
@@ -644,10 +629,8 @@ class ConnectionManagerLifecycleIntegrationTest {
         when(newRetryRequest.connect()).thenReturn(newRetry);
         when(oldRetrySuccess.isSuccessful()).thenReturn(true);
         when(newRetrySuccess.isSuccessful()).thenReturn(true);
-        when(proxyServer.getScheduler()).thenReturn(scheduler);
-        when(scheduler.buildTask(any(), callbackCaptor.capture())).thenReturn(taskBuilder);
-        when(taskBuilder.delay(400L, TimeUnit.MILLISECONDS)).thenReturn(taskBuilder);
-        when(taskBuilder.schedule()).thenReturn(oldTimeoutTask, newTimeoutTask);
+        ArgumentCaptor<Consumer<ScheduledTask>> callbackCaptor = stubRetryScheduler(
+                scheduler, taskBuilder, 400L, TimeUnit.MILLISECONDS, oldTimeoutTask, newTimeoutTask);
 
         connectionManager.beginTransferSession(oldPlayer);
         connectionManager.setForcedHostTarget(oldPlayer, "backend");
@@ -1287,12 +1270,25 @@ class ConnectionManagerLifecycleIntegrationTest {
         when(result.isSuccessful()).thenReturn(true);
     }
 
-    private void stubRetryScheduler(Scheduler scheduler, Scheduler.TaskBuilder taskBuilder,
-                                    long delay, TimeUnit unit) {
+    private ArgumentCaptor<Consumer<ScheduledTask>> stubRetryScheduler(
+            Scheduler scheduler, Scheduler.TaskBuilder taskBuilder,
+            long delay, TimeUnit unit, ScheduledTask firstTask, ScheduledTask... furtherTasks) {
+        ArgumentCaptor<Consumer<ScheduledTask>> callbackCaptor = schedulerCallbackCaptor();
         when(proxyServer.getScheduler()).thenReturn(scheduler);
-        when(scheduler.buildTask(any(), org.mockito.ArgumentMatchers.<Consumer<ScheduledTask>>any()))
-                .thenReturn(taskBuilder);
+        when(scheduler.buildTask(any(), callbackCaptor.capture())).thenReturn(taskBuilder);
         when(taskBuilder.delay(delay, unit)).thenReturn(taskBuilder);
+        when(taskBuilder.schedule()).thenReturn(firstTask, furtherTasks);
+        return callbackCaptor;
+    }
+
+    private static void stubStartedConnect(Player player, RegisteredServer server,
+                                           ConnectionRequestBuilder builder, CountDownLatch started,
+                                           CompletableFuture<ConnectionRequestBuilder.Result> connection) {
+        when(player.createConnectionRequest(server)).thenReturn(builder);
+        when(builder.connect()).thenAnswer(ignored -> {
+            started.countDown();
+            return connection;
+        });
     }
 
     private static ArgumentCaptor<Consumer<ScheduledTask>> schedulerCallbackCaptor() {
