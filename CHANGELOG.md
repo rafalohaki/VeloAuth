@@ -4,15 +4,14 @@ All notable user-visible changes to VeloAuth are documented in this file.
 
 ## [Unreleased]
 
-### Added
-
-- VeloAuth now checks Modrinth for newer stable releases and notifies administrators in the
-  console and when they join. Checks are enabled by default and never download or install
-  updates. Set `updates.check-enabled: false` and restart the proxy to disable them.
-
 ## [1.6.4] - 2026-11-29
 
 ### Added
+
+- VeloAuth checks Modrinth for newer stable releases. It logs a notice in the Velocity console
+  and notifies players with `veloauth.admin` when they join. Checks are enabled by default and
+  never download or install updates. Set `updates.check-enabled: false` and restart the proxy
+  to disable them.
 
 - `connection.strict-forced-hosts` (default `false`): a player who joined through a Velocity
   forced host is only sent to that host's servers, in the configured order, and waits on the auth

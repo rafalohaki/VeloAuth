@@ -246,12 +246,14 @@ class UpdateCheckServiceTest {
     void shutdown_interruptsRunningCheckAndSuppressesLatePublication() throws Exception {
         ScheduledExecutorService scheduler = newTestScheduler();
         CountDownLatch fetchStarted = new CountDownLatch(1);
+        // Never released: the fetch blocks until shutdown() interrupts the checker.
+        CountDownLatch blockedUntilInterrupt = new CountDownLatch(1);
         AtomicBoolean interrupted = new AtomicBoolean();
         List<ModrinthVersionClient.Release> observed = new ArrayList<>();
         service = new UpdateCheckService(INSTALLED, logger, version -> {
             fetchStarted.countDown();
             try {
-                Thread.sleep(Duration.ofMinutes(5));
+                blockedUntilInterrupt.await();
             } catch (InterruptedException exception) {
                 interrupted.set(true);
                 throw exception;
@@ -281,7 +283,7 @@ class UpdateCheckServiceTest {
             fetchStarted.countDown();
             try {
                 allowCompletion.await(5, TimeUnit.SECONDS);
-            } catch (InterruptedException exception) {
+            } catch (InterruptedException _) {
                 interrupted.set(true);
             }
             return Optional.of(new ModrinthVersionClient.Release(OBSERVED_LATEST, true));

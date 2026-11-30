@@ -15,15 +15,15 @@ import java.util.regex.Pattern;
  */
 final class YamlStructureGuard {
 
+    private static final String UPDATES_SECTION = "updates";
     private static final Pattern KEY_AND_REMAINDER = Pattern.compile(
             "^([ \\t]*)([\"']?)([A-Za-z0-9_-]+)\\2[ \\t]*:(.*)$");
     private static final Set<String> MAP_KEYS = Set.of(
             "database", "postgresql", "cache", "auth-server", "embedded", "picolimbo",
             "connection", "security", "password-policy", "premium", "resolver", "floodgate",
-            "alerts", "discord", "audit-log", "two-factor", "report", "updates");
+            "alerts", "discord", "audit-log", "two-factor", "report", UPDATES_SECTION);
     private static final Set<String> REQUIRED_SCALAR_KEYS = Set.of(
             "mode", "strict-forced-hosts", "global-fallback");
-    private static final String UPDATES_SECTION = "updates";
     private static final Set<String> UPDATES_SCALAR_KEYS = Set.of("check-enabled");
 
     private YamlStructureGuard() {

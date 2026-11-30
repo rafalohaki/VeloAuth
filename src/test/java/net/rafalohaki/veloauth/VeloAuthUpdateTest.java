@@ -12,6 +12,8 @@ import net.rafalohaki.veloauth.update.UpdateCheckService;
 import org.bstats.velocity.Metrics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.slf4j.Logger;
 
 import java.nio.file.Path;
@@ -103,43 +105,19 @@ class VeloAuthUpdateTest {
         verify(player).sendMessage(notice);
     }
 
-    @Test
-    void onPostLogin_withoutPermission_receivesNothing() {
-        plugin.publishPluginRelease(new ModrinthVersionClient.Release(LATEST_VERSION, true));
-        when(player.isActive()).thenReturn(true);
-        when(player.hasPermission(ADMIN_PERMISSION)).thenReturn(false);
-
-        plugin.onPostLogin(new PostLoginEvent(player));
-
-        verify(player, never()).sendMessage(any(Component.class));
-    }
-
-    @Test
-    void onPostLogin_inactivePlayer_receivesNothingEvenWithPermission() {
-        plugin.publishPluginRelease(new ModrinthVersionClient.Release(LATEST_VERSION, true));
-        when(player.isActive()).thenReturn(false);
-        when(player.hasPermission(ADMIN_PERMISSION)).thenReturn(true);
-
-        plugin.onPostLogin(new PostLoginEvent(player));
-
-        verify(player, never()).sendMessage(any(Component.class));
-    }
-
-    @Test
-    void onPostLogin_noNewerRelease_receivesNothing() {
-        plugin.publishPluginRelease(new ModrinthVersionClient.Release(LATEST_VERSION, false));
-        when(player.isActive()).thenReturn(true);
-        when(player.hasPermission(ADMIN_PERMISSION)).thenReturn(true);
-
-        plugin.onPostLogin(new PostLoginEvent(player));
-
-        verify(player, never()).sendMessage(any(Component.class));
-    }
-
-    @Test
-    void onPostLogin_noSuccessfulComparison_receivesNothing() {
-        when(player.isActive()).thenReturn(true);
-        when(player.hasPermission(ADMIN_PERMISSION)).thenReturn(true);
+    @ParameterizedTest(name = "{0}")
+    @CsvSource({
+        "no permission, true, false, true",
+        "inactive player, false, true, true",
+        "no newer release, true, true, false",
+        "no successful comparison, true, true, "
+    })
+    void onPostLogin_skipsNotice(String scenario, boolean active, boolean permitted, Boolean updateAvailable) {
+        if (updateAvailable != null) {
+            plugin.publishPluginRelease(new ModrinthVersionClient.Release(LATEST_VERSION, updateAvailable));
+        }
+        when(player.isActive()).thenReturn(active);
+        when(player.hasPermission(ADMIN_PERMISSION)).thenReturn(permitted);
 
         plugin.onPostLogin(new PostLoginEvent(player));
 

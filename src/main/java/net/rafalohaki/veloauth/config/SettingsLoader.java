@@ -24,15 +24,16 @@ final class SettingsLoader {
     private static final String CONFIG_KEY_TIMEOUT_SECONDS = "timeout-seconds";
     private static final String CONFIG_KEY_SECURITY = "security";
     private static final String CONFIG_KEY_ALERTS = "alerts";
+    private static final String CONFIG_KEY_CHECK_ENABLED = "check-enabled";
     private static final List<String> CONNECTION_KEYS = List.of(
             CONFIG_KEY_TIMEOUT_SECONDS, "ping-timeout-ms", "auto-transfer-delay-ms",
             "global-fallback", "strict-forced-hosts");
     private static final String CONNECTION_KEYS_TEXT = String.join(", ", CONNECTION_KEYS);
     private static final List<String> UPDATE_KEYS = List.of(
-            "check-enabled", "check-interval-hours");
+            CONFIG_KEY_CHECK_ENABLED, "check-interval-hours");
     private static final String UPDATE_KEYS_TEXT = String.join(", ", UPDATE_KEYS);
     private static final Set<String> STRICT_BOOLEAN_KEYS = Set.of(
-            "global-fallback", "strict-forced-hosts", "check-enabled");
+            "global-fallback", "strict-forced-hosts", CONFIG_KEY_CHECK_ENABLED);
 
     private SettingsLoader() {}
 
@@ -229,7 +230,7 @@ final class SettingsLoader {
         if (!premium.isEmpty()) {
             Settings.PremiumSettings target = state.premium;
             boolean checkEnabled = YamlParserUtils.getBoolean(
-                    premium, "check-enabled", target.isCheckEnabled());
+                    premium, CONFIG_KEY_CHECK_ENABLED, target.isCheckEnabled());
             boolean allowCracked = YamlParserUtils.getBoolean(
                     premium, "allow-cracked-on-premium-nicks", target.isAllowCrackedOnPremiumNicks());
             boolean bypass = YamlParserUtils.getBoolean(

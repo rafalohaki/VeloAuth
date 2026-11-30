@@ -238,52 +238,70 @@ public final class ModrinthVersionClient {
             if (!root.isJsonArray()) {
                 return Optional.empty();
             }
-            JsonArray entries = root.getAsJsonArray();
-            SemanticVersion latest = null;
-            String latestVersion = null;
-            for (JsonElement entry : entries) {
-                if (!entry.isJsonObject()) {
-                    continue;
-                }
-                JsonObject release = entry.getAsJsonObject();
-                if (!isStableVelocityRelease(release)) {
-                    continue;
-                }
-                String versionNumber = stringField(release, "version_number");
-                SemanticVersion candidate = parseStableVersion(versionNumber);
-                if (candidate == null) {
-                    continue;
-                }
-                if (latest == null || candidate.compareTo(latest) > 0) {
-                    latest = candidate;
-                    latestVersion = versionNumber;
-                }
-            }
-            if (latest == null) {
-                return Optional.empty();
-            }
-            return Optional.of(new Release(latestVersion, latest.compareTo(installed) > 0));
+            return latestRelease(root.getAsJsonArray(), installed);
         } catch (JsonParseException | IllegalStateException | UnsupportedOperationException _) {
             return Optional.empty();
         }
     }
 
+    /**
+     * Picks the newest stable Velocity release. Only a strictly newer version replaces the
+     * current pick, so the first of numerically equal releases wins and its version string is
+     * reported exactly as published.
+     */
+    private static Optional<Release> latestRelease(JsonArray entries, SemanticVersion installed) {
+        String latestVersion = null;
+        SemanticVersion latest = null;
+        for (JsonElement entry : entries) {
+            String versionNumber = stableReleaseVersion(entry);
+            SemanticVersion candidate = parseStableVersion(versionNumber);
+            if (candidate == null) {
+                continue;
+            }
+            if (latest == null || candidate.compareTo(latest) > 0) {
+                latest = candidate;
+                latestVersion = versionNumber;
+            }
+        }
+        if (latest == null) {
+            return Optional.empty();
+        }
+        return Optional.of(new Release(latestVersion, latest.compareTo(installed) > 0));
+    }
+
+    /** Published version string of a listed stable Velocity release, or null when unusable. */
+    private static String stableReleaseVersion(JsonElement entry) {
+        if (!entry.isJsonObject()) {
+            return null;
+        }
+        JsonObject release = entry.getAsJsonObject();
+        if (!isStableVelocityRelease(release)) {
+            return null;
+        }
+        return stringField(release, "version_number");
+    }
+
     private static boolean isStableVelocityRelease(JsonObject release) {
-        if (!VERSION_TYPE_RELEASE.equals(stringField(release, "version_type"))) {
-            return false;
-        }
+        return VERSION_TYPE_RELEASE.equals(stringField(release, "version_type"))
+                && isListed(release)
+                && hasVelocityLoader(release.get("loaders"));
+    }
+
+    /**
+     * A release without a status counts as listed; any explicit status other than
+     * {@code listed}, including JSON null, excludes it.
+     */
+    private static boolean isListed(JsonObject release) {
         JsonElement status = release.get("status");
-        if (status != null && !STATUS_LISTED.equals(stringField(release, "status"))) {
-            return false;
-        }
-        JsonElement loaders = release.get("loaders");
+        return status == null || STATUS_LISTED.equals(stringValue(status));
+    }
+
+    private static boolean hasVelocityLoader(JsonElement loaders) {
         if (loaders == null || !loaders.isJsonArray()) {
             return false;
         }
         for (JsonElement loader : loaders.getAsJsonArray()) {
-            if (loader.isJsonPrimitive()
-                    && loader.getAsJsonPrimitive().isString()
-                    && LOADER_VELOCITY.equalsIgnoreCase(loader.getAsString())) {
+            if (LOADER_VELOCITY.equalsIgnoreCase(stringValue(loader))) {
                 return true;
             }
         }
@@ -291,7 +309,11 @@ public final class ModrinthVersionClient {
     }
 
     private static String stringField(JsonObject object, String name) {
-        JsonElement value = object.get(name);
+        return stringValue(object.get(name));
+    }
+
+    /** Strict string accessor: any other JSON type, including JSON null, yields null. */
+    private static String stringValue(JsonElement value) {
         if (value == null
                 || !value.isJsonPrimitive()
                 || !value.getAsJsonPrimitive().isString()) {
@@ -344,7 +366,7 @@ public final class ModrinthVersionClient {
                 return comparison;
             }
             comparison = Integer.compare(minor, other.minor);
-            return comparison != 0 ? comparison : Integer.compare(patch, other.patch);
+            return comparison == 0 ? Integer.compare(patch, other.patch) : comparison;
         }
     }
 }

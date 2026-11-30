@@ -36,7 +36,12 @@ public final class UpdateCheckService {
     private static final String NEWER_RELEASE_LOG =
             "A newer VeloAuth release is available: {} (installed {}). Download: {}";
 
-    /** Blocking lookup of the newest published release; invoked off the event thread. */
+    /**
+     * Blocking lookup of the newest published release; invoked off the event thread.
+     *
+     * @return the newest published release, never {@code null}; empty when there is no
+     *         release to compare
+     */
     @FunctionalInterface
     public interface ReleaseFetcher {
         Optional<ModrinthVersionClient.Release> fetch(String installedVersion)
@@ -131,7 +136,7 @@ public final class UpdateCheckService {
                 logger.debug("VeloAuth update checker did not stop within {} seconds",
                         SHUTDOWN_TIMEOUT_SECONDS);
             }
-        } catch (InterruptedException exception) {
+        } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
             logger.debug("Interrupted while stopping the VeloAuth update checker");
         }
@@ -207,7 +212,7 @@ public final class UpdateCheckService {
             return;
         }
 
-        if (fetched == null || fetched.isEmpty()) {
+        if (fetched.isEmpty()) {
             return;
         }
         publish(fetched.get());

@@ -231,7 +231,7 @@ public class VeloAuth {
         Settings.UpdateSettings updateSettings;
         try {
             updateSettings = settings.getUpdateSettings();
-        } catch (RuntimeException exception) {
+        } catch (RuntimeException _) {
             logger.debug("VeloAuth update settings could not be read; skipping release check");
             return;
         }
