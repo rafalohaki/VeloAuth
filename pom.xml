@@ -48,7 +48,7 @@
         <mcprotocollib.resolved-version>${mcprotocollib.version}</mcprotocollib.resolved-version>
         <mcprotocollib.sha256>aac3344ae89b14d1dca961ff462532c4b75a7da42a4c73c470535e7c17a97874</mcprotocollib.sha256>
         <!-- Compile/test contract for the Netty API supplied by Velocity at runtime. -->
-        <embedded.netty.version>4.2.19.Final</embedded.netty.version>
+        <embedded.netty.version>4.2.21.Final</embedded.netty.version>
         <!--
           The embedded protocol runtime is downloaded on first use, verified byte-for-byte and
           loaded from VeloAuth's private runtime directory. The coordinate remains a compile-only
