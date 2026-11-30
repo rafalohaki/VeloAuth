@@ -68,7 +68,7 @@ if (!['A', 'B', 'AUTH'].includes(expect)) usage('expect must be A, B or AUTH');
 
 let recovery = false;
 let waitSeconds = 12;
-const extraArgv = argv.slice(5)[Symbol.iterator]();
+const extraArgv = argv.slice(5).values();
 for (const arg of extraArgv) {
   if (arg === '--recovery') {
     recovery = true;
