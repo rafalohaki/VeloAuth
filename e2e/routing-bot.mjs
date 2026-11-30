@@ -1,15 +1,14 @@
-'use strict';
-
 /**
  * Routing-lab Mineflayer bot for VeloAuth 1.6.4 (PR #94).
  *
  * Usage:
- *   node e2e/routing-bot.js <tcpHost> <port> <username> <fakeHost> <A|B|AUTH>
+ *   node e2e/routing-bot.mjs TCP_HOST PORT USERNAME FAKE_HOST A|B|AUTH
  *       [--recovery] [--wait-seconds N]
  *
- * The TCP connection always targets <tcpHost>:<port>; <fakeHost> is sent only in the
+ * The TCP connection always targets TCP_HOST:PORT; FAKE_HOST is sent only in the
  * Minecraft handshake, so the proxy sees the requested virtual host without DNS.
- * The bot registers a fresh account, then asserts the expected NanoLimbo join marker.
+ * The bot registers a fresh account with a per-process random password, then
+ * asserts the expected NanoLimbo join marker.
  *
  * AUTH means: stay connected on the auth server for --wait-seconds (default 12) and
  * assert neither backend marker arrived. --recovery prints AUTH_REACHED after
@@ -18,9 +17,12 @@
  * Exit code 0 and "ROUTING PASS ..." on success; 1 with a transcript on failure.
  */
 
-const mineflayer = require('mineflayer');
+import { randomBytes } from 'node:crypto';
+import mineflayer from 'mineflayer';
 
-const PASSWORD = 'LabPass123';
+// Throwaway lab account only, never printed. Upper, lower, digit and symbol keep
+// it inside VeloAuth's default 8-72 character password policy.
+const PASSWORD = `Lab${randomBytes(16).toString('hex')}A1!`;
 // NanoLimbo 1.13.0 maps 1.20.4 to its V1_20_3 protocol. In this lab, Velocity
 // 4.3.1 server switches to that backend intermittently fail with a configuration-
 // state packet decode error. 1.20.2 is the closest NanoLimbo-supported version
@@ -35,10 +37,23 @@ const GLOBAL_TIMEOUT_MS = 150_000;
 
 const MARKER_A = 'LAB_A';
 const MARKER_B = 'LAB_B';
+// Word-boundary regex literals keep LAB_AUTH from matching the LAB_A marker.
+const MARKER_PATTERNS = { A: /\bLAB_A\b/, B: /\bLAB_B\b/ };
+
+function markerPatternFor(value) {
+  switch (value) {
+    case 'A':
+      return MARKER_PATTERNS.A;
+    case 'B':
+      return MARKER_PATTERNS.B;
+    default:
+      return null;
+  }
+}
 
 function usage(message) {
   console.error(`routing-bot: ${message}`);
-  console.error('usage: node e2e/routing-bot.js <tcpHost> <port> <username> <fakeHost> <A|B|AUTH> [--recovery] [--wait-seconds N]');
+  console.error('usage: node e2e/routing-bot.mjs TCP_HOST PORT USERNAME FAKE_HOST A|B|AUTH [--recovery] [--wait-seconds N]');
   process.exit(2);
 }
 
@@ -53,14 +68,14 @@ if (!['A', 'B', 'AUTH'].includes(expect)) usage('expect must be A, B or AUTH');
 
 let recovery = false;
 let waitSeconds = 12;
-for (let i = 5; i < argv.length; i += 1) {
-  const arg = argv[i];
+const extraArgv = argv.slice(5)[Symbol.iterator]();
+for (const arg of extraArgv) {
   if (arg === '--recovery') {
     recovery = true;
   } else if (arg === '--wait-seconds') {
-    const raw = argv[++i];
-    if (!/^\d+$/.test(raw || '')) usage('--wait-seconds requires a non-negative integer');
-    waitSeconds = Number(raw);
+    const { done, value } = extraArgv.next();
+    if (done || !/^\d+$/.test(value)) usage('--wait-seconds requires a non-negative integer');
+    waitSeconds = Number(value);
     if (waitSeconds > 120) usage('--wait-seconds must be <= 120');
   } else {
     usage(`unknown argument: ${arg}`);
@@ -69,6 +84,7 @@ for (let i = 5; i < argv.length; i += 1) {
 if (recovery && expect === 'AUTH') usage('--recovery cannot be combined with expect=AUTH (recovery waits for A or B)');
 
 const expectedMarker = expect === 'A' ? MARKER_A : expect === 'B' ? MARKER_B : null;
+const expectedPattern = markerPatternFor(expect);
 const transcript = [];
 let finished = false;
 let connected = false;
@@ -110,10 +126,8 @@ function note(line) {
   if (transcript.length > 400) transcript.shift();
 }
 
-function hasMarker(marker) {
-  // \b keeps LAB_AUTH from matching the LAB_A marker.
-  const pattern = new RegExp(`\\b${marker}\\b`);
-  return transcript.some((line) => pattern.test(line));
+function hasMarker(pattern) {
+  return pattern !== null && transcript.some((line) => pattern.test(line));
 }
 
 function fail(reason) {
@@ -122,9 +136,9 @@ function fail(reason) {
 
 bot.on('login', () => {
   connected = true;
-  note('<login>');
+  note('[login]');
 });
-bot.on('spawn', () => note('<spawn>'));
+bot.on('spawn', () => note('[spawn]'));
 bot.on('error', (error) => {
   if (!finished) fail(`bot error: ${error.message}`);
 });
@@ -144,7 +158,7 @@ bot.on('messagestr', (message) => {
     console.log('AUTH_REACHED');
   }
   if (/registered successfully/i.test(message)) registered = true;
-  if (expectedMarker && hasMarker(expectedMarker)) markerSeen = true;
+  if (expectedMarker && hasMarker(expectedPattern)) markerSeen = true;
 });
 
 function waitFor(description, timeoutMs, predicate) {
@@ -186,7 +200,7 @@ async function run() {
   await waitFor('protocol login', AUTH_PROMPT_TIMEOUT_MS, () => connected);
   await waitFor('auth instructions', AUTH_PROMPT_TIMEOUT_MS, () => authReached);
 
-  note(`/register ${PASSWORD} ${PASSWORD}`);
+  note('/register [password redacted]');
   bot.chat(`/register ${PASSWORD} ${PASSWORD}`);
   await waitFor('registration success', REGISTER_TIMEOUT_MS, () => registered || markerSeen);
   if (expect === 'AUTH' && !registered) fail('registration did not succeed while staying on auth');
@@ -195,7 +209,7 @@ async function run() {
     const startedAt = Date.now();
     await delay(waitSeconds * 1000);
     if (!connected) fail(`disconnected after ${Date.now() - startedAt}ms of auth waiting`);
-    if (hasMarker(MARKER_A) || hasMarker(MARKER_B)) fail('a backend marker appeared while expecting AUTH');
+    if (hasMarker(MARKER_PATTERNS.A) || hasMarker(MARKER_PATTERNS.B)) fail('a backend marker appeared while expecting AUTH');
     finish(true, `stayed on auth for ${waitSeconds}s; no backend marker`);
     return;
   }

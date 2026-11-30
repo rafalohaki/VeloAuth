@@ -22,7 +22,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 E2E_DIR="${PROJECT_DIR}/e2e"
 CACHE_DIR="${E2E_DIR}/.cache"
-BOT_SCRIPT="${E2E_DIR}/routing-bot.js"
+BOT_SCRIPT="${E2E_DIR}/routing-bot.mjs"
 RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/veloauth-routing-lab.XXXXXX")"
 
 # Keep these pins aligned with scripts/test-velocity-external.sh.
