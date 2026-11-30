@@ -24,7 +24,8 @@ import java.util.function.Consumer;
  * request can never overlap the next one; an interval of {@code 0} performs the startup check
  * only. The check runs on a single virtual-thread scheduler, never on a Velocity event thread.
  * {@link #shutdown()} cancels the pending check, interrupts a running one, and prevents any
- * observer notification after the shutdown fence.
+ * observer notification or newer-release warning after the shutdown fence. An observer failure
+ * is debug-logged and never interrupts later checks.
  */
 public final class UpdateCheckService {
 
@@ -54,7 +55,6 @@ public final class UpdateCheckService {
     private int intervalHours;
     private boolean started;
     private boolean stopped;
-    private boolean checkInFlight;
     private ScheduledFuture<?> pendingCheck;
 
     /**
@@ -165,10 +165,9 @@ public final class UpdateCheckService {
     private void runScheduledCheck() {
         lifecycleLock.lock();
         try {
-            if (stopped || checkInFlight) {
+            if (stopped) {
                 return;
             }
-            checkInFlight = true;
             pendingCheck = null;
         } finally {
             lifecycleLock.unlock();
@@ -177,12 +176,6 @@ public final class UpdateCheckService {
         try {
             checkForRelease();
         } finally {
-            lifecycleLock.lock();
-            try {
-                checkInFlight = false;
-            } finally {
-                lifecycleLock.unlock();
-            }
             scheduleFollowingCheck();
         }
     }
@@ -221,23 +214,23 @@ public final class UpdateCheckService {
     }
 
     private void publish(ModrinthVersionClient.Release release) {
-        boolean accepted;
-        boolean announce;
         lifecycleLock.lock();
         try {
-            accepted = !stopped;
-            announce = accepted && release.updateAvailable()
-                    && announcedVersions.add(release.latestVersion());
+            if (stopped) {
+                return;
+            }
+            try {
+                releaseObserver.accept(release);
+            } catch (RuntimeException exception) {
+                logger.debug("VeloAuth release observer failed ({})",
+                        exception.getClass().getSimpleName());
+            }
+            if (release.updateAvailable() && announcedVersions.add(release.latestVersion())) {
+                logger.warn(NEWER_RELEASE_LOG, release.latestVersion(), installedVersion,
+                        ModrinthVersionClient.PROJECT_URL);
+            }
         } finally {
             lifecycleLock.unlock();
-        }
-        if (!accepted) {
-            return;
-        }
-        releaseObserver.accept(release);
-        if (announce) {
-            logger.warn(NEWER_RELEASE_LOG,
-                    release.latestVersion(), installedVersion, ModrinthVersionClient.PROJECT_URL);
         }
     }
 

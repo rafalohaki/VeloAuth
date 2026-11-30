@@ -28,6 +28,9 @@ final class SettingsLoader {
             CONFIG_KEY_TIMEOUT_SECONDS, "ping-timeout-ms", "auto-transfer-delay-ms",
             "global-fallback", "strict-forced-hosts");
     private static final String CONNECTION_KEYS_TEXT = String.join(", ", CONNECTION_KEYS);
+    private static final List<String> UPDATE_KEYS = List.of(
+            "check-enabled", "check-interval-hours");
+    private static final String UPDATE_KEYS_TEXT = String.join(", ", UPDATE_KEYS);
     private static final Set<String> STRICT_BOOLEAN_KEYS = Set.of(
             "global-fallback", "strict-forced-hosts", "check-enabled");
 
@@ -58,7 +61,7 @@ final class SettingsLoader {
         loadAlertSettings(config, state);
         state.auditLog = SectionBinder.read(config, state.auditLog);
         state.twoFactor = SectionBinder.read(config, state.twoFactor);
-        state.updates = SectionBinder.read(config, state.updates, STRICT_BOOLEAN_KEYS);
+        loadUpdateSettings(config, state, logger);
         loadDebugSettings(config, state);
         loadReportSettings(config, state);
         loadLanguageSettings(config, state);
@@ -186,6 +189,26 @@ final class SettingsLoader {
             if (!CONNECTION_KEYS.contains(key)) {
                 logger.warn("Unknown key 'connection.{}' is ignored; known keys are {}",
                         key, CONNECTION_KEYS_TEXT);
+            }
+        }
+    }
+
+    private static void loadUpdateSettings(Map<String, Object> config, Builder state, Logger logger) {
+        Map<String, Object> updates = SectionBinder.mapSectionOrEmpty(config, "updates", "updates");
+        warnAboutUnknownUpdateKeys(updates, logger);
+        state.updates = SectionBinder.read(config, state.updates, STRICT_BOOLEAN_KEYS);
+    }
+
+    /**
+     * A key under {@code updates} that no setting reads is most likely a misspelled one. It is
+     * ignored like anywhere else in the configuration, but said out loud: a misspelled opt-out
+     * would otherwise leave the operator convinced that Modrinth traffic is disabled.
+     */
+    private static void warnAboutUnknownUpdateKeys(Map<String, Object> updates, Logger logger) {
+        for (String key : updates.keySet()) {
+            if (!UPDATE_KEYS.contains(key)) {
+                logger.warn("Unknown key 'updates.{}' is ignored; known keys are {}",
+                        key, UPDATE_KEYS_TEXT);
             }
         }
     }

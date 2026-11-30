@@ -646,6 +646,47 @@ class SettingsValidationTest {
     }
 
     @Test
+    void explicitNullUpdateCheckEnabledIsRejectedWithoutNpe() {
+        writeConfigFile(tempDir.resolve("config.yml"), """
+                updates:
+                  check-enabled: null
+                """);
+
+        assertFalse(assertDoesNotThrow(settings::load),
+                "An explicit null opt-out must be rejected as invalid configuration");
+    }
+
+    @Test
+    void bareUpdateCheckEnabledIsRejectedWithoutNpe() {
+        writeConfigFile(tempDir.resolve("config.yml"), """
+                updates:
+                  check-enabled:
+                """);
+
+        assertFalse(assertDoesNotThrow(settings::load),
+                "A bare opt-out key is an explicit null and must be rejected");
+    }
+
+    @Test
+    void misspelledUpdateKey_IsReportedAndIgnored() throws IOException {
+        Path configFile = tempDir.resolve("config.yml");
+        writeConfigFile(configFile, """
+                updates:
+                  check-enable: false
+                """);
+        Logger loaderLogger = mock(Logger.class);
+
+        Settings.Snapshot snapshot = SettingsLoader.load(configFile, loaderLogger);
+
+        assertTrue(snapshot.updates().isCheckEnabled(),
+                "A misspelled opt-out must leave the default-enabled checker unchanged");
+        assertEquals(24, snapshot.updates().getCheckIntervalHours(),
+                "A misspelled interval key must keep the default schedule");
+        verify(loaderLogger).warn(startsWith("Unknown key 'updates.{}' is ignored"),
+                eq("check-enable"), any());
+    }
+
+    @Test
     void updateSettingsAreRestartOnlyAndReportedAsPending() {
         Path configFile = tempDir.resolve("config.yml");
         writeConfigFile(configFile, """
@@ -1569,6 +1610,7 @@ class SettingsValidationTest {
                 "alerts: 7\n",
                 "audit-log: 7\n",
                 "two-factor: 7\n",
+                "updates: 7\n",
                 "report: 7\n",
                 "database:\n  postgresql: 7\n",
                 "auth-server:\n  embedded: 7\n",

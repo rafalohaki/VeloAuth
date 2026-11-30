@@ -68,14 +68,43 @@ class UpdateCheckServiceTest {
     }
 
     @Test
-    void start_isIdempotent() {
+    void start_isIdempotentAndKeepsFirstInterval() {
         FakeScheduling scheduling = new FakeScheduling();
-        service = createService(scheduling, version -> Optional.empty(), ignored -> { });
+        AtomicInteger attempts = new AtomicInteger();
+        service = createService(scheduling, version -> {
+            attempts.incrementAndGet();
+            return Optional.empty();
+        }, ignored -> { });
 
-        service.start(24);
+        service.start(3);
+        service.start(99);
+
+        assertEquals(List.of(60_000L), scheduling.delays,
+                "The duplicate start must not schedule a second check");
+        scheduling.tasks.getFirst().run();
+
+        assertEquals(1, attempts.get());
+        assertEquals(List.of(60_000L, TimeUnit.HOURS.toMillis(3)), scheduling.delays,
+                "The interval from the first start must be kept");
+    }
+
+    @Test
+    void start_afterShutdown_schedulesNothing() {
+        FakeScheduling scheduling = new FakeScheduling();
+        AtomicBoolean fetched = new AtomicBoolean();
+        List<ModrinthVersionClient.Release> observed = new ArrayList<>();
+        service = createService(scheduling, version -> {
+            fetched.set(true);
+            return Optional.of(new ModrinthVersionClient.Release(OBSERVED_LATEST, true));
+        }, observed::add);
+
+        service.shutdown();
         service.start(24);
 
-        assertEquals(1, scheduling.delays.size());
+        assertFalse(fetched.get());
+        assertTrue(observed.isEmpty());
+        assertTrue(scheduling.tasks.isEmpty());
+        verify(logger, never()).warn(anyString(), any(), any(), any());
     }
 
     @Test
@@ -215,11 +244,7 @@ class UpdateCheckServiceTest {
 
     @Test
     void shutdown_interruptsRunningCheckAndSuppressesLatePublication() throws Exception {
-        ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
-            Thread thread = new Thread(runnable, "update-check-test");
-            thread.setDaemon(true);
-            return thread;
-        });
+        ScheduledExecutorService scheduler = newTestScheduler();
         CountDownLatch fetchStarted = new CountDownLatch(1);
         AtomicBoolean interrupted = new AtomicBoolean();
         List<ModrinthVersionClient.Release> observed = new ArrayList<>();
@@ -243,6 +268,51 @@ class UpdateCheckServiceTest {
         assertTrue(scheduler.isShutdown());
         assertTrue(observed.isEmpty());
         verify(logger, never()).warn(anyString(), any(), any(), any());
+    }
+
+    @Test
+    void shutdown_suppressesReleaseReturnedAfterInterruption() throws Exception {
+        ScheduledExecutorService scheduler = newTestScheduler();
+        CountDownLatch fetchStarted = new CountDownLatch(1);
+        CountDownLatch allowCompletion = new CountDownLatch(1);
+        AtomicBoolean interrupted = new AtomicBoolean();
+        List<ModrinthVersionClient.Release> observed = new ArrayList<>();
+        service = new UpdateCheckService(INSTALLED, logger, version -> {
+            fetchStarted.countDown();
+            try {
+                allowCompletion.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException exception) {
+                interrupted.set(true);
+            }
+            return Optional.of(new ModrinthVersionClient.Release(OBSERVED_LATEST, true));
+        }, observed::add, scheduler, Duration.ZERO);
+
+        service.start(24);
+        assertTrue(fetchStarted.await(5, TimeUnit.SECONDS));
+
+        service.shutdown();
+
+        assertTrue(interrupted.get());
+        assertTrue(observed.isEmpty());
+        verify(logger, never()).warn(anyString(), any(), any(), any());
+    }
+
+    @Test
+    void observerFailure_isDebugLoggedAndDoesNotStopLaterChecks() {
+        FakeScheduling scheduling = new FakeScheduling();
+        service = createService(scheduling, version ->
+                Optional.of(new ModrinthVersionClient.Release(OBSERVED_LATEST, true)),
+                release -> {
+                    throw new IllegalStateException("observer failed");
+                });
+
+        service.start(24);
+        scheduling.tasks.getFirst().run();
+
+        assertEquals(List.of(60_000L, TimeUnit.HOURS.toMillis(24)), scheduling.delays);
+        verify(logger).debug("VeloAuth release observer failed ({})", "IllegalStateException");
+        verify(logger).warn(NEWER_RELEASE_LOG,
+                OBSERVED_LATEST, INSTALLED, ModrinthVersionClient.PROJECT_URL);
     }
 
     @Test
@@ -271,6 +341,14 @@ class UpdateCheckServiceTest {
             Consumer<ModrinthVersionClient.Release> observer) {
         return new UpdateCheckService(INSTALLED, logger, fetcher, observer,
                 scheduling.scheduler, UpdateCheckService.INITIAL_DELAY);
+    }
+
+    private static ScheduledExecutorService newTestScheduler() {
+        return Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "update-check-test");
+            thread.setDaemon(true);
+            return thread;
+        });
     }
 
     /** Records requested delays and lets the test decide when a scheduled check runs. */

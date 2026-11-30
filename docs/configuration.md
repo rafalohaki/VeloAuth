@@ -171,12 +171,15 @@ generated link as public and share it only with trusted support staff.
 VeloAuth checks Modrinth for a newer stable VeloAuth release. The check is enabled by default:
 60 seconds after a successful startup it sends one anonymous request to
 [`api.modrinth.com`](https://docs.modrinth.com/api/operations/getprojectversions/) for the
-`veloauth` project's published versions, then repeats every `updates.check-interval-hours`
-(default 24). The request contains no player, server, address or token data, and VeloAuth only
-compares the newest stable release with the running version. It never downloads or installs an
-update — download releases from [Modrinth](https://modrinth.com/plugin/veloauth) and replace the
-jar manually. Players with the `veloauth.admin` permission receive a join notice when a newer
-stable release is available.
+`veloauth` project's published versions. Every later check is scheduled
+`updates.check-interval-hours` (default 24) after the previous attempt completes, not on a fixed
+wall-clock cadence, so a slow request never overlaps the next one. The request contains no
+player, server, address or token data, and VeloAuth only compares the newest stable release with
+the running version. It never downloads or installs an update — download releases from
+[Modrinth](https://modrinth.com/plugin/veloauth) and replace the jar manually. Players with the
+`veloauth.admin` permission receive a join notice when a newer stable release is available.
+Builds whose version is not a plain numeric `x.y.z` release (for example SNAPSHOT or pre-release
+builds) skip the check entirely and make no Modrinth request.
 
 ```yaml
 updates:
@@ -184,10 +187,12 @@ updates:
   check-interval-hours: 24
 ```
 
-Set `check-enabled: false` to prevent all Modrinth traffic. `check-interval-hours: 0` performs only
-the single check 60 seconds after startup, with no periodic requests; negative values are invalid
-and reject the configuration. Both settings are restart-only: `/vauth reload` keeps the running
-schedule, records the candidate values, and lists `updates` in the pending-restart metadata.
+Set `check-enabled: false` to prevent all Modrinth traffic. `check-interval-hours` takes whole
+hours (an integer); `0` performs only the single check 60 seconds after startup, with no periodic
+requests, and negative values are invalid and reject the configuration. Both settings are
+restart-only: `/vauth reload` keeps the running schedule, records the candidate values, and lists
+`updates` in the pending-restart metadata. Because the setting is restart-scoped, disabling the
+checker takes effect only after the next proxy restart.
 
 ### Anonymous bStats metrics
 

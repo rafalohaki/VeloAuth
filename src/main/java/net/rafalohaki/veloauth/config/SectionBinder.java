@@ -190,8 +190,9 @@ final class SectionBinder {
         if (value instanceof Boolean bool) {
             return bool;
         }
+        String type = value == null ? "null" : value.getClass().getSimpleName();
         throw new IllegalArgumentException(path + "." + key + " must be true or false, got: "
-                + value + " (" + value.getClass().getSimpleName() + ")");
+                + value + " (" + type + ")");
     }
 
     private static Object lookup(Map<String, Object> values, String key, String path) {

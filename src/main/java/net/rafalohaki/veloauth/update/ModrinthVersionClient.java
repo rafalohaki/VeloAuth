@@ -47,6 +47,7 @@ public final class ModrinthVersionClient {
     private static final String USER_AGENT =
             "VeloAuth/" + BuildConstants.VERSION + " (" + REPOSITORY_URL + ")";
     private static final String VERSION_TYPE_RELEASE = "release";
+    private static final String STATUS_LISTED = "listed";
     private static final String LOADER_VELOCITY = "velocity";
     private static final String RESPONSE_TOO_LARGE =
             "Modrinth response exceeds maximum size of " + MAX_RESPONSE_BYTES + " bytes";
@@ -55,6 +56,7 @@ public final class ModrinthVersionClient {
     private static final int READ_BUFFER_BYTES = 8 * 1024;
     private static final int INITIAL_RESPONSE_BYTES = 8 * 1024;
     private static final int MAX_INITIAL_RESPONSE_BYTES = 16 * 1024;
+    private static final long DEADLINE_WATCHDOG_JOIN_MILLIS = 1_000L;
 
     private static final HttpClient DEFAULT_HTTP_CLIENT = newHttpClient(FETCH_TIMEOUT);
 
@@ -109,15 +111,31 @@ public final class ModrinthVersionClient {
                 .header("Accept", "application/json")
                 .GET()
                 .build();
-        HttpResponse<InputStream> response = httpClient.send(
-                request, HttpResponse.BodyHandlers.ofInputStream());
+        HttpResponse<InputStream> response;
+        try {
+            response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
+        } catch (IllegalArgumentException malformedContentLength) {
+            if (!(malformedContentLength.getCause() instanceof NumberFormatException)) {
+                throw malformedContentLength;
+            }
+            // The JDK HTTP/1.1 client parses Content-Length before handing over the
+            // body, so a malformed declaration fails the exchange here. Treat the
+            // response as unusable metadata instead of leaking an unchecked failure.
+            return Optional.empty();
+        }
         try (InputStream body = response.body()) {
             if (response.statusCode() != HttpURLConnection.HTTP_OK) {
                 return Optional.empty();
             }
-            long declaredLength = response.headers()
-                    .firstValueAsLong("Content-Length")
-                    .orElse(-1L);
+            long declaredLength;
+            try {
+                declaredLength = response.headers()
+                        .firstValueAsLong("Content-Length")
+                        .orElse(-1L);
+            } catch (NumberFormatException _) {
+                // An unparsable declaration must not relax the streamed size bound.
+                declaredLength = -1L;
+            }
             byte[] payload = readBounded(body, declaredLength, deadlineNanos);
             return selectLatest(payload, installed);
         }
@@ -132,7 +150,18 @@ public final class ModrinthVersionClient {
         try {
             return readAll(body, declaredLength, deadlineNanos);
         } finally {
-            deadlineWatchdog.interrupt();
+            stopDeadlineWatchdog(deadlineWatchdog);
+        }
+    }
+
+    private static void stopDeadlineWatchdog(Thread deadlineWatchdog) {
+        deadlineWatchdog.interrupt();
+        try {
+            deadlineWatchdog.join(DEADLINE_WATCHDOG_JOIN_MILLIS);
+        } catch (InterruptedException _) {
+            // Preserve the caller's interrupt and the read result; the watchdog is
+            // already interrupted and only performs best-effort cleanup from here.
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -180,11 +209,15 @@ public final class ModrinthVersionClient {
     private static void closeAfterDeadline(InputStream body, long remainingNanos) {
         try {
             Thread.sleep(Duration.ofNanos(remainingNanos));
-            body.close();
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
-        } catch (IOException _) {
-            // The response completed normally or the caller already closed it.
+            return;
+        }
+        try {
+            body.close();
+        } catch (IOException | RuntimeException _) {
+            // Best-effort cleanup: the response completed normally, the caller
+            // already closed it, or the transport refused to close it.
         }
     }
 
@@ -237,6 +270,10 @@ public final class ModrinthVersionClient {
 
     private static boolean isStableVelocityRelease(JsonObject release) {
         if (!VERSION_TYPE_RELEASE.equals(stringField(release, "version_type"))) {
+            return false;
+        }
+        JsonElement status = release.get("status");
+        if (status != null && !STATUS_LISTED.equals(stringField(release, "status"))) {
             return false;
         }
         JsonElement loaders = release.get("loaders");

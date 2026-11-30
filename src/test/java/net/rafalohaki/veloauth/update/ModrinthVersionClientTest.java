@@ -11,10 +11,12 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -125,6 +127,42 @@ class ModrinthVersionClientTest {
     }
 
     @Test
+    void check_ArchivedRelease_IsIgnoredEvenWhenNewerThanListedRelease() throws Exception {
+        String payload = "[" + release("9.9.9", RELEASE_TYPE, VELOCITY_LOADERS, "archived") + ","
+                + release("1.5.0", RELEASE_TYPE, VELOCITY_LOADERS, "listed") + "]";
+        ModrinthVersionClient.Release result = clientFor(serveJson(200, payload))
+                .check("1.0.0")
+                .orElseThrow();
+
+        assertEquals("1.5.0", result.latestVersion());
+        assertTrue(result.updateAvailable());
+    }
+
+    @Test
+    void check_UnlistedRelease_IsIgnored() throws Exception {
+        String payload = "[" + release("9.9.9", RELEASE_TYPE, VELOCITY_LOADERS, "unlisted") + ","
+                + release("1.5.0", RELEASE_TYPE, VELOCITY_LOADERS, "listed") + "]";
+        ModrinthVersionClient.Release result = clientFor(serveJson(200, payload))
+                .check("1.0.0")
+                .orElseThrow();
+
+        assertEquals("1.5.0", result.latestVersion());
+    }
+
+    @Test
+    void check_DraftScheduledAndUnknownStatuses_AreIgnored() throws Exception {
+        String payload = "[" + release("1.5.0", RELEASE_TYPE, VELOCITY_LOADERS, "listed") + ","
+                + release("9.0.0", RELEASE_TYPE, VELOCITY_LOADERS, "draft") + ","
+                + release("9.1.0", RELEASE_TYPE, VELOCITY_LOADERS, "scheduled") + ","
+                + release("9.2.0", RELEASE_TYPE, VELOCITY_LOADERS, "unknown") + "]";
+        ModrinthVersionClient.Release result = clientFor(serveJson(200, payload))
+                .check("1.0.0")
+                .orElseThrow();
+
+        assertEquals("1.5.0", result.latestVersion());
+    }
+
+    @Test
     void check_DeclaredOversizedBody_FailsWithoutReadingIt() throws Exception {
         URI endpoint = startServer(exchange -> {
             exchange.sendResponseHeaders(200, ModrinthVersionClient.MAX_RESPONSE_BYTES + 1L);
@@ -132,6 +170,56 @@ class ModrinthVersionClientTest {
         });
 
         assertThrows(IOException.class, () -> clientFor(endpoint).check("1.0.0"));
+    }
+
+    @Test
+    void check_BodyExactlyAtResponseBound_Succeeds() throws Exception {
+        String json = "[" + release("1.2.0", RELEASE_TYPE, VELOCITY_LOADERS) + "]";
+        String payload = json + " ".repeat(ModrinthVersionClient.MAX_RESPONSE_BYTES - json.length());
+
+        ModrinthVersionClient.Release result = clientFor(serveJson(200, payload))
+                .check("1.0.0")
+                .orElseThrow();
+
+        assertEquals("1.2.0", result.latestVersion());
+        assertTrue(result.updateAvailable());
+    }
+
+    @Test
+    void check_ChunkedResponseWithoutContentLength_SelectsRelease() throws Exception {
+        URI endpoint = startServer(exchange -> {
+            exchange.sendResponseHeaders(200, 0);
+            try (OutputStream body = exchange.getResponseBody()) {
+                body.write(("[" + release("1.4.0", RELEASE_TYPE, VELOCITY_LOADERS) + "]")
+                        .getBytes(StandardCharsets.UTF_8));
+            }
+        });
+
+        ModrinthVersionClient.Release result = clientFor(endpoint).check("1.0.0").orElseThrow();
+
+        assertEquals("1.4.0", result.latestVersion());
+        assertTrue(result.updateAvailable());
+    }
+
+    @Test
+    void check_MalformedContentLength_DoesNotEscapeAsUncheckedException() throws Exception {
+        URI endpoint = startServer(exchange -> {
+            exchange.getResponseHeaders().add("Content-Length", "not-a-number");
+            exchange.sendResponseHeaders(200, 0);
+            try (OutputStream body = exchange.getResponseBody()) {
+                body.write(("[" + release("1.2.0", RELEASE_TYPE, VELOCITY_LOADERS) + "]")
+                        .getBytes(StandardCharsets.UTF_8));
+            } catch (IOException _) {
+                // The client rejects the malformed declaration before reading the body.
+            }
+        });
+
+        try {
+            Optional<ModrinthVersionClient.Release> result = clientFor(endpoint).check("1.0.0");
+            result.ifPresent(selected -> assertEquals("1.2.0", selected.latestVersion()));
+        } catch (IOException _) {
+            // A bounded transport failure is acceptable; an unchecked failure fails the test.
+        }
     }
 
     @Test
@@ -153,30 +241,38 @@ class ModrinthVersionClientTest {
     }
 
     @Test
-    void check_TricklingBody_AbortsWithinWholeFetchDeadline() throws Exception {
+    void check_TricklingBody_TimesOutAtDeadlineAndReleasesHandler() throws Exception {
+        CountDownLatch releaseHandler = new CountDownLatch(1);
         URI endpoint = startServer(exchange -> {
             exchange.sendResponseHeaders(200, 0);
             try (OutputStream body = exchange.getResponseBody()) {
-                for (int chunk = 0; chunk < 100; chunk++) {
-                    body.write('{');
-                    body.flush();
-                    Thread.sleep(50);
+                body.write('{');
+                body.flush();
+                try {
+                    releaseHandler.await();
+                } catch (InterruptedException _) {
+                    Thread.currentThread().interrupt();
                 }
             } catch (IOException _) {
                 // The client closed the response after its deadline.
-            } catch (InterruptedException _) {
-                Thread.currentThread().interrupt();
+            } finally {
+                releaseHandler.countDown();
             }
         });
         ModrinthVersionClient client = new ModrinthVersionClient(endpoint, Duration.ofMillis(300));
 
-        long startedNanos = System.nanoTime();
-        assertTimeoutPreemptively(Duration.ofSeconds(3), () ->
-                assertThrows(IOException.class, () -> client.check("1.0.0")));
-        long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos);
+        try {
+            long startedNanos = System.nanoTime();
+            HttpTimeoutException timeout = assertTimeoutPreemptively(Duration.ofSeconds(2), () ->
+                    assertThrows(HttpTimeoutException.class, () -> client.check("1.0.0")));
+            long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos);
 
-        assertTrue(elapsedMillis < 2_000,
-                "A trickling response must be aborted by the whole-fetch deadline");
+            assertEquals("Modrinth version check timed out", timeout.getMessage());
+            assertTrue(elapsedMillis < 1_500,
+                    "A trickling response must be aborted by the whole-fetch deadline");
+        } finally {
+            releaseHandler.countDown();
+        }
     }
 
     @Test
@@ -265,9 +361,16 @@ class ModrinthVersionClientTest {
     }
 
     private static String release(String versionNumber, String versionType, String loadersJson) {
+        return release(versionNumber, versionType, loadersJson, null);
+    }
+
+    private static String release(
+            String versionNumber, String versionType, String loadersJson, String status) {
         return "{\"version_number\":\"" + versionNumber
                 + "\",\"version_type\":\"" + versionType
-                + "\",\"loaders\":" + loadersJson + "}";
+                + "\",\"loaders\":" + loadersJson
+                + (status == null ? "" : ",\"status\":\"" + status + "\"")
+                + "}";
     }
 
     private record CapturedRequest(
