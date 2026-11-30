@@ -15,14 +15,16 @@ import java.util.regex.Pattern;
  */
 final class YamlStructureGuard {
 
+    private static final String UPDATES_SECTION = "updates";
     private static final Pattern KEY_AND_REMAINDER = Pattern.compile(
             "^([ \\t]*)([\"']?)([A-Za-z0-9_-]+)\\2[ \\t]*:(.*)$");
     private static final Set<String> MAP_KEYS = Set.of(
             "database", "postgresql", "cache", "auth-server", "embedded", "picolimbo",
             "connection", "security", "password-policy", "premium", "resolver", "floodgate",
-            "alerts", "discord", "audit-log", "two-factor", "report");
+            "alerts", "discord", "audit-log", "two-factor", "report", UPDATES_SECTION);
     private static final Set<String> REQUIRED_SCALAR_KEYS = Set.of(
             "mode", "strict-forced-hosts", "global-fallback");
+    private static final Set<String> UPDATES_SCALAR_KEYS = Set.of("check-enabled");
 
     private YamlStructureGuard() {
     }
@@ -31,18 +33,69 @@ final class YamlStructureGuard {
         List<String> lines = Files.readAllLines(configFile, StandardCharsets.UTF_8);
         for (int index = 0; index < lines.size(); index++) {
             Matcher candidate = KEY_AND_REMAINDER.matcher(lines.get(index));
-            if (candidate.matches()
-                    && isGuardedKey(candidate.group(3))
-                    && isNullValue(candidate.group(4))
-                    && !hasNestedValue(lines, index + 1, candidate.group(1).length())) {
+            if (!candidate.matches() || !isNullValue(candidate.group(4))) {
+                continue;
+            }
+            int indentation = candidate.group(1).length();
+            String path = guardedNullPath(lines, index, candidate.group(3), indentation);
+            if (path != null && !hasNestedValue(lines, index + 1, indentation)) {
                 throw new IllegalArgumentException(
-                        "Config key '" + candidate.group(3) + "' must not be an explicit YAML null");
+                        "Config key '" + path + "' must not be an explicit YAML null");
             }
         }
     }
 
+    /**
+     * The configuration path of a key whose explicit YAML null must be rejected, or {@code null}
+     * when the key is left to the lenient readers. Bare guarded keys keep their historical
+     * meaning; {@code updates.check-enabled} is guarded only inside the {@code updates} section so
+     * that the lenient {@code premium.check-enabled} keeps accepting an explicit null.
+     */
+    private static String guardedNullPath(
+            List<String> lines,
+            int lineIndex,
+            String key,
+            int indentation) {
+        if (isGuardedKey(key)) {
+            return key;
+        }
+        if (UPDATES_SCALAR_KEYS.contains(key)
+                && isInsideSection(lines, lineIndex, indentation, UPDATES_SECTION)) {
+            return UPDATES_SECTION + '.' + key;
+        }
+        return null;
+    }
+
     private static boolean isGuardedKey(String key) {
         return MAP_KEYS.contains(key) || REQUIRED_SCALAR_KEYS.contains(key);
+    }
+
+    /**
+     * Whether the key at {@code keyIndex} is nested directly under the nearest enclosing block
+     * key {@code section}. YAML block structure is indentation-based, so the first non-blank line
+     * above the key with a smaller indentation is its parent key.
+     */
+    private static boolean isInsideSection(
+            List<String> lines,
+            int keyIndex,
+            int keyIndentation,
+            String section) {
+        int parentIndex = parentKeyIndex(lines, keyIndex, keyIndentation);
+        if (parentIndex < 0) {
+            return false;
+        }
+        Matcher ancestor = KEY_AND_REMAINDER.matcher(lines.get(parentIndex));
+        return ancestor.matches() && section.equals(ancestor.group(3));
+    }
+
+    private static int parentKeyIndex(List<String> lines, int keyIndex, int keyIndentation) {
+        int index = keyIndex - 1;
+        while (index >= 0
+                && (isBlankOrComment(lines.get(index))
+                        || leadingWhitespace(lines.get(index)) >= keyIndentation)) {
+            index--;
+        }
+        return index;
     }
 
     private static boolean isNullValue(String remainder) {

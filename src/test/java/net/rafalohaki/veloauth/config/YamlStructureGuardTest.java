@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class YamlStructureGuardTest {
@@ -34,6 +35,49 @@ class YamlStructureGuardTest {
     @Test
     void quotedKeyWithValueIsAccepted() throws IOException {
         Path config = configFile("\"database\": memory");
+
+        assertDoesNotThrow(() -> YamlStructureGuard.validate(config));
+    }
+
+    @Test
+    void bareUpdatesCheckEnabledIsRejected() throws IOException {
+        Path config = configFile("""
+                updates:
+                  check-enabled:
+                """);
+
+        assertThrows(IllegalArgumentException.class,
+                () -> YamlStructureGuard.validate(config));
+    }
+
+    @Test
+    void explicitNullUpdatesCheckEnabledIsRejectedWithFullPath() throws IOException {
+        Path config = configFile("""
+                updates:
+                  check-enabled: null
+                """);
+
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                () -> YamlStructureGuard.validate(config));
+
+        assertEquals("Config key 'updates.check-enabled' must not be an explicit YAML null",
+                failure.getMessage());
+    }
+
+    @Test
+    void quotedUpdatesSectionStillGuardsCheckEnabled() throws IOException {
+        Path config = configFile("\"updates\":\n  check-enabled: ~\n");
+
+        assertThrows(IllegalArgumentException.class,
+                () -> YamlStructureGuard.validate(config));
+    }
+
+    @Test
+    void premiumCheckEnabledNullIsNotGuarded() throws IOException {
+        Path config = configFile("""
+                premium:
+                  check-enabled:
+                """);
 
         assertDoesNotThrow(() -> YamlStructureGuard.validate(config));
     }

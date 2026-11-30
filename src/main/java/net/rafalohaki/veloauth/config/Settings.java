@@ -368,6 +368,15 @@ public class Settings {
         return activeSnapshot().twoFactor();
     }
 
+    /**
+     * Restart-only Modrinth release-check configuration. The checker is enabled by default;
+     * disabling it prevents all Modrinth traffic. An interval of {@code 0} performs the
+     * startup check only.
+     */
+    public UpdateSettings getUpdateSettings() {
+        return activeSnapshot().updates();
+    }
+
     public Set<String> getPendingRestartChanges() {
         return publication.pendingRestartChanges();
     }
@@ -645,6 +654,24 @@ public class Settings {
     }
 
     /**
+     * Restart-required Modrinth release-check configuration. The check is enabled by default and
+     * sends one anonymous request to api.modrinth.com after successful startup and then once per
+     * configured interval; it never downloads or installs a release. An interval of {@code 0}
+     * performs the startup check only. Negative intervals are rejected by validation.
+     */
+    @YamlSection(value = {"check-enabled", "check-interval-hours"}, section = "updates")
+    public record UpdateSettings(boolean checkEnabled, int checkIntervalHours) {
+        static final boolean DEFAULT_CHECK_ENABLED = true;
+        static final int DEFAULT_CHECK_INTERVAL_HOURS = 24;
+
+        public UpdateSettings() {
+            this(DEFAULT_CHECK_ENABLED, DEFAULT_CHECK_INTERVAL_HOURS);
+        }
+        public boolean isCheckEnabled() { return checkEnabled; }
+        public int getCheckIntervalHours() { return checkIntervalHours; }
+    }
+
+    /**
      * Password complexity policy. All counters default to 0 (= no constraint),
      * preserving backward compatibility with configs that omit the password-policy section.
      */
@@ -781,6 +808,7 @@ public class Settings {
             AlertSettings alerts,
             AuditLogSettings auditLog,
             TwoFactorSettings twoFactor,
+            UpdateSettings updates,
             HotSettings hot) {
 
         static Snapshot defaults() {
@@ -801,6 +829,7 @@ public class Settings {
                     new AlertSettings(),
                     new AuditLogSettings(),
                     new TwoFactorSettings(),
+                    new UpdateSettings(),
                     new HotSettings(false, true, false, "en", true));
         }
 
@@ -817,6 +846,7 @@ public class Settings {
                     alerts,
                     auditLog,
                     twoFactor,
+                    updates,
                     configured.hot);
         }
 
@@ -829,13 +859,13 @@ public class Settings {
                             password.minLength,
                             maximum,
                             password.policy),
-                    bruteForce, premium, floodgate, alerts, auditLog, twoFactor, hot);
+                    bruteForce, premium, floodgate, alerts, auditLog, twoFactor, updates, hot);
         }
 
         Snapshot withLanguage(String language) {
             return new Snapshot(
                     database, cache, authServer, connection, password, bruteForce,
-                    premium, floodgate, alerts, auditLog, twoFactor,
+                    premium, floodgate, alerts, auditLog, twoFactor, updates,
                     new HotSettings(
                             hot.debugEnabled,
                             hot.reportEnabled,
@@ -878,6 +908,7 @@ public class Settings {
         addDifference(pending, "alerts", active.alerts, configured.alerts);
         addDifference(pending, "audit-log", active.auditLog, configured.auditLog);
         addDifference(pending, "two-factor", active.twoFactor, configured.twoFactor);
+        addDifference(pending, "updates", active.updates, configured.updates);
         return immutableOrderedSet(pending);
     }
 

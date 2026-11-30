@@ -24,12 +24,16 @@ final class SettingsLoader {
     private static final String CONFIG_KEY_TIMEOUT_SECONDS = "timeout-seconds";
     private static final String CONFIG_KEY_SECURITY = "security";
     private static final String CONFIG_KEY_ALERTS = "alerts";
+    private static final String CONFIG_KEY_CHECK_ENABLED = "check-enabled";
     private static final List<String> CONNECTION_KEYS = List.of(
             CONFIG_KEY_TIMEOUT_SECONDS, "ping-timeout-ms", "auto-transfer-delay-ms",
             "global-fallback", "strict-forced-hosts");
     private static final String CONNECTION_KEYS_TEXT = String.join(", ", CONNECTION_KEYS);
+    private static final List<String> UPDATE_KEYS = List.of(
+            CONFIG_KEY_CHECK_ENABLED, "check-interval-hours");
+    private static final String UPDATE_KEYS_TEXT = String.join(", ", UPDATE_KEYS);
     private static final Set<String> STRICT_BOOLEAN_KEYS = Set.of(
-            "global-fallback", "strict-forced-hosts");
+            "global-fallback", "strict-forced-hosts", CONFIG_KEY_CHECK_ENABLED);
 
     private SettingsLoader() {}
 
@@ -58,6 +62,7 @@ final class SettingsLoader {
         loadAlertSettings(config, state);
         state.auditLog = SectionBinder.read(config, state.auditLog);
         state.twoFactor = SectionBinder.read(config, state.twoFactor);
+        loadUpdateSettings(config, state, logger);
         loadDebugSettings(config, state);
         loadReportSettings(config, state);
         loadLanguageSettings(config, state);
@@ -189,6 +194,26 @@ final class SettingsLoader {
         }
     }
 
+    private static void loadUpdateSettings(Map<String, Object> config, Builder state, Logger logger) {
+        Map<String, Object> updates = SectionBinder.mapSectionOrEmpty(config, "updates", "updates");
+        warnAboutUnknownUpdateKeys(updates, logger);
+        state.updates = SectionBinder.read(config, state.updates, STRICT_BOOLEAN_KEYS);
+    }
+
+    /**
+     * A key under {@code updates} that no setting reads is most likely a misspelled one. It is
+     * ignored like anywhere else in the configuration, but said out loud: a misspelled opt-out
+     * would otherwise leave the operator convinced that Modrinth traffic is disabled.
+     */
+    private static void warnAboutUnknownUpdateKeys(Map<String, Object> updates, Logger logger) {
+        for (String key : updates.keySet()) {
+            if (!UPDATE_KEYS.contains(key)) {
+                logger.warn("Unknown key 'updates.{}' is ignored; known keys are {}",
+                        key, UPDATE_KEYS_TEXT);
+            }
+        }
+    }
+
     private static void loadSecuritySettings(Map<String, Object> config, Builder state) {
         Map<String, Object> security = SectionBinder.mapSectionOrEmpty(
                 config, CONFIG_KEY_SECURITY, CONFIG_KEY_SECURITY);
@@ -205,7 +230,7 @@ final class SettingsLoader {
         if (!premium.isEmpty()) {
             Settings.PremiumSettings target = state.premium;
             boolean checkEnabled = YamlParserUtils.getBoolean(
-                    premium, "check-enabled", target.isCheckEnabled());
+                    premium, CONFIG_KEY_CHECK_ENABLED, target.isCheckEnabled());
             boolean allowCracked = YamlParserUtils.getBoolean(
                     premium, "allow-cracked-on-premium-nicks", target.isAllowCrackedOnPremiumNicks());
             boolean bypass = YamlParserUtils.getBoolean(
@@ -413,6 +438,7 @@ final class SettingsLoader {
         Settings.AlertSettings alerts;
         Settings.AuditLogSettings auditLog;
         Settings.TwoFactorSettings twoFactor;
+        Settings.UpdateSettings updates;
         boolean debugEnabled;
         boolean reportEnabled;
         boolean reportIncludeLogs;
@@ -431,6 +457,7 @@ final class SettingsLoader {
             alerts = snapshot.alerts();
             auditLog = snapshot.auditLog();
             twoFactor = snapshot.twoFactor();
+            updates = snapshot.updates();
             Settings.HotSettings hot = snapshot.hot();
             debugEnabled = hot.debugEnabled();
             reportEnabled = hot.reportEnabled();
@@ -452,6 +479,7 @@ final class SettingsLoader {
                     alerts,
                     auditLog,
                     twoFactor,
+                    updates,
                     new Settings.HotSettings(
                             debugEnabled,
                             reportEnabled,

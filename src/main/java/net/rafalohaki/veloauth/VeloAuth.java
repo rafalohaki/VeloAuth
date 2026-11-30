@@ -2,6 +2,7 @@ package net.rafalohaki.veloauth;
 
 import jakarta.inject.Inject;
 import com.velocitypowered.api.event.Subscribe;
+import com.velocitypowered.api.event.connection.PostLoginEvent;
 import com.velocitypowered.api.event.proxy.ProxyInitializeEvent;
 import com.velocitypowered.api.event.proxy.ProxyShutdownEvent;
 import com.velocitypowered.api.plugin.Plugin;
@@ -9,6 +10,7 @@ import com.velocitypowered.api.plugin.Dependency;
 import com.velocitypowered.api.plugin.annotation.DataDirectory;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
+import net.kyori.adventure.text.format.NamedTextColor;
 import net.rafalohaki.veloauth.cache.AuthCache;
 import net.rafalohaki.veloauth.command.CommandHandler;
 import net.rafalohaki.veloauth.config.Settings;
@@ -26,13 +28,17 @@ import net.rafalohaki.veloauth.auth.totp.TotpReplayGuard;
 import net.rafalohaki.veloauth.auth.totp.TotpService;
 import net.rafalohaki.veloauth.authserver.AuthServerProvider;
 import net.rafalohaki.veloauth.premium.PremiumResolverService;
+import net.rafalohaki.veloauth.update.ModrinthVersionClient;
+import net.rafalohaki.veloauth.update.UpdateCheckService;
 import net.rafalohaki.veloauth.util.FloodgateDetector;
+import net.rafalohaki.veloauth.util.PlayerMessages;
 import net.rafalohaki.veloauth.util.VirtualThreadExecutorProvider;
 import org.bstats.velocity.Metrics;
 import org.slf4j.Logger;
 
 import java.nio.file.Path;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.locks.ReentrantLock;
@@ -87,6 +93,8 @@ public class VeloAuth {
     net.rafalohaki.veloauth.report.ReportService reportService;
     ScheduledExecutorService premiumDbCleanupScheduler;
     ScheduledExecutorService auditLogCleanupScheduler;
+    volatile UpdateCheckService updateCheckService;
+    private volatile ModrinthVersionClient.Release latestPluginRelease;
 
     // CRITICAL: blocks early connections until every component initialized; reset on shutdown.
     private volatile boolean initialized = false;
@@ -211,7 +219,68 @@ public class VeloAuth {
 
         initializeMetricsSafely();
         logStartupInfo(initializationDuration);
+        startUpdateCheckerIfEnabled();
         scheduleEmbeddedProtocolUpdate();
+    }
+
+    /**
+     * Starts the optional Modrinth release check after successful initialization. A failure to
+     * start it is debug-logged and never affects proxy startup or authentication.
+     */
+    void startUpdateCheckerIfEnabled() {
+        Settings.UpdateSettings updateSettings;
+        try {
+            updateSettings = settings.getUpdateSettings();
+        } catch (RuntimeException _) {
+            logger.debug("VeloAuth update settings could not be read; skipping release check");
+            return;
+        }
+        if (updateSettings == null || !updateSettings.isCheckEnabled()) {
+            logger.debug("VeloAuth Modrinth update check is disabled");
+            return;
+        }
+
+        try {
+            publishUpdateCheckService(updateSettings.getCheckIntervalHours());
+        } catch (RuntimeException exception) {
+            logger.debug("VeloAuth Modrinth update check could not be started ({})",
+                    exception.getClass().getSimpleName());
+        }
+    }
+
+    private void publishUpdateCheckService(int checkIntervalHours) {
+        UpdateCheckService candidate = new UpdateCheckService(
+                getVersion(), logger, new ModrinthVersionClient()::check,
+                this::publishPluginRelease);
+        boolean published = false;
+        lifecycleLock.lock();
+        try {
+            if (!shutdownStarted && updateCheckService == null) {
+                updateCheckService = candidate;
+                published = true;
+            }
+        } finally {
+            lifecycleLock.unlock();
+        }
+
+        if (published) {
+            candidate.start(checkIntervalHours);
+        } else {
+            candidate.shutdown();
+        }
+    }
+
+    /** Publishes a successful comparison unless the shutdown fence already closed. */
+    void publishPluginRelease(ModrinthVersionClient.Release release) {
+        Objects.requireNonNull(release, "release");
+        lifecycleLock.lock();
+        try {
+            if (!shutdownStarted) {
+                latestPluginRelease = release;
+            }
+        } finally {
+            lifecycleLock.unlock();
+        }
     }
 
     private void scheduleEmbeddedProtocolUpdate() {
@@ -294,6 +363,31 @@ public class VeloAuth {
         if (logger.isInfoEnabled()) {
             logger.info("=== VeloAuth - Closed ===");
         }
+    }
+
+    /**
+     * Shows an already-known newer release to administrators. This handler performs no network
+     * I/O, schedules nothing, and keeps no player reference.
+     */
+    @Subscribe
+    public void onPostLogin(PostLoginEvent event) {
+        ModrinthVersionClient.Release release = latestPluginRelease;
+        if (release == null || !release.updateAvailable()) {
+            return;
+        }
+        Player player = event.getPlayer();
+        if (!player.isActive() || !player.hasPermission("veloauth.admin")) {
+            return;
+        }
+        Settings activeSettings = settings;
+        Messages activeMessages = messages;
+        if (activeSettings == null || activeMessages == null) {
+            return;
+        }
+        player.sendMessage(PlayerMessages.playerMessage(
+                player, activeSettings, activeMessages,
+                "update.available", NamedTextColor.YELLOW,
+                release.latestVersion(), getVersion(), ModrinthVersionClient.PROJECT_URL));
     }
 
     /**
@@ -515,5 +609,13 @@ public class VeloAuth {
     /** Zwraca wersję pluginu. */
     public String getVersion() {
         return BuildConstants.VERSION;
+    }
+
+    /**
+     * Returns the last successful Modrinth release comparison, or empty when no check has
+     * succeeded. Never performs network I/O.
+     */
+    public Optional<ModrinthVersionClient.Release> getLatestPluginRelease() {
+        return Optional.ofNullable(latestPluginRelease);
     }
 }

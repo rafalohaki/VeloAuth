@@ -1,6 +1,6 @@
 # Configuration
 
-This document covers the recommended `premium` operating profiles and the complete `plugins/veloauth/config.yml` reference: auth server settings, reload behavior, diagnostics, bStats, password policy, message colors, languages, Floodgate, Discord alerts and database storage.
+This document covers the recommended `premium` operating profiles and the complete `plugins/veloauth/config.yml` reference: auth server settings, reload behavior, diagnostics, bStats, password policy, message colors, languages, Floodgate, Discord alerts, Modrinth update notifications and database storage.
 
 Part of the [VeloAuth documentation](../README.md#documentation).
 
@@ -141,10 +141,11 @@ or `premium.bypass-auth-server` from a valid config restores the safe `false` de
 Only premium core routing flags, debug, report controls and language apply immediately. All
 password and registration policy (BCrypt, length, complexity and per-IP limits) is restart-only.
 Database/pool, auth-server topology (including the embedded runtime), connection tuning,
-premium-resolver limits and sources, Floodgate, cache/session/brute-force policy, alerts, audit and
-the complete two-factor/TOTP tree also require a full proxy restart. A successful reload preserves
-those active values, validates and records the configured candidate, and reports the exact groups
-waiting for restart. Invalid candidates leave both active values and pending status unchanged.
+premium-resolver limits and sources, Floodgate, cache/session/brute-force policy, alerts, audit,
+the complete two-factor/TOTP tree and the Modrinth update-check settings also require a full proxy
+restart. A successful reload preserves those active values, validates and records the configured
+candidate, and reports the exact groups waiting for restart. Invalid candidates leave both active
+values and pending status unchanged.
 
 ### Diagnostic report (`/vauth report`)
 
@@ -164,6 +165,34 @@ report:
 
 Set `enabled: false` to disable the command entirely. Even with local redaction, treat every
 generated link as public and share it only with trusted support staff.
+
+### Update notifications
+
+VeloAuth checks Modrinth for a newer stable VeloAuth release. The check is enabled by default:
+60 seconds after a successful startup it sends one anonymous request to
+[`api.modrinth.com`](https://docs.modrinth.com/api/operations/getprojectversions/) for the
+`veloauth` project's published versions. Every later check is scheduled
+`updates.check-interval-hours` (default 24) after the previous attempt completes, not on a fixed
+wall-clock cadence, so a slow request never overlaps the next one. The request contains no
+player, server, address or token data, and VeloAuth only compares the newest stable release with
+the running version. It never downloads or installs an update — download releases from
+[Modrinth](https://modrinth.com/plugin/veloauth) and replace the jar manually. Players with the
+`veloauth.admin` permission receive a join notice when a newer stable release is available.
+Builds whose version is not a plain numeric `x.y.z` release (for example SNAPSHOT or pre-release
+builds) skip the check entirely and make no Modrinth request.
+
+```yaml
+updates:
+  check-enabled: true
+  check-interval-hours: 24
+```
+
+Set `check-enabled: false` to prevent all Modrinth traffic. `check-interval-hours` takes whole
+hours (an integer); `0` performs only the single check 60 seconds after startup, with no periodic
+requests, and negative values are invalid and reject the configuration. Both settings are
+restart-only: `/vauth reload` keeps the running schedule, records the candidate values, and lists
+`updates` in the pending-restart metadata. Because the setting is restart-scoped, disabling the
+checker takes effect only after the next proxy restart.
 
 ### Anonymous bStats metrics
 

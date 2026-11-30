@@ -57,5 +57,9 @@ class UpgradeFrom13ConfigTest {
         assertEquals(30, settings.getPremiumResolverSettings().getMaxLookupsPerIpPerMinute());
         assertEquals(32, settings.getPremiumResolverSettings().getMaxConcurrentLookups());
         assertFalse(settings.getEmbeddedAuthServerSettings().reviewedRuntimeUpdatesEnabled());
+        assertTrue(settings.getUpdateSettings().isCheckEnabled(),
+                "the 1.3.3 file has no updates section, so the release checker defaults on");
+        assertEquals(24, settings.getUpdateSettings().getCheckIntervalHours(),
+                "the 1.3.3 file has no updates section, so the interval defaults to 24 hours");
     }
 }
