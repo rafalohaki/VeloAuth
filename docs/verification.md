@@ -192,7 +192,7 @@ that downloads and executes no JAR. `--skip-smoke` is intended only for local di
 ordinary `./mvnw clean verify` proves the test, coverage
 and static-analysis gates; it does not by itself prove byte-for-byte reproducibility or publication
 provenance. Those are separate release-candidate gates. The checked-in Maven Wrapper pins Maven
-3.10.0 and verifies the official distribution checksum before use.
+3.10.2 and verifies the official distribution checksum before use.
 
 ### Embedded limbo benchmark
 

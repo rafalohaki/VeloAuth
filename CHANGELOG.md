@@ -29,6 +29,8 @@ All notable user-visible changes to VeloAuth are documented in this file.
 
 ### Changed
 
+- The bundled MySQL driver is now Connector/J 26.10.0.
+
 - A nickname is classified as offline only by Mojang or Minecraft Services. When both are
   unreachable, a mirror can still report an account as premium; that answer only sends the
   player through the Mojang session handshake and never grants premium access by itself, so
