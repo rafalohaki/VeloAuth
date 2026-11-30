@@ -30,8 +30,9 @@ All notable user-visible changes to VeloAuth are documented in this file.
 ### Changed
 
 - A nickname is classified as offline only by Mojang or Minecraft Services. When both are
-  unreachable, a mirror can still confirm a premium account, but the login is denied instead of
-  trusting the mirror.
+  unreachable, a mirror can still report an account as premium; that answer only sends the
+  player through the Mojang session handshake and never grants premium access by itself, so
+  an offline client is denied.
 - A nickname that has a password account and a Mojang owner no longer locks the Mojang owner out.
   A client that presents a session-server signed key in its login packet (Minecraft 1.19 to
   1.19.2 only; later versions do not send one) goes through the Mojang handshake and plays with
@@ -80,6 +81,8 @@ All notable user-visible changes to VeloAuth are documented in this file.
   when the selection fails or the bypass is no longer allowed.
 - The "forced host target is offline" warning is rate-limited while a player waits for a backend
   instead of repeating every 5 seconds per waiting player.
+- An embedded limbo that fails to bind its port is closed again instead of leaving its
+  listener and event loops behind.
 
 ### Upgrade notes
 
