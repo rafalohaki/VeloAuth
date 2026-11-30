@@ -18,7 +18,7 @@ VeloAuth is a comprehensive authentication system for Velocity proxy that handle
 
 ## Live test server
 
-Want to see VeloAuth in action? **[2b2t.pl](https://2b2t.pl)** runs the plugin in production — join the server to test premium auto-login, offline registration and nickname protection on a live network.
+**[2b2t.pl](https://2b2t.pl)** runs VeloAuth in production and tests release candidates before publication. Join the server to try premium auto-login, offline registration, and nickname protection on a live network.
 
 ## Key Features
 

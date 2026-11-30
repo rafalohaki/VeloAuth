@@ -25,9 +25,6 @@ public class AuthCache {
     private final SessionManager sessionManager;
     private final CacheMaintenance maintenance;
 
-    private final int ttlMinutes;
-    private final int maxSize;
-
     private final Messages messages;
 
     /** Configuration parameters for AuthCache. */
@@ -51,12 +48,12 @@ public class AuthCache {
             throw new IllegalArgumentException(error);
         }
 
-        this.ttlMinutes = config.ttlMinutes();
-        this.maxSize = config.maxSize();
+        int ttlMinutes = config.ttlMinutes();
+        int maxSize = config.maxSize();
         this.messages = messages;
 
         this.authorizedPlayerCache = new AuthorizedPlayerCache(
-                config.maxSize(), config.ttlMinutes(), logger, messages);
+                maxSize, ttlMinutes, logger, messages);
         this.premiumStatusCache = new PremiumStatusCache(
                 config.maxPremiumCache(), settings.getPremiumTtlHours(),
                 settings.getPremiumRefreshThreshold(), logger, messages);
@@ -74,7 +71,7 @@ public class AuthCache {
 
         if (logger.isDebugEnabled()) {
             logger.debug(messages.get("cache.auth.created"),
-                    this.ttlMinutes, this.maxSize, config.maxLoginAttempts(), config.bruteForceTimeoutMinutes());
+                    ttlMinutes, maxSize, config.maxLoginAttempts(), config.bruteForceTimeoutMinutes());
         }
     }
 

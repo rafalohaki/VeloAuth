@@ -657,6 +657,24 @@ class PremiumResolverServiceTest {
     }
 
     @Test
+    void selectBestResult_firstPartyDisabledAndMirrorPremium_keepsTheHandshakeRouting() {
+        // Both first-party endpoints are disabled and a single mirror answers PREMIUM. The
+        // positive answer is kept so the player goes through the Mojang session handshake; the
+        // mirror alone never grants premium access.
+        String username = "MirrorOnlyNick";
+        UUID uuid = UUID.randomUUID();
+        PremiumResolver ashcon = mockResolver("ashcon",
+                PremiumResolution.premium(uuid, username, "ashcon"));
+
+        when(dao.saveOrUpdate(any(UUID.class), anyString())).thenReturn(true);
+        PremiumResolution result = serviceWith(List.of(ashcon)).resolve(username);
+
+        assertTrue(result.isPremium(),
+                "A mirror PREMIUM answer with both first-party endpoints disabled stays PREMIUM");
+        assertEquals(uuid, result.uuid());
+    }
+
+    @Test
     void selectBestResult_allResolversUnknown_returnsUnknown() {
         String username = "AllUnknownNick";
         PremiumResolver mojang = mockResolver("mojang",

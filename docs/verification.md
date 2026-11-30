@@ -33,6 +33,8 @@ cannot be simulated by a bot. Requires Node.js 22+, Java 25+ and network access 
 `VELOAUTH_E2E_JAR=/path/to/veloauth.jar` overrides the plugin jar under test (useful for
 verifying a released artifact).
 
+Routing-specific coverage lives in `./scripts/test-routing-lab.sh`: six checksum-pinned Velocity 4.3.1 / NanoLimbo 1.13.0 groups assert forced-host order, `try` and global fallback, strict forced-host waiting and recovery (single- and multi-server lists), omitted 1.6.3-shaped routing keys, embedded-limbo recovery and the 30 s warning limiter. Bots use Minecraft 1.20.2 — the closest NanoLimbo-supported protocol with stable Velocity server switches (1.20.4 maps to NanoLimbo's `V1_20_3` and intermittently fails configuration-state decoding). Logs stay under `${TMPDIR:-/tmp}/veloauth-routing-lab.*`; `VELOAUTH_PLUGIN_JAR` skips the build.
+
 ## Dependency policy
 
 Dependency declarations are a release gate, not documentation-only metadata. The build pins
@@ -190,7 +192,7 @@ that downloads and executes no JAR. `--skip-smoke` is intended only for local di
 ordinary `./mvnw clean verify` proves the test, coverage
 and static-analysis gates; it does not by itself prove byte-for-byte reproducibility or publication
 provenance. Those are separate release-candidate gates. The checked-in Maven Wrapper pins Maven
-3.10.0 and verifies the official distribution checksum before use.
+3.10.2 and verifies the official distribution checksum before use.
 
 ### Embedded limbo benchmark
 
