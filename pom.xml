@@ -6,7 +6,7 @@
 
     <groupId>net.rafalohaki.veloauth</groupId>
     <artifactId>veloauth</artifactId>
-    <version>1.6.3</version>
+    <version>1.6.4</version>
     <packaging>jar</packaging>
 
     <name>VeloAuth</name>
@@ -48,7 +48,7 @@
         <mcprotocollib.resolved-version>${mcprotocollib.version}</mcprotocollib.resolved-version>
         <mcprotocollib.sha256>aac3344ae89b14d1dca961ff462532c4b75a7da42a4c73c470535e7c17a97874</mcprotocollib.sha256>
         <!-- Compile/test contract for the Netty API supplied by Velocity at runtime. -->
-        <embedded.netty.version>4.2.19.Final</embedded.netty.version>
+        <embedded.netty.version>4.2.21.Final</embedded.netty.version>
         <!--
           The embedded protocol runtime is downloaded on first use, verified byte-for-byte and
           loaded from VeloAuth's private runtime directory. The coordinate remains a compile-only
@@ -175,7 +175,7 @@
         <dependency>
             <groupId>com.mysql</groupId>
             <artifactId>mysql-connector-j</artifactId>
-            <version>9.7.0</version>
+            <version>26.10.0</version>
             <exclusions>
                 <!-- protobuf is only needed for X DevAPI, which VeloAuth never uses -->
                 <exclusion>
@@ -425,7 +425,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-resources-plugin</artifactId>
-                <version>3.3.1</version>
+                <version>3.5.0</version>
                 <configuration>
                     <encoding>UTF-8</encoding>
                     <propertiesEncoding>UTF-8</propertiesEncoding>
@@ -435,7 +435,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-enforcer-plugin</artifactId>
-                <version>3.6.3</version>
+                <version>3.7.0</version>
                 <executions>
                     <execution>
                         <id>enforce-jdk25</id>

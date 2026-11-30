@@ -65,6 +65,18 @@ class BackendTransferCoordinatorTest {
     }
 
     @Test
+    void transfer_WaitLoopSchedulingFails_ReturnsRejectedInsteadOfThrowing() {
+        when(selector.findAvailableBackendServer(state)).thenReturn(Optional.empty());
+        when(lifecycle.scheduleOwnedTask(any(), any(), anyLong(), any(), any()))
+                .thenThrow(new IllegalStateException("scheduler is shut down"));
+
+        BackendTransferOutcome outcome = coordinator.transfer(player);
+
+        assertSame(BackendTransferOutcome.REJECTED, outcome);
+        verify(lifecycle, never()).startConnectionIfCurrent(any(), any(), any());
+    }
+
+    @Test
     void transfer_ConnectionAlreadyOwned_ReturnsCoalescedOutcome() {
         RegisteredServer backend = mock(RegisteredServer.class);
         when(backend.getServerInfo()).thenReturn(new com.velocitypowered.api.proxy.server.ServerInfo(

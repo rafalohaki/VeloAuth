@@ -59,12 +59,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -231,12 +233,8 @@ class CommandFlowFixesTest {
         when(duplicateSession.getUsername()).thenReturn(TEST_PLAYER_NAME.toLowerCase(Locale.ROOT));
         when(proxyServer.getAllPlayers()).thenReturn(List.of(player, duplicateSession));
 
-        RegisteredPlayer registeredPlayer = createRegisteredPlayer(TEST_PLAYER_NAME, playerUuid, hash("oldPassword"));
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(registeredPlayer)));
-        databaseManager.enqueueSavePlayerResult(DatabaseManager.DbResult.success(true));
-        databaseManager.setPremiumResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(false)));
+        RegisteredPlayer registeredPlayer = stubExistingPlayer("oldPassword");
+        stubSuccessfulLoginArtifacts();
         authCache.addAuthorizedPlayer(playerUuid, CachedAuthUser.fromRegisteredPlayer(registeredPlayer, false));
         authCache.startSession(playerUuid, TEST_PLAYER_NAME, TEST_IP);
 
@@ -387,12 +385,9 @@ class CommandFlowFixesTest {
 
     @Test
     void testLoginCommand_WhenPostAuthFlowFails_DoesNotSendSuccess() {
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(
-                        createRegisteredPlayer(TEST_PLAYER_NAME, playerUuid, hash("secret123")))));
+        stubExistingPlayer("secret123");
         databaseManager.enqueueSavePlayerResult(DatabaseManager.DbResult.success(true));
-        databaseManager.setPremiumResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.databaseError("premium lookup failed")));
+        stubPremiumLookupFailure();
 
         LoginCommand command = new LoginCommand(inlineContext);
         command.execute(invocation(player, "secret123"));
@@ -407,11 +402,9 @@ class CommandFlowFixesTest {
 
     @Test
     void testRegisterCommand_WhenPostAuthFlowFails_DoesNotSendSuccess() {
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
+        stubMissingPlayer();
         databaseManager.enqueueRegistrationResult(DatabaseManager.DbResult.success(true));
-        databaseManager.setPremiumResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.databaseError("premium lookup failed")));
+        stubPremiumLookupFailure();
 
         RegisterCommand command = new RegisterCommand(inlineContext);
         command.execute(invocation(player, "secret123", "secret123"));
@@ -490,8 +483,7 @@ class CommandFlowFixesTest {
         // "feature disabled". exceedsIpRegistrationLimit must agree, otherwise disabling the
         // limit blocks every registration on the proxy.
         settings.setIpLimitRegistrationsForTesting(0);
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
+        stubMissingPlayer();
         databaseManager.setRegistrationCount(CompletableFuture.completedFuture(0L));
         // DUPLICATE stops the flow right after the persist attempt, so the assertion isolates
         // the IP gate without dragging PostAuthFlow's collaborators into this test.
@@ -511,8 +503,7 @@ class CommandFlowFixesTest {
     @Test
     void testRegisterCommand_IpLimitPositive_StillEnforcedAtThreshold() {
         settings.setIpLimitRegistrationsForTesting(3);
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
+        stubMissingPlayer();
         databaseManager.setRegistrationCount(CompletableFuture.completedFuture(3L));
 
         new RegisterCommand(inlineContext).execute(invocation(player, "secret123", "secret123"));
@@ -525,8 +516,7 @@ class CommandFlowFixesTest {
 
     @Test
     void testRegisterCommand_ConcurrentNicknameOwnerCreated_ShowsAlreadyRegistered() {
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
+        stubMissingPlayer();
         databaseManager.enqueueRegistrationResult(DatabaseManager.DbResult.success(false));
 
         RegisterCommand command = new RegisterCommand(inlineContext);
@@ -578,8 +568,8 @@ class CommandFlowFixesTest {
         verify(player).sendMessage(messagesCaptor.capture());
         assertEquals(messages.get("auth.registration.commit_pending"),
                 PLAIN_TEXT.serialize(messagesCaptor.getValue()));
-        assertFalse(PLAIN_TEXT.serialize(messagesCaptor.getValue())
-                .equals(messages.get("auth.registration.timeout")));
+        assertNotEquals(messages.get("auth.registration.timeout"),
+                PLAIN_TEXT.serialize(messagesCaptor.getValue()));
     }
 
     @ParameterizedTest
@@ -622,8 +612,7 @@ class CommandFlowFixesTest {
 
     @Test
     void testRegisterCommand_CommitOutcomeUnknown_ShowsConservativeMessageAndNoSuccess() {
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
+        stubMissingPlayer();
         databaseManager.enqueueRegistrationOutcome(
                 DatabaseManager.DbResult.success(
                         DatabaseManager.RegistrationResult.COMMIT_UNKNOWN));
@@ -642,8 +631,7 @@ class CommandFlowFixesTest {
 
     @Test
     void testRegisterCommand_TimeoutCancelledTransaction_DoesNotRunPostAuthFlow() {
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
+        stubMissingPlayer();
         databaseManager.enqueueRegistrationOutcome(
                 DatabaseManager.DbResult.success(DatabaseManager.RegistrationResult.CANCELLED));
 
@@ -662,12 +650,8 @@ class CommandFlowFixesTest {
         // isPlayerAuthorized alone and replied "already logged in" while ServerPreConnectEvent
         // blocked the backend (no active session). The fix makes the "already logged in"
         // short-circuit require BOTH authorization AND an active session.
-        RegisteredPlayer registeredPlayer = createRegisteredPlayer(TEST_PLAYER_NAME, playerUuid, hash("secret123"));
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(registeredPlayer)));
-        databaseManager.enqueueSavePlayerResult(DatabaseManager.DbResult.success(true));
-        databaseManager.setPremiumResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(false)));
+        RegisteredPlayer registeredPlayer = stubExistingPlayer("secret123");
+        stubSuccessfulLoginArtifacts();
 
         // Authorized in cache, but NO active session (simulates TTL/eviction-driven expiry).
         authCache.addAuthorizedPlayer(playerUuid, CachedAuthUser.fromRegisteredPlayer(registeredPlayer, false));
@@ -703,15 +687,9 @@ class CommandFlowFixesTest {
     void testLoginCommand_ClientLocalePolish_UsesPolishSuccessMessage() throws Exception {
         // Issue #88: command results must follow the client locale like auth prompts already do.
         when(player.getEffectiveLocale()).thenReturn(Locale.forLanguageTag("pl-PL"));
-        RegisteredPlayer registeredPlayer = createRegisteredPlayer(
-                TEST_PLAYER_NAME, playerUuid, hash("secret123"));
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(registeredPlayer)));
-        databaseManager.enqueueSavePlayerResult(DatabaseManager.DbResult.success(true));
-        databaseManager.setPremiumResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(false)));
-        when(connectionManager.transferToBackend(player)).thenReturn(true);
-        injectAuthTimeoutScheduler();
+        stubExistingPlayer("secret123");
+        stubSuccessfulLoginArtifacts();
+        stubSuccessfulPostAuth();
 
         new LoginCommand(inlineContext).execute(invocation(player, "secret123"));
 
@@ -726,9 +704,7 @@ class CommandFlowFixesTest {
     void testLoginCommand_AuthorizedAndSessionActive_ShortCircuitsToAlreadyLogged() {
         // Counter-regression: when BOTH authorization and session are valid, /login must
         // still short-circuit. The fix must not weaken the normal "already logged in" path.
-        RegisteredPlayer registeredPlayer = createRegisteredPlayer(TEST_PLAYER_NAME, playerUuid, hash("secret123"));
-        databaseManager.setFindResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(registeredPlayer)));
+        RegisteredPlayer registeredPlayer = stubExistingPlayer("secret123");
 
         authCache.addAuthorizedPlayer(playerUuid, CachedAuthUser.fromRegisteredPlayer(registeredPlayer, false));
         authCache.startSession(playerUuid, TEST_PLAYER_NAME, TEST_IP);
@@ -743,9 +719,131 @@ class CommandFlowFixesTest {
     }
 
     @Test
+    void login_FailedPasswordRetiredBeforeFailureAccounting_StillCountsTheAttempt() {
+        // A client can close the socket while BCrypt runs. The failure counters must be
+        // updated before the connection-currency check, otherwise such a client gets
+        // unlimited unthrottled guesses.
+        stubExistingPlayer("secret123");
+        AuthCache authCacheSpy = spy(authCache);
+        RetiringAfterPasswordVerificationContext context =
+                new RetiringAfterPasswordVerificationContext(
+                        plugin, databaseManager, authCacheSpy, settings, messages, playerUuid);
+
+        new LoginCommand(context).execute(invocation(player, "wrongPassword"));
+
+        InetAddress address = player.getRemoteAddress().getAddress();
+        verify(authCacheSpy).registerFailedLogin(address, TEST_PLAYER_NAME);
+        assertEquals(1, context.ipRateLimiter().getAttempts(address),
+                "The IP attempt counter must be incremented even after the connection retired");
+        verify(player, never()).sendMessage(org.mockito.ArgumentMatchers.any(Component.class));
+    }
+
+    @Test
+    void testLoginCommand_TotpAccount_PasswordOnlyAttempt_DoesNotPersistLoginData() throws Exception {
+        RegisteredPlayer registeredPlayer = stubExistingPlayer("secret123");
+        registeredPlayer.setTotpToken("JBSWY3DPEHPK3PXP");
+        setPluginField("pendingTotpStore",
+                new net.rafalohaki.veloauth.auth.totp.PendingTotpStore(
+                        java.time.Duration.ofMinutes(5), null));
+
+        new LoginCommand(inlineContext).execute(invocation(player, "secret123"));
+
+        assertEquals(0, databaseManager.savePlayerInvocations(),
+                "Knowing only the password of a TOTP account must not rewrite the AUTH row");
+        assertEquals(0, databaseManager.updateLoginDataInvocations(),
+                "LOGINIP/LOGINDATE are recorded only after the TOTP gate");
+        assertTrue(plugin.getPendingTotpStore().get(playerUuid).isPresent(),
+                "The player must be parked for /2fa verify");
+    }
+
+    @Test
+    void testTwoFactorStatus_DoesNotBlockCallerWhileDatabaseLookupIsPending() throws Exception {
+        RegisteredPlayer registeredPlayer = createRegisteredPlayer(
+                TEST_PLAYER_NAME, playerUuid, hash("secret123"));
+        authCache.addAuthorizedPlayer(
+                playerUuid, CachedAuthUser.fromRegisteredPlayer(registeredPlayer, false));
+        CompletableFuture<DatabaseManager.DbResult<RegisteredPlayer>> pendingLookup =
+                new CompletableFuture<>();
+        databaseManager.setFindResult(TEST_PLAYER_NAME, pendingLookup);
+
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            CapturingAsyncCommandContext context = new CapturingAsyncCommandContext(
+                    plugin, databaseManager, authCache, settings, messages, executor);
+
+            Future<?> executeReturned = executor.submit(
+                    () -> new TwoFactorCommand(context).execute(invocation(player, "status")));
+            try {
+                executeReturned.get(2, TimeUnit.SECONDS);
+                assertFalse(context.submitted().isDone(),
+                        "execute() must return before the database lookup completes");
+            } finally {
+                pendingLookup.complete(DatabaseManager.DbResult.success(registeredPlayer));
+            }
+            context.submitted().get(5, TimeUnit.SECONDS);
+        }
+
+        ArgumentCaptor<Component> messagesCaptor = ArgumentCaptor.forClass(Component.class);
+        verify(player, atLeastOnce()).sendMessage(messagesCaptor.capture());
+        assertTrue(capturedTexts(messagesCaptor).contains(
+                        messages.get("2fa.status.disabled").replaceAll("§.", "")),
+                "The status message must be sent once the lookup completes");
+    }
+
+    @Test
+    void twoFactorDisable_SaveKeepsPlayerAuthorized() throws Exception {
+        String secret = "JBSWY3DPEHPK3PXP";
+        RegisteredPlayer registeredPlayer = stubExistingPlayer("secret123");
+        registeredPlayer.setTotpToken(secret);
+        authCache.addAuthorizedPlayer(
+                playerUuid, CachedAuthUser.fromRegisteredPlayer(registeredPlayer, false));
+        net.rafalohaki.veloauth.auth.totp.TotpService totpService =
+                mock(net.rafalohaki.veloauth.auth.totp.TotpService.class);
+        when(totpService.matchedWindow(secret, "123456")).thenReturn(42L);
+        setPluginField("totpService", totpService);
+        setPluginField("totpReplayGuard",
+                new net.rafalohaki.veloauth.auth.totp.TotpReplayGuard());
+        databaseManager.setOnSaveInvalidatingAuthorization(
+                () -> authCache.invalidatePlayerData(playerUuid));
+
+        new TwoFactorCommand(inlineContext).execute(invocation(player, "disable", "123456"));
+
+        assertNull(registeredPlayer.getTotpToken(), "The TOTP token must be wiped after verification");
+        assertTrue(authCache.isPlayerAuthorized(playerUuid, TEST_IP),
+                "Saving the TOTP change must not de-authorize the current session");
+        assertEquals(1, databaseManager.savePlayerInvocations());
+        ArgumentCaptor<Component> messagesCaptor = ArgumentCaptor.forClass(Component.class);
+        verify(player, atLeastOnce()).sendMessage(messagesCaptor.capture());
+        assertTrue(capturedTexts(messagesCaptor).contains(messages.get("2fa.disable.success")));
+    }
+
+    @Test
+    void testVAuthCommand_ReloadRunsOnVirtualThread() throws Exception {
+        when(commandSource.hasPermission("veloauth.admin")).thenReturn(true);
+        VeloAuth pluginSpy = spy(plugin);
+        CountDownLatch reloadEntered = new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicReference<Thread> reloadThread =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        org.mockito.Mockito.doAnswer(invocation -> {
+            reloadThread.set(Thread.currentThread());
+            reloadEntered.countDown();
+            return true;
+        }).when(pluginSpy).reloadConfig();
+        CommandContext context = new CommandContext(
+                pluginSpy, databaseManager, authCache, settings, messages);
+
+        new VAuthCommand(context).execute(invocation(commandSource, "reload"));
+
+        assertTrue(reloadEntered.await(5, TimeUnit.SECONDS), "reloadConfig() must actually run");
+        assertTrue(reloadThread.get().isVirtual(),
+                "reloadConfig() performs file I/O and must not run on the command thread");
+        verify(commandSource, timeout(1_000).atLeastOnce())
+                .sendMessage(org.mockito.ArgumentMatchers.any(Component.class));
+    }
+
+    @Test
     void testPostAuthFlow_DoesNotPersistResolverSourcedPremiumUuidFromOfflinePath() throws Exception {
         UUID premiumUuid = UUID.randomUUID();
-        RegisteredPlayer registeredPlayer = createRegisteredPlayer(TEST_PLAYER_NAME, playerUuid, hash("secret123"));
+        RegisteredPlayer registeredPlayer = stubExistingPlayer("secret123");
         AuthenticationContext authContext = new AuthenticationContext(
                 player,
                 TEST_PLAYER_NAME,
@@ -754,13 +852,8 @@ class CommandFlowFixesTest {
                 plugin.getConnectionLifecycleRegistry().capture(player)
         );
 
-        authCache.addPremiumPlayer(TEST_PLAYER_NAME, premiumUuid);
-        databaseManager.setPremiumResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(true)));
-        databaseManager.setSavePremiumUuidResult(
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.databaseError("must not be called")));
-        when(connectionManager.transferToBackend(player)).thenReturn(true);
-        injectAuthTimeoutScheduler();
+        stubPostAuthPremiumLookup(premiumUuid);
+        stubSuccessfulPostAuth();
 
         boolean result = PostAuthFlow.execute(inlineContext, authContext, registeredPlayer, "logged in");
 
@@ -779,7 +872,7 @@ class CommandFlowFixesTest {
     void testPostAuthFlow_PreservesStoredVerifiedPremiumUuidInCache() throws Exception {
         UUID storedPremiumUuid = UUID.randomUUID();
         UUID resolverPremiumUuid = UUID.randomUUID();
-        RegisteredPlayer registeredPlayer = createRegisteredPlayer(TEST_PLAYER_NAME, playerUuid, hash("secret123"));
+        RegisteredPlayer registeredPlayer = stubExistingPlayer("secret123");
         registeredPlayer.setPremiumUuid(storedPremiumUuid.toString());
         AuthenticationContext authContext = new AuthenticationContext(
                 player,
@@ -789,13 +882,8 @@ class CommandFlowFixesTest {
                 plugin.getConnectionLifecycleRegistry().capture(player)
         );
 
-        authCache.addPremiumPlayer(TEST_PLAYER_NAME, resolverPremiumUuid);
-        databaseManager.setPremiumResult(TEST_PLAYER_NAME,
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(true)));
-        databaseManager.setSavePremiumUuidResult(
-                CompletableFuture.completedFuture(DatabaseManager.DbResult.databaseError("must not be called")));
-        when(connectionManager.transferToBackend(player)).thenReturn(true);
-        injectAuthTimeoutScheduler();
+        stubPostAuthPremiumLookup(resolverPremiumUuid);
+        stubSuccessfulPostAuth();
 
         boolean result = PostAuthFlow.execute(inlineContext, authContext, registeredPlayer, "logged in");
 
@@ -806,6 +894,43 @@ class CommandFlowFixesTest {
         verify(connectionManager).transferToBackend(player);
         assertFalse(databaseManager.wasSavePremiumUuidCalled(),
                 "Preserving stored AUTH.PREMIUMUUID must not trigger a new premium UUID sync");
+    }
+
+    private RegisteredPlayer stubExistingPlayer(String password) {
+        RegisteredPlayer registeredPlayer = createRegisteredPlayer(
+                TEST_PLAYER_NAME, playerUuid, hash(password));
+        databaseManager.setFindResult(TEST_PLAYER_NAME,
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(registeredPlayer)));
+        return registeredPlayer;
+    }
+
+    private void stubMissingPlayer() {
+        databaseManager.setFindResult(TEST_PLAYER_NAME,
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
+    }
+
+    private void stubPremiumLookupFailure() {
+        databaseManager.setPremiumResult(TEST_PLAYER_NAME,
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.databaseError("premium lookup failed")));
+    }
+
+    private void stubSuccessfulLoginArtifacts() {
+        databaseManager.enqueueSavePlayerResult(DatabaseManager.DbResult.success(true));
+        databaseManager.setPremiumResult(TEST_PLAYER_NAME,
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(false)));
+    }
+
+    private void stubSuccessfulPostAuth() throws Exception {
+        when(connectionManager.transferToBackend(player)).thenReturn(true);
+        injectAuthTimeoutScheduler();
+    }
+
+    private void stubPostAuthPremiumLookup(UUID premiumUuid) {
+        authCache.addPremiumPlayer(TEST_PLAYER_NAME, premiumUuid);
+        databaseManager.setPremiumResult(TEST_PLAYER_NAME,
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(true)));
+        databaseManager.setSavePremiumUuidResult(
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.databaseError("must not be called")));
     }
 
     private void injectAuthTimeoutScheduler() throws Exception {
@@ -1018,6 +1143,54 @@ class CommandFlowFixesTest {
         }
     }
 
+    private static final class RetiringAfterPasswordVerificationContext extends CommandContext {
+
+        /**
+         * Number of currency checks performed up to (and including) the pre-BCrypt gate:
+         * beginConnectionCommand, the pre-lookup check and the post-lookup check.
+         */
+        private static final int CHECKS_BEFORE_PASSWORD_RESULT = 3;
+
+        private final ConnectionLifecycleRegistry.Operation operation =
+                mock(ConnectionLifecycleRegistry.Operation.class);
+        private final java.util.concurrent.atomic.AtomicInteger currencyChecks =
+                new java.util.concurrent.atomic.AtomicInteger();
+
+        private RetiringAfterPasswordVerificationContext(
+                VeloAuth plugin, DatabaseManager databaseManager, AuthCache authCache,
+                Settings settings, Messages messages, UUID playerId) {
+            super(plugin, databaseManager, authCache, settings, messages);
+            when(operation.playerId()).thenReturn(playerId);
+        }
+
+        @Override
+        ConnectionLifecycleRegistry.Operation captureConnectionOperation(Player player) {
+            return operation;
+        }
+
+        @Override
+        boolean isConnectionCurrent(ConnectionLifecycleRegistry.Operation candidate) {
+            return currencyChecks.incrementAndGet() <= CHECKS_BEFORE_PASSWORD_RESULT;
+        }
+
+        @Override
+        boolean runIfConnectionCurrent(
+                ConnectionLifecycleRegistry.Operation candidate, Runnable effect) {
+            if (!isConnectionCurrent(candidate)) {
+                return false;
+            }
+            effect.run();
+            return true;
+        }
+
+        @Override
+        void runAsyncCommand(
+                Player player, ConnectionLifecycleRegistry.Operation candidate,
+                Runnable task, String errorKey) {
+            task.run();
+        }
+    }
+
     private static final class CapturingAsyncCommandContext extends CommandContext {
         private final ExecutorService executor;
         private volatile Future<?> submitted;
@@ -1090,6 +1263,13 @@ class CommandFlowFixesTest {
         private final Map<String, CompletableFuture<DbResult<Boolean>>> premiumResults = new ConcurrentHashMap<>();
         private final ConcurrentLinkedDeque<CompletableFuture<DbResult<Boolean>>> savePlayerResults =
                 new ConcurrentLinkedDeque<>();
+        private final java.util.concurrent.atomic.AtomicInteger savePlayerInvocations =
+                new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicInteger updateLoginDataInvocations =
+                new java.util.concurrent.atomic.AtomicInteger();
+        private volatile Runnable onSaveInvalidatingAuthorization;
+        private CompletableFuture<DbResult<Boolean>> updateLoginDataResult =
+                CompletableFuture.completedFuture(DbResult.success(true));
         private final ConcurrentLinkedDeque<CompletableFuture<DbResult<Boolean>>> registrationResults =
                 new ConcurrentLinkedDeque<>();
         private final ConcurrentLinkedDeque<CompletableFuture<DbResult<RegistrationResult>>>
@@ -1197,12 +1377,45 @@ class CommandFlowFixesTest {
 
         @Override
         public CompletableFuture<DbResult<Boolean>> savePlayer(RegisteredPlayer player) {
+            CompletableFuture<DbResult<Boolean>> result = recordSave();
+            Runnable hook = onSaveInvalidatingAuthorization;
+            if (hook != null) {
+                hook.run();
+            }
+            return result;
+        }
+
+        @Override
+        public CompletableFuture<DbResult<Boolean>> savePlayerKeepingSession(RegisteredPlayer player) {
+            return recordSave();
+        }
+
+        private CompletableFuture<DbResult<Boolean>> recordSave() {
+            savePlayerInvocations.incrementAndGet();
             CountDownLatch entered = saveEnteredLatch;
             if (entered != null) {
                 entered.countDown();
             }
             CompletableFuture<DbResult<Boolean>> queuedResult = savePlayerResults.poll();
             return queuedResult != null ? queuedResult : defaultSavePlayerResult;
+        }
+
+        @Override
+        public CompletableFuture<DbResult<Boolean>> updateLoginData(RegisteredPlayer player) {
+            updateLoginDataInvocations.incrementAndGet();
+            return updateLoginDataResult;
+        }
+
+        void setOnSaveInvalidatingAuthorization(Runnable hook) {
+            this.onSaveInvalidatingAuthorization = hook;
+        }
+
+        int savePlayerInvocations() {
+            return savePlayerInvocations.get();
+        }
+
+        int updateLoginDataInvocations() {
+            return updateLoginDataInvocations.get();
         }
 
         @Override

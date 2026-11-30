@@ -52,6 +52,27 @@ class DiscordWebhookClientTest {
     }
 
     @Test
+    void shouldNotExposeTokenWhenWebhookUrlContainsIllegalCharacter() {
+        // Given: A URL that passes the prefix/segment checks but that URI.create rejects
+        String token = "abc\\def";
+        String illegalUrl = "https://discord.com/api/webhooks/123456789/" + token;
+
+        // When/Then: Construction fails without echoing the token in the exception message
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+                () -> new DiscordWebhookClient(illegalUrl),
+                "Should reject URLs that are not valid URIs");
+        assertFalse(exception.getMessage().contains(token),
+                "Exception message must not contain the webhook token: " + exception.getMessage());
+    }
+
+    @Test
+    void shouldRejectWebhookUrlWithTrailingWhitespace() {
+        assertThrows(IllegalArgumentException.class,
+                () -> new DiscordWebhookClient(VALID_WEBHOOK_URL_1 + "\n"),
+                "Should reject URLs with whitespace that URI.create would throw on");
+    }
+
+    @Test
     void shouldRejectNullWebhookUrl() {
         // When/Then: Should throw NullPointerException
         assertThrows(NullPointerException.class, 

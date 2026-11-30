@@ -6,8 +6,11 @@ import com.velocitypowered.api.proxy.Player;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.rafalohaki.veloauth.config.Settings;
 import net.rafalohaki.veloauth.i18n.Messages;
+import net.rafalohaki.veloauth.lifecycle.ConnectionLifecycleRegistry;
 import net.rafalohaki.veloauth.util.PlayerAddressUtils;
 import net.rafalohaki.veloauth.util.VirtualThreadExecutorProvider;
+import org.slf4j.Marker;
+import org.slf4j.MarkerFactory;
 
 import java.util.Arrays;
 import java.util.Objects;
@@ -23,6 +26,8 @@ public final class CommandHelper {
 
     private static final String MSG_KEY_SERVER_SHUTTING_DOWN = "system.shutting_down";
     private static final String MSG_KEY_SERVER_OVERLOADED = "system.overloaded";
+    static final Marker DB_MARKER = MarkerFactory.getMarker("DATABASE");
+    static final String ERROR_DATABASE_QUERY = "error.database.query";
 
     private CommandHelper() {
         // Utility class - prevent instantiation
@@ -83,6 +88,44 @@ public final class CommandHelper {
             return null;
         }
         return new CommandInputs(player, args);
+    }
+
+    /**
+     * Player + exactly-two-argument unpack shared by the password commands. Captures the password
+     * settings snapshot at the same point on the command thread as the callers previously did.
+     */
+    static PasswordCommandInputs requirePasswordCommandInputs(
+            SimpleCommand.Invocation invocation, CommandContext ctx, String usageKey,
+            int passwordArgumentIndex, boolean requireConfirmation) {
+        CommandInputs inputs = requirePlayerAndArgs(
+                invocation, ctx.messages(), ctx.settings(), 2, usageKey);
+        if (inputs == null) {
+            return null;
+        }
+        Player player = inputs.player();
+        String first = inputs.args()[0];
+        String second = inputs.args()[1];
+        Settings.PasswordSettings passwordSettings =
+                ctx.settings().captureOperationSettings().password();
+        if (!requireValidPassword(
+                player, inputs.args()[passwordArgumentIndex], ctx.settings(), ctx.messages())) {
+            return null;
+        }
+        if (requireConfirmation
+                && !requirePasswordsMatch(player, first, second, ctx.settings(), ctx.messages())) {
+            return null;
+        }
+        ConnectionLifecycleRegistry.Operation operation =
+                ctx.captureConnectionOperation(player);
+        if (operation == null) {
+            return null;
+        }
+        return new PasswordCommandInputs(player, first, second, passwordSettings, operation);
+    }
+
+    record PasswordCommandInputs(Player player, String first, String second,
+                                 Settings.PasswordSettings passwordSettings,
+                                 ConnectionLifecycleRegistry.Operation operation) {
     }
 
     /**
@@ -200,55 +243,17 @@ public final class CommandHelper {
     }
 
     /**
-     * Admin-permission gate bundled with the {@code (source, args)} unpack. Returns the inputs
-     * when {@code source} holds {@code veloauth.admin}; returns {@code null} after sending the
-     * standard permission error otherwise. Pairs with {@link AdminCommandInputs}.
-     */
-    public static AdminCommandInputs requireAdmin(
-            SimpleCommand.Invocation invocation, Messages messages) {
-        CommandSource source = invocation.source();
-        if (!checkAdminPermission(source, messages)) {
-            return null;
-        }
-        return new AdminCommandInputs(source, invocation.arguments());
-    }
-
-    /** Carrier for {@link #requireAdmin}. */
-    public record AdminCommandInputs(CommandSource source, String[] args) {
-        // See CommandInputs: content-based equals/hashCode/toString for the String[] field.
-        @Override
-        public boolean equals(Object o) {
-            if (this == o) {
-                return true;
-            }
-            return o instanceof AdminCommandInputs(CommandSource otherSource, String[] otherArgs)
-                    && Objects.equals(source, otherSource)
-                    && Arrays.equals(args, otherArgs);
-        }
-
-        @Override
-        public int hashCode() {
-            return 31 * Objects.hashCode(source) + Arrays.hashCode(args);
-        }
-
-        @Override
-        public String toString() {
-            return "AdminCommandInputs[source=" + source + ", args=<redacted>, argCount=" + args.length + "]";
-        }
-    }
-
-    /**
      * Convenience wrapper: gate by admin permission, then run {@code body} with the unpacked
      * {@code (source, args)}. Callers that need the typical "permission check → bail on null →
      * unpack inputs" boilerplate use this directly instead of repeating those 6-7 lines.
      */
     public static void runAsAdmin(SimpleCommand.Invocation invocation, Messages messages,
                                   java.util.function.BiConsumer<CommandSource, String[]> body) {
-        AdminCommandInputs inputs = requireAdmin(invocation, messages);
-        if (inputs == null) {
+        CommandSource source = invocation.source();
+        if (!checkAdminPermission(source, messages)) {
             return;
         }
-        body.accept(inputs.source(), inputs.args());
+        body.accept(source, invocation.arguments());
     }
 
     /**
@@ -285,37 +290,6 @@ public final class CommandHelper {
      */
     public static void sendError(CommandSource source, Messages messages, String key) {
         source.sendMessage(messages.component(key, NamedTextColor.RED));
-    }
-
-    /**
-     * Sends a success message to the command source.
-     *
-     * @param source  Command source to send message to
-     * @param message Success message to send
-     */
-    public static void sendSuccess(CommandSource source, String message) {
-        source.sendMessage(ValidationUtils.createSuccessComponent(message));
-    }
-
-    /**
-     * Sends a localized success message to the command source.
-     *
-     * @param source   Command source to send message to
-     * @param messages Messages for localization
-     * @param key      Message key to localize
-     */
-    public static void sendSuccess(CommandSource source, Messages messages, String key) {
-        source.sendMessage(messages.component(key, NamedTextColor.GREEN));
-    }
-
-    /**
-     * Sends a warning message to the command source.
-     *
-     * @param source  Command source to send message to
-     * @param message Warning message to send
-     */
-    public static void sendWarning(CommandSource source, String message) {
-        source.sendMessage(ValidationUtils.createWarningComponent(message));
     }
 
     /**
@@ -441,7 +415,7 @@ public final class CommandHelper {
         try {
             return CompletableFuture.runAsync(
                     task, VirtualThreadExecutorProvider.getVirtualExecutor());
-        } catch (java.util.concurrent.RejectedExecutionException exception) {
+        } catch (java.util.concurrent.RejectedExecutionException _) {
             messageSender.accept(resolver.component(
                     MSG_KEY_SERVER_SHUTTING_DOWN, NamedTextColor.RED));
             return null;

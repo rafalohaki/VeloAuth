@@ -60,8 +60,9 @@ class MessagesSourceScanTest {
     // assignments, pass 2 finds component calls with a bare identifier argument; a bypass is
     // a call whose argument was assigned within 500 chars before it.
     private static final Pattern RESOLVED_GET_ASSIGNMENT = Pattern.compile(
-            "(?:String|var)\\s+([a-zA-Z][a-zA-Z0-9_]*)\\s*=[^;]*"
-                    + "(?:\\bmessages|ctx\\s*\\.\\s*messages\\s*\\(\\s*\\))\\s*\\.\\s*get\\s*\\([^;]+;");
+            "(?:String|var)\\s+([a-zA-Z][a-zA-Z0-9_]*)\\s*=\\s*([^;]+);");
+    private static final Pattern RESOLVED_GET_CALL = Pattern.compile(
+            "(?:\\bmessages|ctx\\s*\\.\\s*messages\\s*\\(\\s*\\))\\s*\\.\\s*get\\s*\\(");
     private static final Pattern COMPONENT_CALL_WITH_VARIABLE = Pattern.compile(
             "(?:Component\\s*\\.\\s*text|ValidationUtils\\s*\\.\\s*create"
                     + "(?:Error|Warning|Success)Component)\\s*\\(\\s*([a-zA-Z][a-zA-Z0-9_]*)\\b");
@@ -154,8 +155,10 @@ class MessagesSourceScanTest {
             Map<String, List<Integer>> resolvedAssignments = new HashMap<>();
             matcher = RESOLVED_GET_ASSIGNMENT.matcher(source);
             while (matcher.find()) {
-                resolvedAssignments.computeIfAbsent(matcher.group(1), name -> new ArrayList<>())
-                        .add(matcher.end());
+                if (RESOLVED_GET_CALL.matcher(matcher.group(2)).find()) {
+                    resolvedAssignments.computeIfAbsent(matcher.group(1), name -> new ArrayList<>())
+                            .add(matcher.end());
+                }
             }
             if (!resolvedAssignments.isEmpty()) {
                 matcher = COMPONENT_CALL_WITH_VARIABLE.matcher(source);

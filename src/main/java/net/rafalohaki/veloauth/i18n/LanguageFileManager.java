@@ -9,7 +9,6 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.List;
 import java.util.Objects;
 import java.util.PropertyResourceBundle;
 import java.util.ResourceBundle;
@@ -29,49 +28,8 @@ public final class LanguageFileManager {
     private static final String LANG_RESOURCE_PATH = "/lang/";
     private static final Pattern VALID_LANGUAGE_CODE = Pattern.compile("^[a-zA-Z0-9_-]+$");
 
-    private static final String QR_WARNING_KEY = "2fa.qr.warning";
-    private static final String REPORT_GENERATING_KEY = "admin.report.generating";
-    private static final String REPORT_WARNING_KEY = "admin.report.warning";
-
-    private static final List<LanguageFileUpdater.StockMigration> COMMON_STOCK_MIGRATIONS = List.of(
-            new LanguageFileUpdater.StockMigration(
-                    QR_WARNING_KEY,
-                    "§cWarning: §7secret is shown below. Anyone who can read your chat history can copy it.",
-                    "§eFor security, an enrolled 2FA secret cannot be shown again. "
-                            + "Run §f/2fa disable <code>§e, then §f/2fa setup §eto enroll a new device."),
-            new LanguageFileUpdater.StockMigration(
-                    REPORT_GENERATING_KEY,
-                    "§eGenerating diagnostic report... (config + logs will be uploaded to mclo.gs)",
-                    "§eGenerating diagnostic report... (redacted config and explicitly enabled logs "
-                            + "will be uploaded to mclo.gs)"),
-            new LanguageFileUpdater.StockMigration(
-                    REPORT_WARNING_KEY,
-                    "§eThe report contains redacted config and recent logs. The link is public \\u2014 "
-                            + "share it only with trusted parties.",
-                    "§eThe report contains redacted config and may contain logs when enabled. "
-                            + "The link is public \\u2014 share it only with trusted parties."));
-
-    private static final List<LanguageFileUpdater.StockMigration> POLISH_STOCK_MIGRATIONS = List.of(
-            new LanguageFileUpdater.StockMigration(
-                    QR_WARNING_KEY,
-                    "§cUwaga: §7sekret jest wyświetlony poniżej. Każdy kto przeczyta historię chatu może go skopiować.",
-                    "§eZe względów bezpieczeństwa zapisanego sekretu 2FA nie można ponownie wyświetlić. "
-                            + "Użyj §f/2fa disable <kod>§e, a następnie §f/2fa setup§e, "
-                            + "aby dodać nowe urządzenie."),
-            new LanguageFileUpdater.StockMigration(
-                    REPORT_GENERATING_KEY,
-                    "§eGenerowanie raportu diagnostycznego... (config + logi zostaną wysłane do mclo.gs)",
-                    "§eGenerowanie raportu diagnostycznego... (zredagowany config i jawnie włączone logi "
-                            + "zostaną wysłane do mclo.gs)"),
-            new LanguageFileUpdater.StockMigration(
-                    REPORT_WARNING_KEY,
-                    "§eRaport zawiera zredagowany config i ostatnie logi. Link jest publiczny \\u2014 "
-                            + "udostępnij go tylko zaufanym osobom.",
-                    "§eRaport zawiera zredagowany config i może zawierać logi, jeśli je włączono. "
-                            + "Link jest publiczny \\u2014 udostępnij go tylko zaufanym osobom."));
-    
     private final Path langDirectory;
-    private final LanguageFileUpdater.Publisher publisher;
+    private final LanguageFileMaintenance maintenance;
     
     /**
      * Creates a new LanguageFileManager.
@@ -84,7 +42,8 @@ public final class LanguageFileManager {
 
     LanguageFileManager(Path dataDirectory, LanguageFileUpdater.Publisher publisher) {
         this.langDirectory = dataDirectory.resolve("lang");
-        this.publisher = Objects.requireNonNull(publisher, "publisher must not be null");
+        this.maintenance = new LanguageFileMaintenance(langDirectory,
+                Objects.requireNonNull(publisher, "publisher must not be null"), logger);
     }
     
     /**
@@ -101,117 +60,13 @@ public final class LanguageFileManager {
      * @throws IOException if the lang directory cannot be created
      */
     public void initializeLanguageFiles() throws IOException {
-        if (!Files.exists(langDirectory)) {
-            Files.createDirectories(langDirectory);
-            logger.info("Created language directory: {}", langDirectory);
-            for (String fileName : BuiltInLanguages.fileNames()) {
-                copyLanguageFileFromJar(fileName);
-            }
-            return;
-        }
-
-        for (String fileName : BuiltInLanguages.fileNames()) {
-            Path targetFile = langDirectory.resolve(fileName);
-            if (Files.exists(targetFile)) {
-                mergeLanguageFileSafely(fileName, targetFile);
-            }
-        }
+        maintenance.initializeLanguageFiles();
     }
     
     private static void validateLanguageCode(String language) {
         if (language == null || !VALID_LANGUAGE_CODE.matcher(language).matches()) {
             throw new IllegalArgumentException("Invalid language code: must be alphanumeric/underscore/hyphen");
         }
-    }
-
-    /**
-     * Copies a language file from the JAR to the external lang directory.
-     * If file exists externally, merges missing keys from JAR version.
-     *
-     * @param filename The language file name (e.g., "messages_en.properties")
-     */
-    private void copyLanguageFileFromJar(String filename) {
-        Path targetFile = langDirectory.resolve(filename);
-        
-        try {
-            if (!Files.exists(targetFile)) {
-                copyFromJar(filename, targetFile);
-            } else {
-                // Merge missing keys from JAR version
-                mergeLanguageFile(filename, targetFile);
-            }
-        } catch (IOException e) {
-            logger.warn("Could not copy/merge language file {}: {}", filename, e.getMessage());
-        }
-    }
-    
-    private void mergeLanguageFileSafely(String filename, Path targetFile) {
-        try {
-            mergeLanguageFile(filename, targetFile);
-        } catch (IOException e) {
-            logger.warn("Could not merge language file {}: {}", filename, e.getMessage());
-        }
-    }
-
-    /**
-     * Copies a language file from JAR to target path.
-     */
-    private void copyFromJar(String filename, Path targetFile) throws IOException {
-        try (InputStream is = getClass().getResourceAsStream(LANG_RESOURCE_PATH + filename)) {
-            if (is == null) {
-                logger.error("Default language file not found in JAR: {}", filename);
-                return;
-            }
-            Files.copy(is, targetFile);
-            logger.debug("Copied default language file: {}", filename);
-        }
-    }
-    
-    
-    /**
-     * Merges missing keys from JAR language file into existing external file.
-     * Preserves user customizations while adding new keys.
-     *
-     * @param filename The language file name
-     * @param targetFile Path to existing external file
-     * @throws IOException if merge fails
-     */
-    private void mergeLanguageFile(String filename, Path targetFile) throws IOException {
-        try (InputStream jarStream = getClass().getResourceAsStream(LANG_RESOURCE_PATH + filename)) {
-            if (jarStream == null) {
-                logger.warn("Cannot merge - JAR language file not found: {}", filename);
-                return;
-            }
-
-            java.util.Properties jarProps = loadProperties(jarStream);
-            List<LanguageFileUpdater.StockMigration> stockMigrations = stockMigrationsFor(filename);
-            validateBundledStockDefaults(filename, jarProps, stockMigrations);
-            LanguageFileUpdater.UpdateResult update = LanguageFileUpdater.update(
-                    targetFile,
-                    jarProps,
-                    "# === Auto-added missing keys ===",
-                    stockMigrations,
-                    publisher);
-            if (!update.published()) {
-                logger.debug("Language file {} is up to date", filename);
-                return;
-            }
-
-            logger.info("Updated {} stock values and added {} missing keys in {}",
-                    update.migratedKeys().size(), update.missingKeys().size(), filename);
-            if (logger.isDebugEnabled()) {
-                logger.debug("Language update details for {}: stock={}, missing={}",
-                        filename, update.migratedKeys(), update.missingKeys());
-            }
-        }
-    }
-
-    private static java.util.Properties loadProperties(InputStream stream) throws IOException {
-        java.util.Properties props = new java.util.Properties();
-        try (InputStreamReader reader = new InputStreamReader(stream, StandardCharsets.UTF_8)) {
-            props.load(reader);
-        }
-        return props;
     }
 
     /**
@@ -227,7 +82,7 @@ public final class LanguageFileManager {
         }
         try {
             validateLanguageCode(language);
-        } catch (IllegalArgumentException invalidCode) {
+        } catch (IllegalArgumentException _) {
             return false;
         }
         String filename = MESSAGES_PREFIX + language.toLowerCase(java.util.Locale.ROOT) + PROPERTIES_SUFFIX;
@@ -284,7 +139,7 @@ public final class LanguageFileManager {
         if (Files.exists(languageFile)) {
             logger.debug("Language file already exists, using: {}", languageFile.getFileName());
             if (backfillMissingEnglish && !BuiltInLanguages.englishCode().equals(normalizedLanguage)) {
-                fillMissingKeysFromEnglish(normalizedLanguage);
+                maintenance.fillMissingKeysFromEnglish(normalizedLanguage);
             }
             ResourceBundle bundle = loadExternalBundle(languageFile);
             if (logger.isDebugEnabled()) {
@@ -341,94 +196,13 @@ public final class LanguageFileManager {
     }
 
     /**
-     * Fills missing keys in a custom language file from English template.
-     * This allows users to create partial translations - missing keys will use English values.
-     *
-     * @param language The language code (e.g., "de", "fr")
-     */
-    private void fillMissingKeysFromEnglish(String language) {
-        Path englishFile = langDirectory.resolve(BuiltInLanguages.englishFileName());
-        Path targetFile = langDirectory.resolve(MESSAGES_PREFIX + language + PROPERTIES_SUFFIX);
-
-        if (!Files.exists(englishFile) || !Files.exists(targetFile)) {
-            return;
-        }
-
-        try {
-            java.util.Properties englishProps;
-            try (InputStream enStream = Files.newInputStream(englishFile)) {
-                englishProps = loadProperties(enStream);
-            }
-            LanguageFileUpdater.UpdateResult update = LanguageFileUpdater.update(
-                    targetFile,
-                    englishProps,
-                    "# === Missing keys (English fallback - please translate) ===",
-                    List.of(),
-                    publisher);
-            if (!update.published()) {
-                return;
-            }
-
-            logger.info("Added {} missing keys to messages_{}.properties from English template (run with DEBUG to list them)",
-                    update.missingKeys().size(), language);
-            if (logger.isDebugEnabled()) {
-                logger.debug("Added missing keys to messages_{}.properties: {}",
-                        language, update.missingKeys());
-            }
-        } catch (IOException e) {
-            logger.warn("Failed to fill missing keys for language {}: {}", language, e.getMessage());
-        }
-    }
-
-    private static List<LanguageFileUpdater.StockMigration> stockMigrationsFor(String filename)
-            throws IOException {
-        if (!filename.startsWith(MESSAGES_PREFIX) || !filename.endsWith(PROPERTIES_SUFFIX)) {
-            throw new IOException("Unexpected bundled language filename: " + filename);
-        }
-        String language = filename.substring(
-                MESSAGES_PREFIX.length(), filename.length() - PROPERTIES_SUFFIX.length());
-        if (!BuiltInLanguages.isBuiltIn(language)) {
-            throw new IOException("Stock migration is restricted to built-in language files: " + filename);
-        }
-        return "pl".equals(language) ? POLISH_STOCK_MIGRATIONS : COMMON_STOCK_MIGRATIONS;
-    }
-
-    private static void validateBundledStockDefaults(
-            String filename,
-            java.util.Properties bundledProperties,
-            List<LanguageFileUpdater.StockMigration> migrations) throws IOException {
-        for (LanguageFileUpdater.StockMigration migration : migrations) {
-            if (!migration.newValue().equals(bundledProperties.getProperty(migration.key()))) {
-                throw new IOException("Bundled stock default drift for " + migration.key()
-                        + " in " + filename);
-            }
-        }
-    }
-
-    /**
      * Escapes a .properties value per Java {@link java.util.Properties#store} rules:
      * backslash, control characters, and a leading space. Internal whitespace, {@code =},
      * {@code :}, {@code #}, {@code !} are valid in values without escaping (only the first
      * non-whitespace character determines key/value separation, which is the {@code =} we write).
      */
     static String escapePropertyValue(String value) {
-        if (value == null) {
-            return "";
-        }
-        StringBuilder sb = new StringBuilder(value.length() + 4);
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            String controlEscape = controlEscape(c);
-            if (controlEscape != null) {
-                sb.append(controlEscape);
-            } else if (c == ' ' && i == 0) {
-                // Leading space in a value must be escaped to survive Properties.load.
-                sb.append("\\ ");
-            } else {
-                sb.append(c);
-            }
-        }
-        return sb.toString();
+        return escapeProperty(value, false);
     }
 
     /**
@@ -437,22 +211,30 @@ public final class LanguageFileManager {
      * but this guards against future renames into more exotic shapes.
      */
     static String escapePropertyKey(String key) {
-        if (key == null) {
+        return escapeProperty(key, true);
+    }
+
+    private static String escapeProperty(String input, boolean key) {
+        if (input == null) {
             return "";
         }
-        StringBuilder sb = new StringBuilder(key.length() + 4);
-        for (int i = 0; i < key.length(); i++) {
-            char c = key.charAt(i);
+        StringBuilder sb = new StringBuilder(input.length() + 4);
+        for (int i = 0; i < input.length(); i++) {
+            char c = input.charAt(i);
             String controlEscape = controlEscape(c);
             if (controlEscape != null) {
                 sb.append(controlEscape);
-            } else if (isKeyDelimiter(c)) {
+            } else if (isDelimiterForKey(c, i, key)) {
                 sb.append('\\').append(c);
             } else {
                 sb.append(c);
             }
         }
         return sb.toString();
+    }
+
+    private static boolean isDelimiterForKey(char c, int index, boolean key) {
+        return key ? isKeyDelimiter(c) : c == ' ' && index == 0;
     }
 
     private static String controlEscape(char c) {

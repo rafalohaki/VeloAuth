@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -11,14 +12,34 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CachedAuthUserTest {
 
     @Test
+    void constructor_nullUuidShouldThrowIllegalArgumentException() {
+        long now = System.currentTimeMillis();
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> new CachedAuthUser(null, "Alice", "127.0.0.1", now, false, null));
+        assertEquals("UUID must not be null", error.getMessage());
+    }
+
+    @Test
+    void constructor_blankNicknameShouldThrowIllegalArgumentException() {
+        UUID uuid = UUID.randomUUID();
+        long now = System.currentTimeMillis();
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> new CachedAuthUser(uuid, "   ", "127.0.0.1", now, false, null));
+        assertEquals("Nickname must not be empty", error.getMessage());
+    }
+
+    @Test
     void constructor_nonPremiumWithPremiumUuidShouldThrowIllegalArgumentException() {
+        UUID uuid = UUID.randomUUID();
+        UUID premiumUuid = UUID.randomUUID();
+        long now = System.currentTimeMillis();
         assertThrows(IllegalArgumentException.class, () -> new CachedAuthUser(
-                UUID.randomUUID(),
+                uuid,
                 "Alice",
                 "127.0.0.1",
-                System.currentTimeMillis(),
+                now,
                 false,
-                UUID.randomUUID()
+                premiumUuid
         ));
     }
 

@@ -131,6 +131,13 @@
              original exclude under category/java/design.xml is now a deprecated alias. -->
         <exclude name="AvoidCatchingGenericException"/>
     </rule>
+    <!-- A catch block that deliberately drops an exception explains itself in a comment
+         (closing a stream, releasing a loader) instead of naming the parameter 'ignored'. -->
+    <rule ref="category/java/errorprone.xml/EmptyCatchBlock">
+        <properties>
+            <property name="allowCommentedBlocks" value="true"/>
+        </properties>
+    </rule>
 
     <!-- Multithreading -->
     <rule ref="category/java/multithreading.xml">

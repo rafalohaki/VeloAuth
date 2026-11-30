@@ -35,7 +35,7 @@ fi
 
 python3 - "${PROJECT_DIR}/pom.xml" \
   "${PROJECT_DIR}/.github/workflows/build-and-release.yml" \
-  "${PROJECT_DIR}/README.md" "${JAR_PATH}" "${SBOM_PATH}" "${PROJECT_VERSION}" <<'PY'
+  "${PROJECT_DIR}/docs/verification.md" "${JAR_PATH}" "${SBOM_PATH}" "${PROJECT_VERSION}" <<'PY'
 import json
 import pathlib
 import sys
@@ -298,8 +298,8 @@ if sbom_path:
         ("com.velocitypowered", "velocity-api", "4.3.1"),
         ("com.google.code.gson", "gson", "2.14.0"),
         ("com.google.guava", "guava", "33.7.2-jre"),
-        ("io.netty", "netty-codec-base", "4.2.19.Final"),
-        ("com.mysql", "mysql-connector-j", "9.7.0"),
+        ("io.netty", "netty-codec-base", "4.2.21.Final"),
+        ("com.mysql", "mysql-connector-j", "26.10.0"),
         ("org.postgresql", "postgresql", "42.7.14"),
         ("com.h2database", "h2", "2.5.252"),
         ("org.xerial", "sqlite-jdbc", "3.54.1.0"),

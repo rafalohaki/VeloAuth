@@ -3,6 +3,8 @@ package net.rafalohaki.veloauth.i18n;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.Locale;
 
@@ -72,37 +74,21 @@ class MessagesClientLocaleTest {
                 "No bundled Ukrainian at all — keep the configured default");
     }
 
-    @Test
-    void componentForLocale_portugalPortugueseGetsBrazilianFile() {
+    @ParameterizedTest
+    @CsvSource({
+            "pt-PT, Sua conta ja existe! Use /login <senha>",
+            "pl-PL, Twoje konto już istnieje! Użyj /login <hasło>",
+            "sw-KE, Your account already exists! Use /login <password>"
+    })
+    void componentForLocale_mapsClientLocaleToBundledTranslation(
+            String languageTag, String expectedMessage) {
         Messages messages = new Messages();
         messages.setLanguage("en");
 
         String rendered = PLAIN.serialize(messages.componentForLocale(
-                Locale.forLanguageTag("pt-PT"), "auth.account_exists", NamedTextColor.GREEN));
+                Locale.forLanguageTag(languageTag), "auth.account_exists", NamedTextColor.GREEN));
 
-        assertEquals("Sua conta ja existe! Use /login <senha>", rendered);
-    }
-
-    @Test
-    void componentForLocale_polishClientGetsPolishMessage() {
-        Messages messages = new Messages();
-        messages.setLanguage("en");
-
-        String rendered = PLAIN.serialize(messages.componentForLocale(
-                Locale.forLanguageTag("pl-PL"), "auth.account_exists", NamedTextColor.GREEN));
-
-        assertEquals("Twoje konto już istnieje! Użyj /login <hasło>", rendered);
-    }
-
-    @Test
-    void componentForLocale_unsupportedLocaleGetsConfiguredDefault() {
-        Messages messages = new Messages();
-        messages.setLanguage("en");
-
-        String rendered = PLAIN.serialize(messages.componentForLocale(
-                Locale.forLanguageTag("sw-KE"), "auth.account_exists", NamedTextColor.GREEN));
-
-        assertEquals("Your account already exists! Use /login <password>", rendered);
+        assertEquals(expectedMessage, rendered);
     }
 
     @Test

@@ -28,28 +28,42 @@ public final class SettingsValidator {
         validateAuthServer(settings);
         validateConnection(settings);
         validatePremium(settings);
+        validateAlerts(settings);
         validateFloodgate(settings);
         validateAuditLog(settings);
         validateTwoFactor(settings);
+        validateUpdates(settings);
         settings.normalizeLanguage();
         logger.debug("Configuration validation completed successfully");
     }
 
     static void validateAuditLog(Settings settings) {
-        int retention = settings.getAuditLogSettings().getRetentionDays();
-        if (retention < 1 || retention > 3650) {
-            throw new IllegalArgumentException("Audit log retention-days must be in range 1-3650");
-        }
+        requireRange(settings.getAuditLogSettings().getRetentionDays(), 1, 3650,
+                "Audit log retention-days must be in range 1-3650");
     }
 
     static void validateTwoFactor(Settings settings) {
         Settings.TwoFactorSettings twoFactor = settings.getTwoFactorSettings();
-        int timeout = twoFactor.getPendingTimeoutSeconds();
+        validateTwoFactorTimeout(twoFactor.getPendingTimeoutSeconds());
+        validateTwoFactorIssuer(twoFactor.getIssuer());
+        if (twoFactor.isQrLinkEnabled()) {
+            logger.warn("Config 'two-factor.qr-link-enabled=true' sends each newly generated TOTP enrollment secret to an external QR service. Keep it false for local-only enrollment.");
+        }
+    }
+
+    static void validateUpdates(Settings settings) {
+        requireAtLeast(settings.getUpdateSettings().getCheckIntervalHours(), 0,
+                "updates.check-interval-hours must be >= 0 (0 = check only at startup)");
+    }
+
+    private static void validateTwoFactorTimeout(int timeout) {
         if (timeout < 30 || timeout > 1800) {
             throw new IllegalArgumentException(
                 "two-factor.pending-timeout-seconds must be in range 30-1800 (got " + timeout + ")");
         }
-        String issuer = twoFactor.getIssuer();
+    }
+
+    private static void validateTwoFactorIssuer(String issuer) {
         if (issuer == null || issuer.isBlank()) {
             throw new IllegalArgumentException("two-factor.issuer must not be empty");
         }
@@ -58,39 +72,26 @@ public final class SettingsValidator {
             throw new IllegalArgumentException(
                 "two-factor.issuer must not contain ':' (reserved separator in otpauth URI)");
         }
-        if (twoFactor.isQrLinkEnabled()) {
-            logger.warn("Config 'two-factor.qr-link-enabled=true' sends each newly generated TOTP enrollment secret to an external QR service. Keep it false for local-only enrollment.");
-        }
     }
 
     static void validateDatabase(Settings settings) {
         if (DatabaseType.fromName(settings.getDatabaseStorageType()) == null) {
             throw new IllegalArgumentException("Unsupported database type: " + settings.getDatabaseStorageType());
         }
-
-        int port = settings.getDatabasePort();
-        if (port < 1 || port > 65535) {
-            throw new IllegalArgumentException("Database port must be in range 1-65535");
-        }
+        requireRange(settings.getDatabasePort(), 1, 65535,
+                "Database port must be in range 1-65535");
     }
 
     static void validateCache(Settings settings) {
-        if (settings.getCacheTtlMinutes() < 0) {
-            throw new IllegalArgumentException("Cache TTL must not be negative");
-        }
-        if (settings.getCacheMaxSize() <= 0) {
-            throw new IllegalArgumentException("Cache max size must be > 0");
-        }
-        if (settings.getCacheCleanupIntervalMinutes() <= 0) {
-            throw new IllegalArgumentException("Cache cleanup interval must be > 0");
-        }
-        if (settings.getSessionTimeoutMinutes() <= 0) {
-            throw new IllegalArgumentException("Session timeout minutes must be > 0");
-        }
-        if (settings.getPremiumTtlHours() <= 0) {
-            throw new IllegalArgumentException("Premium TTL hours must be > 0");
-        }
-        if (settings.getPremiumRefreshThreshold() < 0.0 || settings.getPremiumRefreshThreshold() > 1.0) {
+        requireAtLeast(settings.getCacheTtlMinutes(), 0, "Cache TTL must not be negative");
+        requireAtLeast(settings.getCacheMaxSize(), 1, "Cache max size must be > 0");
+        requireAtLeast(settings.getCacheCleanupIntervalMinutes(), 1,
+                "Cache cleanup interval must be > 0");
+        requireAtLeast(settings.getSessionTimeoutMinutes(), 1,
+                "Session timeout minutes must be > 0");
+        requireAtLeast(settings.getPremiumTtlHours(), 1, "Premium TTL hours must be > 0");
+        double refreshThreshold = settings.getPremiumRefreshThreshold();
+        if (refreshThreshold < 0.0 || refreshThreshold > 1.0) {
             throw new IllegalArgumentException("Premium refresh threshold must be in range 0.0-1.0");
         }
     }
@@ -118,26 +119,25 @@ public final class SettingsValidator {
     }
 
     static void validateConnection(Settings settings) {
-        if (settings.getConnectionTimeoutSeconds() <= 0) {
-            throw new IllegalArgumentException("Connection timeout must be > 0");
-        }
+        requireAtLeast(settings.getConnectionTimeoutSeconds(), 1, "Connection timeout must be > 0");
+        validatePingTimeout(settings.getPingTimeoutMillis());
+        validateAutoTransferDelay(settings.getAutoTransferDelayMillis());
+        requireAtLeast(settings.getDatabaseConnectionPoolSize(), 1,
+                "Connection pool size must be > 0");
+    }
 
-        if (settings.getPingTimeoutMillis() <= 0) {
-            throw new IllegalArgumentException("connection.ping-timeout-ms must be > 0");
-        }
-        if (settings.getPingTimeoutMillis() > 30_000) {
+    private static void validatePingTimeout(int pingTimeoutMillis) {
+        requireAtLeast(pingTimeoutMillis, 1, "connection.ping-timeout-ms must be > 0");
+        if (pingTimeoutMillis > 30_000) {
             throw new IllegalArgumentException("connection.ping-timeout-ms must be <= 30000 (30s)");
         }
+    }
 
-        if (settings.getAutoTransferDelayMillis() < 0) {
-            throw new IllegalArgumentException("connection.auto-transfer-delay-ms must be >= 0");
-        }
-        if (settings.getAutoTransferDelayMillis() > 30_000) {
+    private static void validateAutoTransferDelay(int autoTransferDelayMillis) {
+        requireAtLeast(autoTransferDelayMillis, 0,
+                "connection.auto-transfer-delay-ms must be >= 0");
+        if (autoTransferDelayMillis > 30_000) {
             throw new IllegalArgumentException("connection.auto-transfer-delay-ms must be <= 30000 (30s)");
-        }
-
-        if (settings.getDatabaseConnectionPoolSize() <= 0) {
-            throw new IllegalArgumentException("Connection pool size must be > 0");
         }
     }
 
@@ -145,49 +145,85 @@ public final class SettingsValidator {
         // Parsing performs the allow-list validation and intentionally remains case-sensitive.
         Settings.AuthServerMode mode = Settings.AuthServerMode.parse(settings.getConfiguredAuthServerMode());
 
-        String externalServerName = settings.getAuthServerName();
+        validateExternalServerName(mode, settings.getAuthServerName());
+
+        Settings.EmbeddedAuthServerSettings embedded = settings.getEmbeddedAuthServerSettings();
+        validateEmbeddedPort(embedded.getPort());
+        validateEmbeddedLimits(embedded);
+    }
+
+    private static void validateExternalServerName(
+            Settings.AuthServerMode mode, String externalServerName) {
         if (mode == Settings.AuthServerMode.EXTERNAL && externalServerName.isBlank()) {
             throw new IllegalArgumentException("auth-server.server-name must not be empty");
         }
+    }
 
-        Settings.EmbeddedAuthServerSettings embedded = settings.getEmbeddedAuthServerSettings();
+    private static void validateEmbeddedPort(int port) {
+        requireRange(port, 0, 65535, "auth-server.embedded.port must be in range 0-65535");
+    }
 
-        int port = embedded.getPort();
-        if (port < 0 || port > 65535) {
-            throw new IllegalArgumentException("auth-server.embedded.port must be in range 0-65535");
-        }
-        if (embedded.getMaxConnections() < 1 || embedded.getMaxConnections() > 10_000) {
-            throw new IllegalArgumentException(
-                    "auth-server.embedded.max-connections must be in range 1-10000");
-        }
-        if (embedded.getHandshakeTimeoutSeconds() < 1
-                || embedded.getHandshakeTimeoutSeconds() > 120) {
-            throw new IllegalArgumentException(
-                    "auth-server.embedded.handshake-timeout-seconds must be in range 1-120");
-        }
-        if (embedded.getLoginTimeoutSeconds() < 1 || embedded.getLoginTimeoutSeconds() > 300) {
-            throw new IllegalArgumentException(
-                    "auth-server.embedded.login-timeout-seconds must be in range 1-300");
-        }
+    private static void validateEmbeddedLimits(Settings.EmbeddedAuthServerSettings embedded) {
+        requireRange(embedded.getMaxConnections(), 1, 10_000,
+                "auth-server.embedded.max-connections must be in range 1-10000");
+        requireRange(embedded.getHandshakeTimeoutSeconds(), 1, 120,
+                "auth-server.embedded.handshake-timeout-seconds must be in range 1-120");
+        requireRange(embedded.getLoginTimeoutSeconds(), 1, 300,
+                "auth-server.embedded.login-timeout-seconds must be in range 1-300");
     }
 
     static void validatePremium(Settings settings) {
         warnAllowCrackedOnPremiumNicks(settings);
         warnPremiumAuthServerBypass(settings);
 
-        if (!settings.isPremiumCheckEnabled()) {
-            return;
-        }
-
         Settings.PremiumResolverSettings resolver = settings.getPremiumResolverSettings();
         if (resolver == null) {
             return;
         }
 
-        validatePremiumResolverSources(resolver);
+        // Limits and timeouts are used regardless of check-enabled (the resolver cache and
+        // scheduler still start), so only the source selection is gated: a cracked-only
+        // server may legitimately disable every upstream.
         validatePremiumResolverTimeout(resolver);
         validatePremiumResolverTtl(resolver);
         validatePremiumResolverLimits(resolver);
+        if (settings.isPremiumCheckEnabled()) {
+            validatePremiumResolverSources(resolver);
+        }
+    }
+
+    /**
+     * Alerts are optional, but enabling them hands values to services whose constructors
+     * reject them (a non-positive check interval, a blank Discord webhook). Those failures
+     * happen during initialisation and leave every connection denied, so validate them here
+     * and fail the configuration load instead.
+     */
+    static void validateAlerts(Settings settings) {
+        Settings.AlertSettings alerts = settings.getAlertSettings();
+        if (!alerts.isEnabled()) {
+            return;
+        }
+        validateAlertThresholds(alerts);
+        if (alerts.isDiscordEnabled()) {
+            String webhookUrl = alerts.getDiscordWebhookUrl();
+            if (webhookUrl == null || webhookUrl.isBlank()) {
+                throw new IllegalArgumentException(
+                        "alerts.discord.webhook-url must not be blank when alerts.discord.enabled=true");
+            }
+        }
+    }
+
+    private static void validateAlertThresholds(Settings.AlertSettings alerts) {
+        requireAtLeast(alerts.getCheckIntervalMinutes(), 1,
+                "alerts.check-interval-minutes must be >= 1");
+        requireAtLeast(alerts.getAlertCooldownMinutes(), 0,
+                "alerts.alert-cooldown-minutes must be >= 0");
+        requireAtLeast(alerts.getMinRequestsForAlert(), 1,
+                "alerts.min-requests-for-alert must be >= 1");
+        double threshold = alerts.getFailureRateThreshold();
+        if (!(threshold > 0.0 && threshold <= 1.0)) {
+            throw new IllegalArgumentException("alerts.failure-rate-threshold must be in range (0.0-1.0]");
+        }
     }
 
     private static void warnAllowCrackedOnPremiumNicks(Settings settings) {
@@ -216,24 +252,19 @@ public final class SettingsValidator {
     private static final int MAX_BCRYPT_COST = 31;
 
     private static void validateBcryptCost(Settings settings) {
-        if (settings.getBcryptCost() < MIN_BCRYPT_COST || settings.getBcryptCost() > MAX_BCRYPT_COST) {
-            throw new IllegalArgumentException("BCrypt cost must be in range " + MIN_BCRYPT_COST + "-" + MAX_BCRYPT_COST);
-        }
+        requireRange(settings.getBcryptCost(), MIN_BCRYPT_COST, MAX_BCRYPT_COST,
+                "BCrypt cost must be in range " + MIN_BCRYPT_COST + "-" + MAX_BCRYPT_COST);
     }
 
     private static void validateBruteForceSettings(Settings settings) {
-        if (settings.getBruteForceMaxAttempts() <= 0) {
-            throw new IllegalArgumentException("Brute force max attempts must be > 0");
-        }
-        if (settings.getBruteForceTimeoutMinutes() <= 0) {
-            throw new IllegalArgumentException("Brute force timeout must be > 0");
-        }
+        requireAtLeast(settings.getBruteForceMaxAttempts(), 1,
+                "Brute force max attempts must be > 0");
+        requireAtLeast(settings.getBruteForceTimeoutMinutes(), 1,
+                "Brute force timeout must be > 0");
     }
 
     private static void validatePasswordLengthSettings(Settings settings) {
-        if (settings.getMinPasswordLength() <= 0) {
-            throw new IllegalArgumentException("Min password length must be > 0");
-        }
+        requireAtLeast(settings.getMinPasswordLength(), 1, "Min password length must be > 0");
         if (settings.getMaxPasswordLength() <= settings.getMinPasswordLength()) {
             throw new IllegalArgumentException("Max password length must be > min password length");
         }
@@ -248,9 +279,8 @@ public final class SettingsValidator {
     }
 
     private static void validateIpLimitRegistrations(Settings settings) {
-        if (settings.getIpLimitRegistrations() <= 0) {
-            throw new IllegalArgumentException("IP limit registrations must be > 0");
-        }
+        requireAtLeast(settings.getIpLimitRegistrations(), 1,
+                "IP limit registrations must be > 0");
     }
 
     private static void validatePremiumResolverSources(Settings.PremiumResolverSettings resolver) {
@@ -260,29 +290,23 @@ public final class SettingsValidator {
     }
 
     private static void validatePremiumResolverTimeout(Settings.PremiumResolverSettings resolver) {
-        if (resolver.getRequestTimeoutMs() <= 0) {
-            throw new IllegalArgumentException("Premium resolver: request-timeout-ms must be > 0");
-        }
+        requireAtLeast(resolver.getRequestTimeoutMs(), 1,
+                "Premium resolver: request-timeout-ms must be > 0");
     }
 
     private static void validatePremiumResolverTtl(Settings.PremiumResolverSettings resolver) {
         if (resolver.getHitTtlMinutes() < 0 || resolver.getMissTtlMinutes() < 0) {
             throw new IllegalArgumentException("Premium resolver: TTL in minutes must not be negative");
         }
-        if (resolver.getMemoryCacheMaxSize() <= 0) {
-            throw new IllegalArgumentException("Premium resolver: memory-cache-max-size must be > 0");
-        }
+        requireAtLeast(resolver.getMemoryCacheMaxSize(), 1,
+                "Premium resolver: memory-cache-max-size must be > 0");
     }
 
     private static void validatePremiumResolverLimits(Settings.PremiumResolverSettings resolver) {
-        if (resolver.getMaxLookupsPerIpPerMinute() <= 0) {
-            throw new IllegalArgumentException(
-                    "Premium resolver: max-lookups-per-ip-per-minute must be > 0");
-        }
-        if (resolver.getMaxConcurrentLookups() <= 0) {
-            throw new IllegalArgumentException(
-                    "Premium resolver: max-concurrent-lookups must be > 0");
-        }
+        requireAtLeast(resolver.getMaxLookupsPerIpPerMinute(), 1,
+                "Premium resolver: max-lookups-per-ip-per-minute must be > 0");
+        requireAtLeast(resolver.getMaxConcurrentLookups(), 1,
+                "Premium resolver: max-concurrent-lookups must be > 0");
         validateResolverRateLimits(resolver.getRateLimit());
     }
 
@@ -305,10 +329,8 @@ public final class SettingsValidator {
     }
 
     private static void requireNonNegativeRequestBudget(String key, int requestsPerMinute) {
-        if (requestsPerMinute < 0) {
-            throw new IllegalArgumentException(
-                    "Premium resolver: " + key + " must be >= 0 (0 disables the ceiling)");
-        }
+        requireAtLeast(requestsPerMinute, 0,
+                "Premium resolver: " + key + " must be >= 0 (0 disables the ceiling)");
     }
 
     static void validateFloodgate(Settings settings) {
@@ -361,5 +383,17 @@ public final class SettingsValidator {
 
     private static boolean isUsernameSafeCharacter(int value) {
         return Character.isLetterOrDigit(value) || value == '_';
+    }
+
+    private static void requireRange(int value, int minimum, int maximum, String message) {
+        if (value < minimum || value > maximum) {
+            throw new IllegalArgumentException(message);
+        }
+    }
+
+    private static void requireAtLeast(int value, int minimum, String message) {
+        if (value < minimum) {
+            throw new IllegalArgumentException(message);
+        }
     }
 }

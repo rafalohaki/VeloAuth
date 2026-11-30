@@ -90,10 +90,10 @@ class EmbeddedLimboLoadTest {
             long heapDelta = Math.max(0L, usedHeap() - heapBefore);
 
             assertEquals(connectionCount, server.activeConnections());
-            assertEquals(connectionCount, server.playersInGame());
+            assertEquals(connectionCount, server.playersInGameCount());
             assertEquals(0, server.rejectedConnections());
-            assertEquals(0, server.invalidRedirects());
-            assertEquals(0, server.timedOutConnections());
+            assertEquals(0, server.invalidRedirectCount());
+            assertEquals(0, server.timedOutConnectionCount());
 
             double seconds = elapsedNanos / 1_000_000_000.0;
             System.out.printf(

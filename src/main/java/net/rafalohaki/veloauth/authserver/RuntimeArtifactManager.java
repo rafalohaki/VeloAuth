@@ -34,6 +34,7 @@ final class RuntimeArtifactManager {
     private final HttpClient httpClient;
     private final Logger logger;
     private final boolean requireHttps;
+    private final Duration requestTimeout;
 
     RuntimeArtifactManager(
             Path runtimeDirectory,
@@ -41,12 +42,23 @@ final class RuntimeArtifactManager {
             HttpClient httpClient,
             Logger logger,
             boolean requireHttps) {
+        this(runtimeDirectory, artifact, httpClient, logger, requireHttps, REQUEST_TIMEOUT);
+    }
+
+    RuntimeArtifactManager(
+            Path runtimeDirectory,
+            RuntimeArtifactDescriptor artifact,
+            HttpClient httpClient,
+            Logger logger,
+            boolean requireHttps,
+            Duration requestTimeout) {
         this.runtimeDirectory = Objects.requireNonNull(runtimeDirectory, "runtimeDirectory")
                 .toAbsolutePath().normalize();
         this.artifact = Objects.requireNonNull(artifact, "artifact");
         this.httpClient = Objects.requireNonNull(httpClient, "httpClient");
         this.logger = Objects.requireNonNull(logger, "logger");
         this.requireHttps = requireHttps;
+        this.requestTimeout = Objects.requireNonNull(requestTimeout, "requestTimeout");
     }
 
     Path resolve() {
@@ -71,30 +83,13 @@ final class RuntimeArtifactManager {
     }
 
     private Path downloadAndPublish(Path target) throws IOException {
-        logger.info("Downloading verified embedded protocol runtime {} from {}",
-                artifact.artifactName(), artifact.uri().getHost());
+        if (logger.isInfoEnabled()) {
+            logger.info("Downloading verified embedded protocol runtime {} from {}",
+                    artifact.artifactName(), artifact.uri().getHost());
+        }
         Path temporary = Files.createTempFile(runtimeDirectory, ".viaversion-", ".download");
         try {
-            HttpResponse<InputStream> response = RuntimeIo.send(
-                    httpClient,
-                    RuntimeIo.request(artifact.uri(), REQUEST_TIMEOUT,
-                            "application/java-archive, application/octet-stream"),
-                    "Interrupted while downloading embedded protocol runtime");
-            try (InputStream body = response.body()) {
-                if (response.statusCode() != 200) {
-                    throw new IOException("Protocol runtime repository returned HTTP " + response.statusCode());
-                }
-                long declaredLength = response.headers().firstValueAsLong("Content-Length").orElse(-1);
-                if (declaredLength > MAXIMUM_ARTIFACT_BYTES) {
-                    throw new IOException("Protocol runtime exceeds the maximum allowed size");
-                }
-                RuntimeIo.copyBounded(
-                        body,
-                        temporary,
-                        MAXIMUM_ARTIFACT_BYTES,
-                        "Protocol runtime exceeds the maximum allowed size");
-            }
-
+            downloadBody(temporary);
             RuntimeIo.applyOwnerOnlyPermissions(temporary);
             if (!isValidArtifact(temporary)) {
                 throw new IOException("Downloaded protocol runtime failed checksum or structure validation");
@@ -103,10 +98,44 @@ final class RuntimeArtifactManager {
             if (!isValidArtifact(target)) {
                 throw new IOException("Published protocol runtime failed post-move validation");
             }
-            logger.info("Embedded protocol runtime {} verified and cached", artifact.artifactName());
+            if (logger.isInfoEnabled()) {
+                logger.info("Embedded protocol runtime {} verified and cached", artifact.artifactName());
+            }
             return target;
         } finally {
             Files.deleteIfExists(temporary);
+        }
+    }
+
+    private void downloadBody(Path temporary) throws IOException {
+        HttpResponse<InputStream> response = RuntimeIo.send(
+                httpClient,
+                RuntimeIo.request(artifact.uri(), requestTimeout,
+                        "application/java-archive, application/octet-stream"),
+                "Interrupted while downloading embedded protocol runtime");
+        try (InputStream body = response.body()) {
+            requireSuccessfulStatus(response);
+            requireAllowedLength(response);
+            RuntimeIo.copyBoundedWithTimeout(
+                    body,
+                    temporary,
+                    MAXIMUM_ARTIFACT_BYTES,
+                    "Protocol runtime exceeds the maximum allowed size",
+                    requestTimeout,
+                    "Protocol runtime download timed out");
+        }
+    }
+
+    private static void requireSuccessfulStatus(HttpResponse<?> response) throws IOException {
+        if (response.statusCode() != 200) {
+            throw new IOException("Protocol runtime repository returned HTTP " + response.statusCode());
+        }
+    }
+
+    private static void requireAllowedLength(HttpResponse<?> response) throws IOException {
+        long declaredLength = response.headers().firstValueAsLong("Content-Length").orElse(-1);
+        if (declaredLength > MAXIMUM_ARTIFACT_BYTES) {
+            throw new IOException("Protocol runtime exceeds the maximum allowed size");
         }
     }
 
@@ -122,7 +151,7 @@ final class RuntimeArtifactManager {
             try (JarFile jar = new JarFile(artifact.toFile(), true)) {
                 return REQUIRED_ENTRIES.stream().allMatch(entry -> jar.getJarEntry(entry) != null);
             }
-        } catch (IOException e) {
+        } catch (IOException _) {
             return false;
         }
     }

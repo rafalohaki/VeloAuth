@@ -20,7 +20,6 @@ import java.util.concurrent.CompletableFuture;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DatabaseMigrationServiceTest {
@@ -73,7 +72,7 @@ class DatabaseMigrationServiceTest {
     }
 
     @Test
-    void initialize_shouldBeIdempotentAcrossMultipleRuns() throws Exception {
+    void initialize_shouldBeIdempotentAcrossMultipleRuns() {
         assertTrue(manager.initialize().join());
         manager.shutdown();
 
@@ -205,23 +204,7 @@ class DatabaseMigrationServiceTest {
                 "A distinct stored premium identity must remain fail-closed and unmarked");
         assertHistoryEquals(mismatchControl, null, null, 55L, 66L);
 
-        var binding = manager.reconcileVerifiedPremiumProfile("legacycandidate", verifiedPremiumUuid).join();
-        assertFalse(binding.isDatabaseError(), "Lineage-safe candidate should reconcile after Mojang verification");
-        assertNotNull(binding.getValue());
-        assertEquals(historicalUuid, binding.getValue().backendUuid());
-        assertEquals(verifiedPremiumUuid, binding.getValue().verifiedPremiumUuid());
-        assertTrue(binding.getValue().legacyUuidPreserved());
-
-        AuthRow reconciled = selectAuth("legacycandidate");
-        assertEquals(historicalUuid.toString(), reconciled.uuid());
-        assertEquals(verifiedPremiumUuid.toString(), reconciled.premiumUuid());
-        assertTrue(reconciled.preserveUuid());
-        assertHistoryEquals(reconciled, null, "totp-secret", 11L, 22L);
-        assertEquals(mismatchPremiumUuid.toString(), selectAuth("mismatchcontrol").premiumUuid(),
-                "Migration must not rewrite a non-candidate premium identity");
-        assertTrue(manager.getSchemaVersionDao().hasVersion(1));
-        assertTrue(manager.getSchemaVersionDao().hasVersion(2),
-                "VA-1501 provenance must be recorded after the successful backfill");
+        assertVerifiedPremiumReconciliation(historicalUuid, verifiedPremiumUuid, mismatchPremiumUuid);
 
         List<AuthRow> afterFirstInitialization = selectAllAuth();
         manager.shutdown();
@@ -383,6 +366,28 @@ class DatabaseMigrationServiceTest {
                 result.getBoolean("PRESERVE_UUID"));
     }
 
+    private void assertVerifiedPremiumReconciliation(
+            UUID historicalUuid, UUID verifiedPremiumUuid, UUID mismatchPremiumUuid)
+            throws SQLException {
+        var binding = manager.reconcileVerifiedPremiumProfile("legacycandidate", verifiedPremiumUuid).join();
+        assertFalse(binding.isDatabaseError(), "Lineage-safe candidate should reconcile after Mojang verification");
+        assertNotNull(binding.getValue());
+        assertEquals(historicalUuid, binding.getValue().backendUuid());
+        assertEquals(verifiedPremiumUuid, binding.getValue().verifiedPremiumUuid());
+        assertTrue(binding.getValue().legacyUuidPreserved());
+
+        AuthRow reconciled = selectAuth("legacycandidate");
+        assertEquals(historicalUuid.toString(), reconciled.uuid());
+        assertEquals(verifiedPremiumUuid.toString(), reconciled.premiumUuid());
+        assertTrue(reconciled.preserveUuid());
+        assertHistoryEquals(reconciled, null, "totp-secret", 11L, 22L);
+        assertEquals(mismatchPremiumUuid.toString(), selectAuth("mismatchcontrol").premiumUuid(),
+                "Migration must not rewrite a non-candidate premium identity");
+        assertTrue(manager.getSchemaVersionDao().hasVersion(1));
+        assertTrue(manager.getSchemaVersionDao().hasVersion(2),
+                "VA-1501 provenance must be recorded after the successful backfill");
+    }
+
     private void assertHistoryEquals(AuthRow row, String hash, String totpToken,
                                      long regDate, long loginDate) {
         assertEquals(hash, row.hash());
@@ -392,9 +397,6 @@ class DatabaseMigrationServiceTest {
         assertEquals(regDate, row.regDate());
         assertEquals(loginDate, row.loginDate());
         assertEquals(77L, row.issuedTime());
-        if (hash == null) {
-            assertNull(row.hash());
-        }
     }
 
     private record AuthRow(String nickname, String hash, String ip, String loginIp,

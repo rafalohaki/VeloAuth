@@ -52,24 +52,38 @@ final class LocalDatabaseMigrator {
         }
 
         String mainFile = mainFileName(dbType, database);
-        if (Files.exists(target.resolve(mainFile))) {
-            if (Files.exists(legacy.resolve(mainFile))) {
-                logger.warn(DB_MARKER,
-                        "Database already migrated to {} but a stale copy remains in {} - "
-                                + "the stale copy is ignored and can be removed manually",
-                        target, legacy);
-            }
+        if (targetIsPopulated(legacy, target, mainFile, logger)) {
             return target;
         }
         if (!Files.exists(legacy.resolve(mainFile))) {
             return target;
         }
+        if (isLegacyInUse(dbType, database, legacy, logger)) {
+            return legacy;
+        }
+        return migrate(dbType, database, legacy, target, mover, logger) ? target : legacy;
+    }
+
+    private static boolean targetIsPopulated(Path legacy, Path target, String mainFile, Logger logger) {
+        if (!Files.exists(target.resolve(mainFile))) {
+            return false;
+        }
+        if (Files.exists(legacy.resolve(mainFile))) {
+            logger.warn(DB_MARKER,
+                    "Database already migrated to {} but a stale copy remains in {} - "
+                            + "the stale copy is ignored and can be removed manually",
+                    target, legacy);
+        }
+        return true;
+    }
+
+    private static boolean isLegacyInUse(DatabaseType dbType, String database, Path legacy, Logger logger) {
         if (dbType == DatabaseType.H2 && Files.exists(legacy.resolve(database + ".lock.db"))) {
             logger.warn(DB_MARKER,
                     "H2 lock file found in {} - skipping migration because another process "
                             + "may be using the database; keeping the legacy location",
                     legacy);
-            return legacy;
+            return true;
         }
         if (dbType == DatabaseType.SQLITE && hasSqliteActivityArtifacts(legacy, database)) {
             logger.warn(DB_MARKER,
@@ -77,9 +91,9 @@ final class LocalDatabaseMigrator {
                             + "process may be using the database or it was not closed cleanly; "
                             + "keeping the legacy location",
                     legacy);
-            return legacy;
+            return true;
         }
-        return migrate(dbType, database, legacy, target, mover, logger) ? target : legacy;
+        return false;
     }
 
     private static boolean hasSqliteActivityArtifacts(Path legacy, String database) {

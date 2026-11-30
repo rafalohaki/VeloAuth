@@ -5,10 +5,8 @@ import com.viaversion.viaversion.api.Via;
 import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.platform.ViaPlatformLoader;
 import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
-import com.viaversion.viaversion.api.protocol.ProtocolManager;
 import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
 import com.viaversion.viaversion.api.protocol.version.VersionProvider;
-import com.viaversion.viaversion.api.protocol.version.VersionType;
 import com.viaversion.viaversion.api.type.Types;
 import com.viaversion.viaversion.commands.ViaCommandHandler;
 import com.viaversion.viaversion.configuration.AbstractViaConfig;
@@ -21,7 +19,6 @@ import com.viaversion.viaversion.protocol.version.BaseVersionProvider;
 import com.viaversion.viaversion.protocols.base.ClientboundLoginPackets;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelPipeline;
-import io.netty.util.Attribute;
 import io.netty.util.AttributeKey;
 import org.slf4j.LoggerFactory;
 
@@ -29,13 +26,10 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeSet;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.logging.Handler;
@@ -58,7 +52,6 @@ public final class ViaRuntimeBootstrap implements AutoCloseable {
     private static final String VELOCITY_FORWARDING_CHANNEL = "velocity:player_info";
     private static final AttributeKey<UserConnection> CONNECTION_KEY =
             AttributeKey.valueOf(ViaRuntimeBootstrap.class, "user-connection");
-    private static final Duration MAPPING_TIMEOUT = Duration.ofSeconds(30);
     private static final ReentrantLock SYSTEM_PROPERTY_LOCK = new ReentrantLock();
 
     private final Set<Integer> supportedProtocols;
@@ -82,18 +75,20 @@ public final class ViaRuntimeBootstrap implements AutoCloseable {
         EmbeddedPlatform platform = new EmbeddedPlatform(
                 configDirectory.toFile(), pluginVersion);
         initializeManager(platform);
+        boolean initialized = false;
         try {
-            awaitMappings();
-            ProtocolMatrix matrix = discoverSupportedProtocols();
+            ViaProtocolDiscovery matrix = ViaProtocolDiscovery.awaitReady();
             supportedProtocols = matrix.supportedProtocols();
             maximumProtocol = matrix.maximumProtocol();
             maximumVersionName = matrix.maximumVersionName();
             logger.info("Embedded protocol translator ready (Minecraft {}-{}, {} protocol IDs)",
                     MINIMUM_VERSION_NAME, maximumVersionName,
                     supportedProtocols.size());
-        } catch (RuntimeException | Error e) {
-            destroyManager();
-            throw e;
+            initialized = true;
+        } finally {
+            if (!initialized) {
+                destroyManager();
+            }
         }
     }
 
@@ -123,6 +118,17 @@ public final class ViaRuntimeBootstrap implements AutoCloseable {
         if (closed.get()) {
             throw new IllegalStateException("Embedded protocol translator is closed");
         }
+        ChannelPipeline pipeline = requireInjectablePipeline(channel);
+        UserConnection connection = registerConnection(channel);
+        try {
+            installHandlers(pipeline, connection);
+        } catch (RuntimeException | LinkageError failure) {
+            channel.attr(CONNECTION_KEY).compareAndSet(connection, null);
+            throw failure;
+        }
+    }
+
+    private static ChannelPipeline requireInjectablePipeline(Channel channel) {
         ChannelPipeline pipeline = channel.pipeline();
         if (pipeline.get(MC_PROTOCOL_CODEC) == null) {
             throw new IllegalStateException("MCProtocolLib packet codec is missing from the channel pipeline");
@@ -130,19 +136,20 @@ public final class ViaRuntimeBootstrap implements AutoCloseable {
         if (pipeline.get(ENCODER_NAME) != null || pipeline.get(DECODER_NAME) != null) {
             throw new IllegalStateException("Embedded protocol translator was already injected");
         }
+        return pipeline;
+    }
 
+    private static UserConnection registerConnection(Channel channel) {
         UserConnection connection = ViaChannelInitializer.createUserConnection(channel, false);
-        Attribute<UserConnection> attribute = channel.attr(CONNECTION_KEY);
-        if (!attribute.compareAndSet(null, connection)) {
+        if (!channel.attr(CONNECTION_KEY).compareAndSet(null, connection)) {
             throw new IllegalStateException("Embedded protocol connection is already registered");
         }
-        try {
-            pipeline.addBefore(MC_PROTOCOL_CODEC, DECODER_NAME, new ViaDecodeHandler(connection));
-            pipeline.addBefore(MC_PROTOCOL_CODEC, ENCODER_NAME, new ViaEncodeHandler(connection));
-        } catch (RuntimeException | LinkageError failure) {
-            attribute.compareAndSet(connection, null);
-            throw failure;
-        }
+        return connection;
+    }
+
+    private static void installHandlers(ChannelPipeline pipeline, UserConnection connection) {
+        pipeline.addBefore(MC_PROTOCOL_CODEC, DECODER_NAME, new ViaDecodeHandler(connection));
+        pipeline.addBefore(MC_PROTOCOL_CODEC, ENCODER_NAME, new ViaEncodeHandler(connection));
     }
 
     /** Returns the protocol negotiated by ViaVersion for this connection. */
@@ -236,65 +243,6 @@ public final class ViaRuntimeBootstrap implements AutoCloseable {
             }
             SYSTEM_PROPERTY_LOCK.unlock();
         }
-    }
-
-    private static void awaitMappings() {
-        ProtocolManager manager = Via.getManager().getProtocolManager();
-        long deadline = System.nanoTime() + MAPPING_TIMEOUT.toNanos();
-        while (!manager.hasLoadedMappings()) {
-            if (manager.checkForMappingCompletion(true)) {
-                continue;
-            }
-            if (System.nanoTime() >= deadline) {
-                throw new IllegalStateException("ViaVersion mappings did not load within "
-                        + MAPPING_TIMEOUT.toSeconds() + " seconds");
-            }
-            try {
-                TimeUnit.MILLISECONDS.sleep(10);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("Interrupted while loading ViaVersion mappings", e);
-            }
-        }
-    }
-
-    private static ProtocolMatrix discoverSupportedProtocols() {
-        if (ProtocolVersion.v1_8.getVersion() != MINIMUM_PROTOCOL
-                || ProtocolVersion.v1_8.getVersionType() != VersionType.RELEASE) {
-            throw new IllegalStateException("Downloaded ViaVersion does not expose the Minecraft 1.8 base protocol");
-        }
-
-        ProtocolManager manager = Via.getManager().getProtocolManager();
-        Set<Integer> supported = new HashSet<>();
-        int maximumProtocol = MINIMUM_PROTOCOL;
-        String maximumVersionName = MINIMUM_VERSION_NAME;
-        for (ProtocolVersion client : ProtocolVersion.getProtocols()) {
-            int protocol = client.getVersion();
-            if (client.getVersionType() != VersionType.RELEASE
-                    || protocol < MINIMUM_PROTOCOL) {
-                continue;
-            }
-            if (protocol != MINIMUM_PROTOCOL
-                    && manager.getProtocolPath(client, ProtocolVersion.v1_8) == null) {
-                throw new IllegalStateException("ViaVersion has no required protocol path "
-                        + client.getName() + " -> 1.8");
-            }
-            supported.add(protocol);
-            if (protocol > maximumProtocol) {
-                maximumProtocol = protocol;
-                maximumVersionName = client.getName();
-            }
-        }
-        if (!supported.contains(MINIMUM_PROTOCOL) || !supported.contains(maximumProtocol)) {
-            throw new IllegalStateException("ViaVersion does not expose a complete Minecraft 1.8+ protocol matrix");
-        }
-        return new ProtocolMatrix(Set.copyOf(supported), maximumProtocol, maximumVersionName);
-    }
-
-    private record ProtocolMatrix(
-            Set<Integer> supportedProtocols,
-            int maximumProtocol,
-            String maximumVersionName) {
     }
 
     private static final class EmbeddedInjector extends NoopInjector {

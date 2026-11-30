@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -377,7 +378,7 @@ class UuidVerificationHandlerTest {
     void testPerformUuidVerification_MalformedStoredUuids_TreatedAsMismatchReturnsFalse() {
         // Arrange — unparseable UUID strings (e.g. legacy rows written by external tools)
         // cannot be created via RegisteredPlayer setters (they validate), so mock the model
-        RegisteredPlayer dbPlayer = org.mockito.Mockito.mock(RegisteredPlayer.class);
+        RegisteredPlayer dbPlayer = mock(RegisteredPlayer.class);
         when(dbPlayer.getUuid()).thenReturn("not-a-uuid");
         when(dbPlayer.getPremiumUuid()).thenReturn("also-not-a-uuid");
         when(dbPlayer.getConflictMode()).thenReturn(false);

@@ -121,7 +121,6 @@ refactor/
 .trae/
 codacy.yaml
 .kiro/
-docs/
 audyt/
 .windsurf
 analiza.md
@@ -134,9 +133,12 @@ AGENTS.md
 .claude
 skrypt.sh
 roadmap.md
-ARCHITECTURE.md
+/ARCHITECTURE.md
 
 # E2E (Mineflayer) local artifacts
 e2e/node_modules/
 e2e/.cache/
 e2e/package-lock.json
+
+# Local release tooling
+/.local-scripts/

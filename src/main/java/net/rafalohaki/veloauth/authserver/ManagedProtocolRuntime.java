@@ -77,9 +77,7 @@ final class ManagedProtocolRuntime implements ProtocolRuntime {
     }
 
     static ManagedProtocolRuntime open(
-            Path dataDirectory,
-            Logger logger,
-            String pluginVersion,
+            Path dataDirectory, Logger logger, String pluginVersion,
             java.util.Set<RuntimeArtifactDescriptor> approvedDescriptors) {
         return open(dataDirectory, logger, pluginVersion,
                 runtime -> EmbeddedLimboRuntimeProbe.verify(runtime, logger),
@@ -87,38 +85,22 @@ final class ManagedProtocolRuntime implements ProtocolRuntime {
     }
 
     static ManagedProtocolRuntime open(
-            Path dataDirectory,
-            Logger logger,
-            String pluginVersion,
-            RuntimeValidator validator) {
-        return open(
-                dataDirectory,
-                logger,
-                pluginVersion,
-                validator,
+            Path dataDirectory, Logger logger, String pluginVersion, RuntimeValidator validator) {
+        return open(dataDirectory, logger, pluginVersion, validator,
                 new RuntimeSnapshotManager(dataDirectory, logger));
     }
 
     static ManagedProtocolRuntime open(
-            Path dataDirectory,
-            Logger logger,
-            String pluginVersion,
+            Path dataDirectory, Logger logger, String pluginVersion,
             RuntimeValidator validator,
             java.util.Set<RuntimeArtifactDescriptor> approvedDescriptors) {
-        return open(
-                dataDirectory,
-                logger,
-                pluginVersion,
-                validator,
+        return open(dataDirectory, logger, pluginVersion, validator,
                 new RuntimeSnapshotManager(dataDirectory, logger, approvedDescriptors));
     }
 
     private static ManagedProtocolRuntime open(
-            Path dataDirectory,
-            Logger logger,
-            String pluginVersion,
-            RuntimeValidator validator,
-            RuntimeSnapshotManager snapshots) {
+            Path dataDirectory, Logger logger, String pluginVersion,
+            RuntimeValidator validator, RuntimeSnapshotManager snapshots) {
         Objects.requireNonNull(dataDirectory, "dataDirectory");
         Objects.requireNonNull(logger, "logger");
         Objects.requireNonNull(pluginVersion, "pluginVersion");
@@ -126,20 +108,15 @@ final class ManagedProtocolRuntime implements ProtocolRuntime {
         Objects.requireNonNull(snapshots, "snapshots");
         IllegalStateException aggregate = new IllegalStateException(
                 "No verified embedded protocol runtime could be initialized");
-        for (RuntimeSnapshotManager.RuntimeCandidate candidate : snapshots.startupCandidates()) {
+        for (RuntimeSnapshotManager.RuntimeCandidate runtimeCandidate : snapshots.startupCandidates()) {
             try {
-                Path artifact = snapshots.resolve(candidate);
+                Path artifact = snapshots.resolve(runtimeCandidate);
                 ManagedProtocolRuntime runtime = open(
-                        artifact,
-                        dataDirectory.resolve("runtime-config"),
-                        logger,
-                        pluginVersion,
-                        candidate.artifact().version(),
-                        snapshots,
-                        candidate);
+                        artifact, dataDirectory.resolve("runtime-config"), logger, pluginVersion,
+                        runtimeCandidate.artifact().version(), snapshots, runtimeCandidate);
                 return validated(runtime, validator);
             } catch (RuntimeException | LinkageError e) {
-                snapshots.recordFailed(candidate, e);
+                snapshots.recordFailed(runtimeCandidate, e);
                 aggregate.addSuppressed(e);
             }
         }
@@ -167,23 +144,14 @@ final class ManagedProtocolRuntime implements ProtocolRuntime {
     }
 
     static ManagedProtocolRuntime open(
-            Path artifact,
-            Path runtimeConfigDirectory,
-            Logger logger,
-            String pluginVersion) {
+            Path artifact, Path runtimeConfigDirectory, Logger logger, String pluginVersion) {
         return open(artifact, runtimeConfigDirectory, logger, pluginVersion,
-                net.rafalohaki.veloauth.BuildConstants.EMBEDDED_VIAVERSION_VERSION,
-                null,
-                null);
+                net.rafalohaki.veloauth.BuildConstants.EMBEDDED_VIAVERSION_VERSION, null, null);
     }
 
     private static ManagedProtocolRuntime open(
-            Path artifact,
-            Path runtimeConfigDirectory,
-            Logger logger,
-            String pluginVersion,
-            String runtimeVersion,
-            RuntimeSnapshotManager snapshots,
+            Path artifact, Path runtimeConfigDirectory, Logger logger, String pluginVersion,
+            String runtimeVersion, RuntimeSnapshotManager snapshots,
             RuntimeSnapshotManager.RuntimeCandidate candidate) {
         RUNTIME_INITIALIZATION_LOCK.lock();
         try {
@@ -210,34 +178,22 @@ final class ManagedProtocolRuntime implements ProtocolRuntime {
     }
 
     @Override
-    public boolean supportsProtocol(int protocol) {
-        return (Boolean) invoke(supportsProtocol, protocol);
-    }
+    public boolean supportsProtocol(int protocol) { return (Boolean) invoke(supportsProtocol, protocol); }
 
     @Override
-    public int minimumProtocol() {
-        return (Integer) invoke(minimumProtocol);
-    }
+    public int minimumProtocol() { return (Integer) invoke(minimumProtocol); }
 
     @Override
-    public int maximumProtocol() {
-        return (Integer) invoke(maximumProtocol);
-    }
+    public int maximumProtocol() { return (Integer) invoke(maximumProtocol); }
 
     @Override
-    public String minimumVersionName() {
-        return (String) invoke(minimumVersionName);
-    }
+    public String minimumVersionName() { return (String) invoke(minimumVersionName); }
 
     @Override
-    public String maximumVersionName() {
-        return (String) invoke(maximumVersionName);
-    }
+    public String maximumVersionName() { return (String) invoke(maximumVersionName); }
 
     @Override
-    public String runtimeVersion() {
-        return runtimeVersion;
-    }
+    public String runtimeVersion() { return runtimeVersion; }
 
     @Override
     public void inject(Channel channel) {
@@ -248,11 +204,9 @@ final class ManagedProtocolRuntime implements ProtocolRuntime {
     public int clientProtocol(Channel channel) {
         return (Integer) invoke(clientProtocol, Objects.requireNonNull(channel, CHANNEL_PARAM));
     }
-
     @Override
     public void confirmOperational() {
-        if (snapshots == null || candidate == null
-                || candidate.source() != RuntimeSnapshotManager.CandidateSource.PENDING) {
+        if (!isPendingCandidate()) {
             return;
         }
         if (closed.get()) {
@@ -269,6 +223,12 @@ final class ManagedProtocolRuntime implements ProtocolRuntime {
         }
     }
 
+    private boolean isPendingCandidate() {
+        return snapshots != null
+                && candidate != null
+                && candidate.source() == RuntimeSnapshotManager.CandidateSource.PENDING;
+    }
+
     @Override
     public void sendVelocityForwardingRequest(
             Channel channel, int transactionId, Runnable loginContinuation) {
@@ -283,6 +243,16 @@ final class ManagedProtocolRuntime implements ProtocolRuntime {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
+        Throwable failure = closeDelegateAndLoader();
+        if (failure instanceof RuntimeException runtimeFailure) {
+            throw runtimeFailure;
+        }
+        if (failure instanceof LinkageError linkageFailure) {
+            throw linkageFailure;
+        }
+    }
+
+    private Throwable closeDelegateAndLoader() {
         Throwable failure = null;
         try {
             invoke(close);
@@ -293,20 +263,15 @@ final class ManagedProtocolRuntime implements ProtocolRuntime {
             classLoader.close();
         } catch (IOException e) {
             if (failure == null) {
-                failure = new IllegalStateException("Unable to close embedded protocol runtime classloader", e);
+                failure = new IllegalStateException(
+                        "Unable to close embedded protocol runtime classloader", e);
             } else {
                 failure.addSuppressed(e);
             }
         }
-        if (failure instanceof RuntimeException runtimeFailure) {
-            throw runtimeFailure;
-        }
-        if (failure instanceof LinkageError linkageFailure) {
-            throw linkageFailure;
-        }
+        return failure;
     }
 
-    @SuppressWarnings("PMD.PreserveStackTrace") // Deliberately unwrap the child runtime's real cause.
     private Object invoke(Method method, Object... arguments) {
         if (closed.get() && !method.equals(close)) {
             throw new IllegalStateException("Embedded protocol runtime is closed");
@@ -316,15 +281,19 @@ final class ManagedProtocolRuntime implements ProtocolRuntime {
         } catch (IllegalAccessException e) {
             throw new IllegalStateException("Embedded protocol runtime method is inaccessible", e);
         } catch (InvocationTargetException e) {
-            Throwable cause = e.getCause();
-            if (cause instanceof RuntimeException runtimeException) {
-                throw runtimeException;
-            }
-            if (cause instanceof Error error) {
-                throw error;
-            }
-            throw new IllegalStateException("Embedded protocol runtime call failed", cause);
+            throw targetFailure(e);
         }
+    }
+
+    private static RuntimeException targetFailure(InvocationTargetException failure) {
+        Throwable cause = failure.getCause();
+        if (cause instanceof RuntimeException runtimeException) {
+            return runtimeException;
+        }
+        if (cause instanceof Error error) {
+            throw error;
+        }
+        return new IllegalStateException("Embedded protocol runtime call failed", cause);
     }
 
     private static void closeLoader(RuntimeClassLoader loader) {
@@ -333,7 +302,7 @@ final class ManagedProtocolRuntime implements ProtocolRuntime {
         }
         try {
             loader.close();
-        } catch (IOException ignored) {
+        } catch (IOException _) {
             // The initialization exception remains the actionable root cause.
         }
     }

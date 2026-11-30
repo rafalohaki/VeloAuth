@@ -76,6 +76,16 @@ class TestDatabaseManager extends DatabaseManager {
         return CompletableFuture.completedFuture(DatabaseManager.DbResult.success(true));
     }
 
+    @Override
+        public CompletableFuture<DatabaseManager.DbResult<Boolean>> savePlayerKeepingSession(RegisteredPlayer player) {
+        return CompletableFuture.completedFuture(DatabaseManager.DbResult.success(true));
+    }
+
+    @Override
+    public CompletableFuture<DatabaseManager.DbResult<Boolean>> updateLoginData(RegisteredPlayer player) {
+        return CompletableFuture.completedFuture(DatabaseManager.DbResult.success(true));
+    }
+
     void setNicknameOrPremiumUuidResult(CompletableFuture<DatabaseManager.DbResult<RegisteredPlayer>> result) {
         this.nicknameOrPremiumUuidResult = result;
     }

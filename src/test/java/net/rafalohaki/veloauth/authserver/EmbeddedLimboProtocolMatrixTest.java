@@ -150,8 +150,8 @@ class EmbeddedLimboProtocolMatrixTest {
                 "A cracked client must remain connected through embedded limbo's first keepalive");
         assertTrue(client.isConnected(),
                 "The translated keepalive response must not disconnect the client");
-        assertEquals(1, server.playersInGame());
-        assertEquals(0, server.invalidRedirects());
+        assertEquals(1, server.playersInGameCount());
+        assertEquals(0, server.invalidRedirectCount());
     }
 
     @Test
@@ -178,8 +178,8 @@ class EmbeddedLimboProtocolMatrixTest {
                         () -> "Status response was not translated for Minecraft " + anchor.version());
             }
         }
-        assertEquals(0, server.playersInGame());
-        assertEquals(0, server.invalidRedirects());
+        assertEquals(0, server.playersInGameCount());
+        assertEquals(0, server.invalidRedirectCount());
     }
 
     private void startServer() throws Exception {

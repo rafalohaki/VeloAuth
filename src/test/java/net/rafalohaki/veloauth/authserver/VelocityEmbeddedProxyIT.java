@@ -2,13 +2,11 @@ package net.rafalohaki.veloauth.authserver;
 
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
-import org.geysermc.mcprotocollib.auth.GameProfile;
-import org.geysermc.mcprotocollib.network.ClientSession;
+import net.rafalohaki.veloauth.testsupport.ProxyClientITSupport;
+import net.rafalohaki.veloauth.testsupport.ProxyClientTestSupport;
 import org.geysermc.mcprotocollib.network.Session;
 import org.geysermc.mcprotocollib.network.event.session.SessionAdapter;
-import org.geysermc.mcprotocollib.network.factory.ClientNetworkSessionFactory;
 import org.geysermc.mcprotocollib.network.packet.Packet;
-import org.geysermc.mcprotocollib.protocol.MinecraftProtocol;
 import org.geysermc.mcprotocollib.protocol.data.game.entity.player.GameMode;
 import org.geysermc.mcprotocollib.protocol.data.game.entity.player.HandPreference;
 import org.geysermc.mcprotocollib.protocol.data.game.level.notify.GameEvent;
@@ -22,8 +20,6 @@ import org.geysermc.mcprotocollib.protocol.packet.ingame.clientbound.Clientbound
 import org.geysermc.mcprotocollib.protocol.packet.ingame.clientbound.entity.player.ClientboundPlayerPositionPacket;
 import org.geysermc.mcprotocollib.protocol.packet.ingame.clientbound.level.ClientboundGameEventPacket;
 import org.geysermc.mcprotocollib.protocol.packet.ingame.serverbound.ServerboundChatCommandPacket;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -37,24 +33,19 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Opt-in real-proxy smoke; scripts/test-velocity-embedded.sh owns the Velocity process. */
-class VelocityEmbeddedProxyIT {
+class VelocityEmbeddedProxyIT extends ProxyClientITSupport {
 
-    private ClientSession client;
-
-    @AfterEach
-    void disconnectClient() {
-        if (client != null && client.isConnected()) {
-            client.disconnect("embedded proxy smoke complete");
-        }
+    @Override
+    protected String disconnectReason() {
+        return "embedded proxy smoke complete";
     }
 
     @Test
     @SuppressWarnings("PMD.UnitTestContainsTooManyAsserts")
     void loginLatestClientThroughVelocityShouldEnterEmbeddedLimbo() throws Exception {
-        String host = System.getProperty("veloauth.smoke.host");
-        Assumptions.assumeTrue(host != null && !host.isBlank(),
-                "Run through scripts/test-velocity-embedded.sh");
-        int port = Integer.getInteger("veloauth.smoke.port", 25565);
+        ProxyClientTestSupport.OptInServer server = ProxyClientTestSupport.requireOptInServer(
+                "veloauth.smoke.host", "veloauth.smoke.port",
+                "scripts/test-velocity-embedded.sh");
         CountDownLatch joined = new CountDownLatch(1);
         CountDownLatch terrainLoadingStarted = new CountDownLatch(1);
         CountDownLatch positionedOutsideVoidWorld = new CountDownLatch(1);
@@ -63,13 +54,8 @@ class VelocityEmbeddedProxyIT {
         AtomicInteger endDimensionId = new AtomicInteger(-1);
         AtomicReference<ClientboundLoginPacket> loginPacket = new AtomicReference<>();
         AtomicReference<ClientboundPlayerPositionPacket> positionPacket = new AtomicReference<>();
-        MinecraftProtocol protocol = new MinecraftProtocol(
-                new GameProfile(UUID.randomUUID(), "VAuthSmoke"), null);
-        client = ClientNetworkSessionFactory.factory()
-                .setAddress(host, port)
-                .setProtocol(protocol)
-                .setPacketHandlerExecutor(Runnable::run)
-                .create();
+        client = ProxyClientTestSupport.createClient(server.host(), server.port(),
+                UUID.randomUUID(), "VAuthSmoke");
         client.addListener(new SessionAdapter() {
             @Override
             public void packetReceived(Session session, Packet packet) {

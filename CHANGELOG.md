@@ -4,6 +4,104 @@ All notable user-visible changes to VeloAuth are documented in this file.
 
 ## [Unreleased]
 
+## [1.6.4] - 2026-11-29
+
+### Added
+
+- VeloAuth checks Modrinth for newer stable releases. It logs a notice in the Velocity console
+  and notifies players with `veloauth.admin` when they join. Checks are enabled by default and
+  never download or install updates. Set `updates.check-enabled: false` and restart the proxy
+  to disable them.
+
+- `connection.strict-forced-hosts` (default `false`): a player who joined through a Velocity
+  forced host is only sent to that host's servers, in the configured order, and waits on the auth
+  server while all of them are down instead of falling back to `try` or another server. This is
+  what Velocity does on a first connection. A `[forced-hosts]` entry that lists only the auth
+  server is reported at startup and with a dedicated rate-limited warning; a missing
+  `[forced-hosts]` table is reported the same way while the option is enabled.
+- `connection.global-fallback` (default `true`): set it to `false` to stop VeloAuth from picking
+  servers outside the Velocity `try` list (and the server Velocity first picked) when `try` is
+  empty or unreachable.
+- Both options apply to post-login transfers, the backend wait loop and the premium/Floodgate
+  auth-server bypass, require a full proxy restart, and warn at most once every 30 seconds per
+  kind when they block a transfer. `/vauth report` metadata shows both flags as `global_fallback`
+  and `strict_forced_hosts`. Both keys take a YAML boolean; any other value, including an empty
+  one, rejects the configuration instead of silently restoring the default routing. A misspelled
+  key under `connection` is reported with a warning, and the effective routing is logged when
+  the proxy starts.
+- Thanks to @valenvives for the report, the option design and the test scenarios in #93; the
+  change landed as maintainer-authored commits.
+
+### Changed
+
+- The bundled MySQL driver is now Connector/J 26.10.0.
+
+- A nickname is classified as offline only by Mojang or Minecraft Services. When both are
+  unreachable, a mirror can still report an account as premium; that answer only sends the
+  player through the Mojang session handshake and never grants premium access by itself, so
+  an offline client is denied.
+- A nickname that has a password account and a Mojang owner no longer locks the Mojang owner out.
+  A client that presents a session-server signed key in its login packet (Minecraft 1.19 to
+  1.19.2 only; later versions do not send one) goes through the Mojang handshake and plays with
+  its own UUID and data, while the account owner keeps the password login. Both cannot be online
+  under the nickname at the same time.
+
+### Fixed
+
+- An inconclusive premium namesake lookup (Mojang outage, rate limit or exhausted lookup budget)
+  is no longer cached as "no Mojang account" for six hours. A Mojang-verified owner of a nickname
+  that also has a password account can now join as soon as the resolver answers again, instead of
+  being sent down the password flow until the negative entry expires.
+- A Mojang-verified player who shares a nickname with a password account can no longer manage
+  that account's password or two-factor settings.
+- Premium accounts are no longer flagged as nickname conflicts with themselves when the resolver
+  returns their own Mojang UUID.
+- Saving the two-factor secret or clearing a nickname conflict no longer ends the player's
+  authenticated session.
+- Nickname conflicts between a password account and a Mojang account of the same nickname are
+  detected and listed in `/vauth conflicts` again, and each side is told what is happening.
+- Failed password attempts count towards brute-force and IP rate limits when the client
+  disconnects before the password check finishes.
+- A password-only `/login` on a two-factor account no longer overwrites the stored last-login
+  address and date.
+- The last-login update writes only its own columns, so a login can no longer restore a stale
+  password hash or re-create an unregistered account.
+- `/2fa` and `/vauth reload` no longer block the proxy thread while the database or the
+  configuration files are read.
+- A player who logs in again on the same connection can reach a backend after an earlier
+  transfer or after exhausted transfer retries.
+- A failed startup no longer stalls for ten seconds and logs a misleading "Shutdown interrupted"
+  error.
+- Diagnostic reports redact credentials in connection URLs whose password contains `/`, quoted
+  secret keys and inline YAML mappings.
+- A `+` or a malformed `%` escape in a connection-URL password is kept as typed.
+- Invalid `alerts` settings are rejected when the configuration is loaded instead of failing
+  during startup, and resolver limits are also validated when the premium check is disabled.
+- A malformed Discord webhook URL is rejected without writing its token to the log.
+- Embedded runtime downloads abort when the repository stalls, and a trickling resolver response
+  no longer holds a lookup permit.
+- ORMLite transactions on the local H2 and SQLite backends run one at a time, so concurrent
+  premium logins can no longer commit or roll back each other's statements.
+- The premium/Floodgate auth-server bypass disconnects the player with a localized message instead
+  of leaving the client connected to the proxy without a server until the read timeout:
+  `connection.error.no_servers` when no backend can be selected, and `connection.error.generic`
+  when the selection fails or the bypass is no longer allowed.
+- The "forced host target is offline" warning is rate-limited while a player waits for a backend
+  instead of repeating every 5 seconds per waiting player.
+- An embedded limbo that fails to bind its port is closed again instead of leaving its
+  listener and event loops behind.
+
+### Upgrade notes
+
+- Configuration and database files from earlier releases load unchanged. A `config.yml` written
+  by 1.3.x keeps every value it set, keys added since then start at their defaults, and an H2
+  file written by 1.3.x opens through the schema migration with every account intact; both paths
+  are covered by tests against real 1.3.3 artifacts. Three defaults apply to such installations
+  from now on: messages follow the player's client language (`detect-client-language`), and
+  premium lookups are capped at 30 per IP per minute and 120 Mojang requests per minute.
+- Upgrading from 1.6.2 or earlier also requires Java 25 and a Velocity 4 proxy; see the 1.6.3
+  notes.
+
 ## [1.6.3] - 2026-11-28
 
 ### Added
@@ -18,6 +116,8 @@ All notable user-visible changes to VeloAuth are documented in this file.
 - Update test dependencies to Mockito 5.24.0 and align slf4j-simple with slf4j-api 2.0.20.
 - Update to Velocity API 4.3.1 and align the provided Gson (2.14.0) and Netty (4.2.19.Final)
   versions with that proxy. Operators must update Velocity itself to get its patched Guava.
+- Require Java 25 and a Velocity proxy that provides the Velocity 4 API (the build moved from
+  Java 21 and the Velocity 3.5 API to the Velocity 4.2 API in this release).
 - Update the compiler and JAR plugins and the pinned GitHub Actions for Java setup,
   Dependency Review and OSV-Scanner.
 - Require a passing OSV dependency scan before updating the rolling download.
@@ -30,6 +130,13 @@ All notable user-visible changes to VeloAuth are documented in this file.
   files are read from the JAR without writing them back.
   Custom language files must be created explicitly before selecting their language code.
 - Keep the previous language bundles and locale cache if reloading translations fails.
+
+### Upgrade notes
+
+- VeloAuth 1.6.3 and later need Java 25 and a Velocity 4 proxy (4.3.1 or newer is recommended).
+  A proxy still running Java 21 or Velocity 3.x cannot load the plugin: it is skipped with an
+  `UnsupportedClassVersionError` or a missing-API error, and nothing then intercepts logins.
+  Update the proxy and its Java runtime before replacing the plugin JAR.
 
 ## [1.6.2] - 2026-10-07
 

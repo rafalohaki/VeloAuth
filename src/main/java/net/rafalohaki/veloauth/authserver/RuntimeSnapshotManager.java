@@ -29,8 +29,7 @@ final class RuntimeSnapshotManager {
 
     private static final int MAXIMUM_MANIFEST_BYTES = 4096;
     private static final ReentrantLock STORE_LOCK = new ReentrantLock();
-    private static final Set<String> MANIFEST_KEYS = Set.of(
-            "format", "version", "url", "sha256");
+    private static final Set<String> MANIFEST_KEYS = Set.of("format", "version", "url", "sha256");
 
     private final Path runtimeDirectory;
     private final ViaVersionRepositoryClient repositoryClient;
@@ -42,30 +41,21 @@ final class RuntimeSnapshotManager {
     }
 
     RuntimeSnapshotManager(
-            Path dataDirectory,
-            Logger logger,
-            Set<RuntimeArtifactDescriptor> approvedDescriptors) {
+            Path dataDirectory, Logger logger, Set<RuntimeArtifactDescriptor> approvedDescriptors) {
         this(dataDirectory.resolve("runtime"), ViaVersionRepositoryClient.official(), logger,
                 approvedDescriptors);
     }
 
     RuntimeSnapshotManager(
-            Path runtimeDirectory,
-            URI repository,
-            HttpClient httpClient,
-            Logger logger,
+            Path runtimeDirectory, URI repository, HttpClient httpClient, Logger logger,
             boolean requireHttps) {
         this(runtimeDirectory, repository, httpClient, logger, requireHttps,
                 buildApprovedDescriptors());
     }
 
     RuntimeSnapshotManager(
-            Path runtimeDirectory,
-            URI repository,
-            HttpClient httpClient,
-            Logger logger,
-            boolean requireHttps,
-            Set<RuntimeArtifactDescriptor> approvedDescriptors) {
+            Path runtimeDirectory, URI repository, HttpClient httpClient, Logger logger,
+            boolean requireHttps, Set<RuntimeArtifactDescriptor> approvedDescriptors) {
         this(runtimeDirectory,
                 ViaVersionRepositoryClient.create(repository, httpClient, requireHttps),
                 logger,
@@ -73,9 +63,7 @@ final class RuntimeSnapshotManager {
     }
 
     private RuntimeSnapshotManager(
-            Path runtimeDirectory,
-            ViaVersionRepositoryClient repositoryClient,
-            Logger logger,
+            Path runtimeDirectory, ViaVersionRepositoryClient repositoryClient, Logger logger,
             Set<RuntimeArtifactDescriptor> approvedDescriptors) {
         this.runtimeDirectory = Objects.requireNonNull(runtimeDirectory, "runtimeDirectory")
                 .toAbsolutePath().normalize();
@@ -215,36 +203,50 @@ final class RuntimeSnapshotManager {
             return java.util.Optional.empty();
         }
         try {
-            if (Files.size(manifest) <= 0) {
-                throw new IOException("runtime manifest has an invalid size");
-            }
-            Properties properties = new Properties();
-            byte[] content;
-            try (var input = Files.newInputStream(manifest)) {
-                content = RuntimeIo.readBounded(
-                        input,
-                        MAXIMUM_MANIFEST_BYTES,
-                        "runtime manifest has an invalid size");
-            }
-            properties.load(new ByteArrayInputStream(content));
-            if (!MANIFEST_KEYS.equals(properties.stringPropertyNames())
-                    || !MANIFEST_FORMAT.equals(properties.getProperty("format"))) {
-                throw new IOException("runtime manifest has an unsupported format");
-            }
-            RuntimeArtifactDescriptor descriptor = new RuntimeArtifactDescriptor(
-                    properties.getProperty("version"),
-                    URI.create(properties.getProperty("url")),
-                    properties.getProperty("sha256"));
-            repositoryClient.validateArtifactTransport(descriptor.uri());
-            if (!approvedDescriptors.contains(descriptor)) {
-                throw new IOException(
-                        "runtime manifest descriptor is not approved by this VeloAuth build");
-            }
-            return java.util.Optional.of(descriptor);
+            return java.util.Optional.of(parseManifest(manifest));
         } catch (IOException | IllegalArgumentException | IllegalStateException | NullPointerException e) {
             logger.warn("Ignoring invalid embedded protocol runtime manifest {}", manifest, e);
             deleteInvalidManifest(manifest, e);
             return java.util.Optional.empty();
+        }
+    }
+
+    private RuntimeArtifactDescriptor parseManifest(Path manifest) throws IOException {
+        if (Files.size(manifest) <= 0) {
+            throw new IOException("runtime manifest has an invalid size");
+        }
+        Properties properties = new Properties();
+        properties.load(new ByteArrayInputStream(readManifestBytes(manifest)));
+        requireManifestFormat(properties);
+        RuntimeArtifactDescriptor descriptor = new RuntimeArtifactDescriptor(
+                properties.getProperty("version"),
+                URI.create(properties.getProperty("url")),
+                properties.getProperty("sha256"));
+        repositoryClient.validateArtifactTransport(descriptor.uri());
+        requireApproved(descriptor);
+        return descriptor;
+    }
+
+    private static byte[] readManifestBytes(Path manifest) throws IOException {
+        try (var input = Files.newInputStream(manifest)) {
+            return RuntimeIo.readBounded(
+                    input,
+                    MAXIMUM_MANIFEST_BYTES,
+                    "runtime manifest has an invalid size");
+        }
+    }
+
+    private static void requireManifestFormat(Properties properties) throws IOException {
+        if (!MANIFEST_KEYS.equals(properties.stringPropertyNames())
+                || !MANIFEST_FORMAT.equals(properties.getProperty("format"))) {
+            throw new IOException("runtime manifest has an unsupported format");
+        }
+    }
+
+    private void requireApproved(RuntimeArtifactDescriptor descriptor) throws IOException {
+        if (!approvedDescriptors.contains(descriptor)) {
+            throw new IOException(
+                    "runtime manifest descriptor is not approved by this VeloAuth build");
         }
     }
 
@@ -305,10 +307,7 @@ final class RuntimeSnapshotManager {
         }
     }
 
-    enum UpdateResult {
-        STAGED,
-        CURRENT
-    }
+    enum UpdateResult { STAGED, CURRENT }
 
     enum CandidateSource {
         PENDING("staged"),
@@ -326,9 +325,7 @@ final class RuntimeSnapshotManager {
         }
     }
 
-    record RuntimeCandidate(
-            RuntimeArtifactDescriptor artifact,
-            CandidateSource source) {
+    record RuntimeCandidate(RuntimeArtifactDescriptor artifact, CandidateSource source) {
         RuntimeCandidate {
             Objects.requireNonNull(artifact, "artifact");
             Objects.requireNonNull(source, "source");

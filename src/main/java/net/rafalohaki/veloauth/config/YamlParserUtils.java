@@ -4,80 +4,66 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Map;
+import java.util.function.Function;
 
 /**
  * Utility methods for parsing YAML configuration values.
  * Extracted from Settings for single-responsibility and reuse.
+ *
+ * <p>The {@code getX} methods resolve one key and log a missing map or key; the
+ * {@code parseX} methods coerce an already resolved raw value. Section binding uses the
+ * latter, so both paths share the same conversion and warning behaviour.
  */
 final class YamlParserUtils {
 
     private static final Logger logger = LoggerFactory.getLogger(YamlParserUtils.class);
+    private static final Object ABSENT = new Object();
 
     private YamlParserUtils() {}
 
     static String getString(Map<String, Object> map, String key, String defaultValue) {
-        if (map == null || key == null) {
-            logger.warn("Null map or key in getString, using default: {}", defaultValue);
-            return defaultValue;
-        }
-        Object value = map.get(key);
+        Object value = resolve(map, key, "String", defaultValue);
+        return value == ABSENT ? defaultValue : parseString(value, key, defaultValue);
+    }
+
+    static String parseString(Object value, String key, String defaultValue) {
         if (value == null) {
             return defaultValue;
         }
         try {
             return value.toString();
-        } catch (Exception e) {
+        } catch (Exception _) {
             logger.warn("Error converting value to string for key '{}', using default: {}", key, defaultValue);
             return defaultValue;
         }
     }
 
     static int getInt(Map<String, Object> map, String key, int defaultValue) {
-        if (map == null || key == null) {
-            logger.warn("Null map or key in getInt, using default: {}", defaultValue);
-            return defaultValue;
-        }
-        Object value = map.get(key);
-        if (value == null) {
-            return defaultValue;
-        }
-        if (value instanceof Number number) {
-            return number.intValue();
-        }
-        try {
-            return Integer.parseInt(value.toString());
-        } catch (NumberFormatException e) {
-            logger.warn("Invalid integer value for key '{}': {}, using default: {}", key, value, defaultValue);
-            return defaultValue;
-        }
+        Object value = resolve(map, key, "Int", defaultValue);
+        return value == ABSENT ? defaultValue : parseInt(value, key, defaultValue);
+    }
+
+    static int parseInt(Object value, String key, int defaultValue) {
+        return parseNumber(value, key, defaultValue, "integer",
+                Number::intValue, Integer::parseInt);
     }
 
     static long getLong(Map<String, Object> map, String key, long defaultValue) {
-        if (map == null || key == null) {
-            logger.warn("Null map or key in getLong, using default: {}", defaultValue);
-            return defaultValue;
-        }
-        Object value = map.get(key);
-        if (value == null) {
-            return defaultValue;
-        }
-        if (value instanceof Number number) {
-            return number.longValue();
-        }
-        try {
-            return Long.parseLong(value.toString());
-        } catch (NumberFormatException e) {
-            logger.warn("Invalid long value for key '{}': {}, using default: {}", key, value, defaultValue);
-            return defaultValue;
-        }
+        Object value = resolve(map, key, "Long", defaultValue);
+        return value == ABSENT ? defaultValue : parseLong(value, key, defaultValue);
+    }
+
+    static long parseLong(Object value, String key, long defaultValue) {
+        return parseNumber(value, key, defaultValue, "long",
+                Number::longValue, Long::parseLong);
     }
 
     static boolean getBoolean(Map<String, Object> map, String key, boolean defaultValue) {
-        if (map == null || key == null) {
-            logger.warn("Null map or key in getBoolean, using default: {}", defaultValue);
-            return defaultValue;
-        }
-        Object value = map.get(key);
+        Object value = resolve(map, key, "Boolean", defaultValue);
+        return value == ABSENT ? defaultValue : parseBoolean(value, key, defaultValue);
+    }
+
+    static boolean parseBoolean(Object value, String key, boolean defaultValue) {
         if (value == null) {
             return defaultValue;
         }
@@ -96,22 +82,47 @@ final class YamlParserUtils {
     }
 
     static double getDouble(Map<String, Object> map, String key, double defaultValue) {
-        if (map == null || key == null) {
-            logger.warn("Null map or key in getDouble, using default: {}", defaultValue);
-            return defaultValue;
-        }
-        Object value = map.get(key);
+        Object value = resolve(map, key, "Double", defaultValue);
+        return value == ABSENT ? defaultValue : parseDouble(value, key, defaultValue);
+    }
+
+    static double parseDouble(Object value, String key, double defaultValue) {
+        return parseNumber(value, key, defaultValue, "double",
+                Number::doubleValue, Double::parseDouble);
+    }
+
+    private static <T extends Number> T parseNumber(
+            Object value,
+            String key,
+            T defaultValue,
+            String valueName,
+            Function<Number, T> fromNumber,
+            Function<String, T> parser) {
         if (value == null) {
             return defaultValue;
         }
         if (value instanceof Number number) {
-            return number.doubleValue();
+            return fromNumber.apply(number);
         }
         try {
-            return Double.parseDouble(value.toString());
-        } catch (NumberFormatException e) {
-            logger.warn("Invalid double value for key '{}': {}, using default: {}", key, value, defaultValue);
+            return parser.apply(value.toString());
+        } catch (NumberFormatException _) {
+            logger.warn("Invalid {} value for key '{}': {}, using default: {}",
+                    valueName, key, value, defaultValue);
             return defaultValue;
         }
+    }
+
+    private static Object resolve(
+            Map<String, Object> map,
+            String key,
+            String methodName,
+            Object defaultValue) {
+        if (map == null || key == null) {
+            logger.warn("Null map or key in get{}, using default: {}", methodName, defaultValue);
+            return ABSENT;
+        }
+        Object value = map.get(key);
+        return value == null ? ABSENT : value;
     }
 }

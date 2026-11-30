@@ -15,6 +15,7 @@ import java.net.InetSocketAddress;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -102,7 +103,7 @@ class ValidationUtilsTest {
 
         assertFalse(result.valid());
         assertEquals(messages.get("validation.password.utf8_too_long", 75), result.getErrorMessage());
-        assertFalse("validation.password.utf8_too_long".equals(result.getErrorMessage()));
+        assertNotEquals("validation.password.utf8_too_long", result.getErrorMessage());
     }
 
     @Test

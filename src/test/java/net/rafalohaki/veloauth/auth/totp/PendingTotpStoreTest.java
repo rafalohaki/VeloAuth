@@ -50,10 +50,11 @@ class PendingTotpStoreTest {
 
     @Test
     void constructor_rejectsZeroOrNegativeTtl() {
+        Duration negativeTtl = Duration.ofSeconds(-1);
         assertThrows(IllegalArgumentException.class,
                 () -> new PendingTotpStore(Duration.ZERO, null));
         assertThrows(IllegalArgumentException.class,
-                () -> new PendingTotpStore(Duration.ofSeconds(-1), null));
+                () -> new PendingTotpStore(negativeTtl, null));
         assertThrows(IllegalArgumentException.class,
                 () -> new PendingTotpStore(null, null));
     }

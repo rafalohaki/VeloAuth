@@ -50,7 +50,6 @@ final class JdbcAuthDao {
 
     // SQL fragment constants
     private static final String WHERE_CLAUSE = " WHERE ";
-    private static final String COMMA_SPACE_EQUALS_QUESTION = " = ?, ";
     private static final String UNIQUE_VIOLATION_SQLSTATE = "23505";
     private static final String SERIALIZATION_FAILURE_SQLSTATE = "40001";
     private static final String POSTGRES_DEADLOCK_SQLSTATE = "40P01";
@@ -59,91 +58,89 @@ final class JdbcAuthDao {
     private static final int MYSQL_DEADLOCK_ERROR_CODE = 1213;
     private static final int MAX_UPSERT_ATTEMPTS = 3;
 
+    // Validation message constants
+    private static final String PLAYER_MUST_NOT_BE_NULL = "player must not be null";
+
     private final DatabaseConfig config;
     private final boolean postgres;
 
-    private String selectPlayerSql;
-    private String insertPlayerSql;
-    private String updatePlayerSql;
-    private String deletePlayerSql;
+    private final SqlDialect sql;
 
     JdbcAuthDao(DatabaseConfig config) {
         this.config = Objects.requireNonNull(config, "config must not be null");
         this.postgres = DatabaseType.POSTGRESQL.getName().equalsIgnoreCase(config.getStorageType());
         
-        initializeSqlStatements();
+        this.sql = postgres ? SqlDialect.QUOTED : SqlDialect.UNQUOTED;
     }
     
-    private void initializeSqlStatements() {
-        String authTable = table(TABLE_AUTH);
-        String nicknameColumn = column(COL_NICKNAME);
-        String lowercaseNicknameColumn = column(COL_LOWERCASE_NICKNAME);
-        String hashColumn = column(COL_HASH);
-        String ipColumn = column(COL_IP);
-        String loginIpColumn = column(COL_LOGIN_IP);
-        String uuidColumn = column(COL_UUID);
-        String regDateColumn = column(COL_REG_DATE);
-        String loginDateColumn = column(COL_LOGIN_DATE);
-        String premiumUuidColumn = column(COL_PREMIUM_UUID);
-        String totpTokenColumn = column(COL_TOTP_TOKEN);
-        String issuedTimeColumn = column(COL_ISSUED_TIME);
+    /**
+     * The six fixed statements of this DAO. Every identifier is a compile-time constant and every
+     * value is bound through a {@code ?} placeholder. PostgreSQL receives quoted identifiers, the
+     * other databases bare ones.
+     */
+    private enum SqlDialect {
+        UNQUOTED(
+                "SELECT NICKNAME, LOWERCASENICKNAME, HASH, IP, LOGINIP, UUID, REGDATE, LOGINDATE, PREMIUMUUID,"
+                        + " PRESERVE_UUID, TOTPTOKEN, ISSUEDTIME, CONFLICT_MODE, CONFLICT_TIMESTAMP,"
+                        + " ORIGINAL_NICKNAME FROM AUTH WHERE LOWERCASENICKNAME = ?",
+                "INSERT INTO AUTH (LOWERCASENICKNAME, NICKNAME, HASH, IP, LOGINIP, UUID, REGDATE, LOGINDATE,"
+                        + " PREMIUMUUID, PRESERVE_UUID, TOTPTOKEN, ISSUEDTIME, CONFLICT_MODE, CONFLICT_TIMESTAMP,"
+                        + " ORIGINAL_NICKNAME) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "UPDATE AUTH SET NICKNAME = ?, HASH = ?, IP = ?, LOGINIP = ?, UUID = ?, REGDATE = ?, LOGINDATE = ?,"
+                        + " PREMIUMUUID = ?, PRESERVE_UUID = ?, TOTPTOKEN = ?, ISSUEDTIME = ?, CONFLICT_MODE = ?,"
+                        + " CONFLICT_TIMESTAMP = ?, ORIGINAL_NICKNAME = ? WHERE LOWERCASENICKNAME = ?",
+                "DELETE FROM AUTH WHERE LOWERCASENICKNAME = ?",
+                "UPDATE AUTH SET LOGINIP = ?, LOGINDATE = ? WHERE LOWERCASENICKNAME = ?",
+                "UPDATE AUTH SET CONFLICT_MODE = ?, CONFLICT_TIMESTAMP = ?, ORIGINAL_NICKNAME = ?"
+                        + " WHERE LOWERCASENICKNAME = ?",
+                "SELECT COUNT(*) FROM AUTH WHERE IP = ?"),
+        QUOTED(
+                "SELECT \"NICKNAME\", \"LOWERCASENICKNAME\", \"HASH\", \"IP\", \"LOGINIP\", \"UUID\", \"REGDATE\","
+                        + " \"LOGINDATE\", \"PREMIUMUUID\", \"PRESERVE_UUID\", \"TOTPTOKEN\", \"ISSUEDTIME\","
+                        + " \"CONFLICT_MODE\", \"CONFLICT_TIMESTAMP\", \"ORIGINAL_NICKNAME\" FROM \"AUTH\""
+                        + " WHERE \"LOWERCASENICKNAME\" = ?",
+                "INSERT INTO \"AUTH\" (\"LOWERCASENICKNAME\", \"NICKNAME\", \"HASH\", \"IP\", \"LOGINIP\", \"UUID\","
+                        + " \"REGDATE\", \"LOGINDATE\", \"PREMIUMUUID\", \"PRESERVE_UUID\", \"TOTPTOKEN\","
+                        + " \"ISSUEDTIME\", \"CONFLICT_MODE\", \"CONFLICT_TIMESTAMP\", \"ORIGINAL_NICKNAME\")"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "UPDATE \"AUTH\" SET \"NICKNAME\" = ?, \"HASH\" = ?, \"IP\" = ?, \"LOGINIP\" = ?, \"UUID\" = ?,"
+                        + " \"REGDATE\" = ?, \"LOGINDATE\" = ?, \"PREMIUMUUID\" = ?, \"PRESERVE_UUID\" = ?,"
+                        + " \"TOTPTOKEN\" = ?, \"ISSUEDTIME\" = ?, \"CONFLICT_MODE\" = ?, \"CONFLICT_TIMESTAMP\" = ?,"
+                        + " \"ORIGINAL_NICKNAME\" = ? WHERE \"LOWERCASENICKNAME\" = ?",
+                "DELETE FROM \"AUTH\" WHERE \"LOWERCASENICKNAME\" = ?",
+                "UPDATE \"AUTH\" SET \"LOGINIP\" = ?, \"LOGINDATE\" = ? WHERE \"LOWERCASENICKNAME\" = ?",
+                "UPDATE \"AUTH\" SET \"CONFLICT_MODE\" = ?, \"CONFLICT_TIMESTAMP\" = ?,"
+                        + " \"ORIGINAL_NICKNAME\" = ? WHERE \"LOWERCASENICKNAME\" = ?",
+                "SELECT COUNT(*) FROM \"AUTH\" WHERE \"IP\" = ?");
+        private final String selectPlayer;
+        private final String insertPlayer;
+        private final String updatePlayer;
+        private final String deletePlayer;
+        private final String updateLoginData;
+        private final String markNicknameConflict;
+        private final String countByIp;
 
-        this.selectPlayerSql = "SELECT " + joinColumns(
-                nicknameColumn,
-                lowercaseNicknameColumn,
-                hashColumn,
-                ipColumn,
-                loginIpColumn,
-                uuidColumn,
-                regDateColumn,
-                loginDateColumn,
-                premiumUuidColumn,
-                column(COL_PRESERVE_UUID),
-                totpTokenColumn,
-                issuedTimeColumn,
-                column(COL_CONFLICT_MODE),
-                column(COL_CONFLICT_TIMESTAMP),
-                column(COL_ORIGINAL_NICKNAME)) + " FROM " + authTable + WHERE_CLAUSE + lowercaseNicknameColumn + " = ?";
-
-        this.insertPlayerSql = "INSERT INTO " + authTable + " (" + joinColumns(
-                lowercaseNicknameColumn,
-                nicknameColumn,
-                hashColumn,
-                ipColumn,
-                loginIpColumn,
-                uuidColumn,
-                regDateColumn,
-                loginDateColumn,
-                premiumUuidColumn,
-                column(COL_PRESERVE_UUID),
-                totpTokenColumn,
-                issuedTimeColumn,
-                column(COL_CONFLICT_MODE),
-                column(COL_CONFLICT_TIMESTAMP),
-                column(COL_ORIGINAL_NICKNAME)) + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-
-        this.updatePlayerSql = "UPDATE " + authTable + " SET " +
-                nicknameColumn + COMMA_SPACE_EQUALS_QUESTION +
-                hashColumn + COMMA_SPACE_EQUALS_QUESTION +
-                ipColumn + COMMA_SPACE_EQUALS_QUESTION +
-                loginIpColumn + COMMA_SPACE_EQUALS_QUESTION +
-                uuidColumn + COMMA_SPACE_EQUALS_QUESTION +
-                regDateColumn + COMMA_SPACE_EQUALS_QUESTION +
-                loginDateColumn + COMMA_SPACE_EQUALS_QUESTION +
-                premiumUuidColumn + COMMA_SPACE_EQUALS_QUESTION +
-                column(COL_PRESERVE_UUID) + COMMA_SPACE_EQUALS_QUESTION +
-                totpTokenColumn + COMMA_SPACE_EQUALS_QUESTION +
-                issuedTimeColumn + COMMA_SPACE_EQUALS_QUESTION +
-                column(COL_CONFLICT_MODE) + COMMA_SPACE_EQUALS_QUESTION +
-                column(COL_CONFLICT_TIMESTAMP) + COMMA_SPACE_EQUALS_QUESTION +
-                column(COL_ORIGINAL_NICKNAME) + " = ?" + WHERE_CLAUSE + lowercaseNicknameColumn + " = ?";
-
-        this.deletePlayerSql = "DELETE FROM " + authTable + WHERE_CLAUSE + lowercaseNicknameColumn + " = ?";
+        SqlDialect(
+                String selectPlayer,
+                String insertPlayer,
+                String updatePlayer,
+                String deletePlayer,
+                String updateLoginData,
+                String markNicknameConflict,
+                String countByIp) {
+            this.selectPlayer = selectPlayer;
+            this.insertPlayer = insertPlayer;
+            this.updatePlayer = updatePlayer;
+            this.deletePlayer = deletePlayer;
+            this.updateLoginData = updateLoginData;
+            this.markNicknameConflict = markNicknameConflict;
+            this.countByIp = countByIp;
+        }
     }
 
     public RegisteredPlayer findPlayerByLowercaseNickname(String lowercaseNickname) throws SQLException {
         try (Connection connection = openConnection();
-                PreparedStatement statement = connection.prepareStatement(selectPlayerSql)) {
+                PreparedStatement statement = connection.prepareStatement(sql.selectPlayer)) {
 
             statement.setString(1, lowercaseNickname);
 
@@ -178,7 +175,7 @@ final class JdbcAuthDao {
     DatabaseManager.RegistrationResult insertPlayerIfAbsent(
             RegisteredPlayer player,
             DatabaseManager.RegistrationCommitPermit permit) throws SQLException {
-        Objects.requireNonNull(player, "player must not be null");
+        Objects.requireNonNull(player, PLAYER_MUST_NOT_BE_NULL);
         Objects.requireNonNull(permit, "permit must not be null");
         if (permit.isCancelled()) {
             return DatabaseManager.RegistrationResult.CANCELLED;
@@ -249,22 +246,23 @@ final class JdbcAuthDao {
     }
 
     public boolean upsertPlayer(RegisteredPlayer player) throws SQLException {
-        Objects.requireNonNull(player, "player must not be null");
+        Objects.requireNonNull(player, PLAYER_MUST_NOT_BE_NULL);
+        return upsertWithRetries(player, 1);
+    }
 
-        for (int attempt = 1; attempt <= MAX_UPSERT_ATTEMPTS; attempt++) {
-            try {
-                return upsertPlayerOnce(player);
-            } catch (SQLException e) {
-                if (!isRetryableTransactionFailure(e) || attempt == MAX_UPSERT_ATTEMPTS) {
-                    throw e;
-                }
-                if (logger.isDebugEnabled()) {
-                    logger.debug("Retrying AUTH upsert after transaction conflict for {} (attempt {}/{})",
-                            player.getLowercaseNickname(), attempt + 1, MAX_UPSERT_ATTEMPTS);
-                }
+    private boolean upsertWithRetries(RegisteredPlayer player, int attempt) throws SQLException {
+        try {
+            return upsertPlayerOnce(player);
+        } catch (SQLException e) {
+            if (!isRetryableTransactionFailure(e) || attempt == MAX_UPSERT_ATTEMPTS) {
+                throw e;
             }
+            if (logger.isDebugEnabled()) {
+                logger.debug("Retrying AUTH upsert after transaction conflict for {} (attempt {}/{})",
+                        player.getLowercaseNickname(), attempt + 1, MAX_UPSERT_ATTEMPTS);
+            }
+            return upsertWithRetries(player, attempt + 1);
         }
-        throw new SQLException("AUTH upsert retry loop ended unexpectedly");
     }
 
     private boolean upsertPlayerOnce(RegisteredPlayer player) throws SQLException {
@@ -287,9 +285,45 @@ final class JdbcAuthDao {
 
     public boolean deletePlayer(String lowercaseNickname) throws SQLException {
         try (Connection connection = openConnection();
-                PreparedStatement statement = connection.prepareStatement(deletePlayerSql)) {
+                PreparedStatement statement = connection.prepareStatement(sql.deletePlayer)) {
 
             statement.setString(1, lowercaseNickname);
+            return statement.executeUpdate() > 0;
+        }
+    }
+
+    /**
+     * Updates only LOGINIP/LOGINDATE for an existing row.
+     *
+     * @return {@code true} when a row was updated, {@code false} when the account no longer exists
+     */
+    public boolean updateLoginData(RegisteredPlayer player) throws SQLException {
+        Objects.requireNonNull(player, PLAYER_MUST_NOT_BE_NULL);
+        try (Connection connection = openConnection();
+                PreparedStatement statement = connection.prepareStatement(sql.updateLoginData)) {
+
+            statement.setString(1, player.getLoginIp());
+            statement.setLong(2, player.getLoginDate());
+            statement.setString(3, player.getLowercaseNickname());
+            return statement.executeUpdate() > 0;
+        }
+    }
+
+    /**
+     * Marks an existing row as in nickname conflict. Never inserts: an account deleted meanwhile
+     * must stay deleted.
+     *
+     * @return {@code true} when a row was updated, {@code false} when the account no longer exists
+     */
+    public boolean markNicknameConflict(RegisteredPlayer player) throws SQLException {
+        Objects.requireNonNull(player, PLAYER_MUST_NOT_BE_NULL);
+        try (Connection connection = openConnection();
+                PreparedStatement statement = connection.prepareStatement(sql.markNicknameConflict)) {
+
+            statement.setBoolean(1, player.getConflictMode());
+            statement.setLong(2, player.getConflictTimestamp());
+            statement.setString(3, player.getOriginalNickname());
+            statement.setString(4, player.getLowercaseNickname());
             return statement.executeUpdate() > 0;
         }
     }
@@ -300,12 +334,9 @@ final class JdbcAuthDao {
      * @param ip IP address to count registrations for
      * @return number of registrations from this IP
      */
-    @SuppressWarnings("java:S2077")
     public long countRegistrationsByIp(String ip) throws SQLException {
-        String sql = "SELECT COUNT(*) FROM " + table(TABLE_AUTH)
-                + WHERE_CLAUSE + column(COL_IP) + " = ?";
         try (Connection connection = openConnection();
-                PreparedStatement statement = connection.prepareStatement(sql)) {
+                PreparedStatement statement = connection.prepareStatement(sql.countByIp)) {
             statement.setString(1, ip);
             try (ResultSet resultSet = statement.executeQuery()) {
                 if (resultSet.next()) {
@@ -339,14 +370,14 @@ final class JdbcAuthDao {
     }
 
     private int executeUpdate(Connection connection, RegisteredPlayer player) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement(updatePlayerSql)) {
+        try (PreparedStatement statement = connection.prepareStatement(sql.updatePlayer)) {
             bindUpdate(statement, player);
             return statement.executeUpdate();
         }
     }
 
     private int executeInsert(Connection connection, RegisteredPlayer player) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement(insertPlayerSql)) {
+        try (PreparedStatement statement = connection.prepareStatement(sql.insertPlayer)) {
             bindInsert(statement, player);
             return statement.executeUpdate();
         }
@@ -460,21 +491,7 @@ final class JdbcAuthDao {
 
         RegisteredPlayer player = new RegisteredPlayer();
         try {
-            player.setNickname(nickname);
-            if (storedLowercaseNickname == null || storedLowercaseNickname.isBlank()
-                    || !storedLowercaseNickname.equals(player.getLowercaseNickname())) {
-                throw new IllegalArgumentException("Stored lowercase nickname does not match nickname");
-            }
-            player.setHash(resultSet.getString(COL_HASH));
-            player.setIp(resultSet.getString(COL_IP));
-            player.setLoginIp(resultSet.getString(COL_LOGIN_IP));
-            player.setUuid(resultSet.getString(COL_UUID));
-            player.setRegDate(resultSet.getLong(COL_REG_DATE));
-            player.setLoginDate(resultSet.getLong(COL_LOGIN_DATE));
-            player.setPremiumUuid(resultSet.getString(COL_PREMIUM_UUID));
-            player.setPreserveUuid(resultSet.getBoolean(COL_PRESERVE_UUID));
-            player.setTotpToken(resultSet.getString(COL_TOTP_TOKEN));
-            player.setIssuedTime(resultSet.getLong(COL_ISSUED_TIME));
+            populatePlayer(player, resultSet, nickname, storedLowercaseNickname);
             return player;
         } catch (IllegalArgumentException e) {
             if (logger.isWarnEnabled()) {
@@ -485,6 +502,25 @@ final class JdbcAuthDao {
             }
             throw new SQLException("Invalid AUTH row stored in database for player: " + nickname, e);
         }
+    }
+
+    private void populatePlayer(RegisteredPlayer player, ResultSet resultSet, String nickname,
+                                String storedLowercaseNickname) throws SQLException {
+        player.setNickname(nickname);
+        if (storedLowercaseNickname == null || storedLowercaseNickname.isBlank()
+                || !storedLowercaseNickname.equals(player.getLowercaseNickname())) {
+            throw new IllegalArgumentException("Stored lowercase nickname does not match nickname");
+        }
+        player.setHash(resultSet.getString(COL_HASH));
+        player.setIp(resultSet.getString(COL_IP));
+        player.setLoginIp(resultSet.getString(COL_LOGIN_IP));
+        player.setUuid(resultSet.getString(COL_UUID));
+        player.setRegDate(resultSet.getLong(COL_REG_DATE));
+        player.setLoginDate(resultSet.getLong(COL_LOGIN_DATE));
+        player.setPremiumUuid(resultSet.getString(COL_PREMIUM_UUID));
+        player.setPreserveUuid(resultSet.getBoolean(COL_PRESERVE_UUID));
+        player.setTotpToken(resultSet.getString(COL_TOTP_TOKEN));
+        player.setIssuedTime(resultSet.getLong(COL_ISSUED_TIME));
     }
 
     /**
@@ -584,10 +620,6 @@ final class JdbcAuthDao {
 
     private String column(String name) {
         return postgres ? quote(name) : name;
-    }
-
-    private String joinColumns(String... columns) {
-        return String.join(", ", columns);
     }
 
     private String quote(String identifier) {

@@ -92,7 +92,7 @@ record RuntimeArtifactDescriptor(String version, URI uri, String sha256) {
                             null,
                             0));
                 }
-            } catch (NumberFormatException invalidVersion) {
+            } catch (NumberFormatException _) {
                 return Optional.empty();
             }
             return Optional.empty();
@@ -120,9 +120,9 @@ record RuntimeArtifactDescriptor(String version, URI uri, String sha256) {
                 return -1;
             }
             int timestampComparison = snapshotTimestamp().compareTo(other.snapshotTimestamp());
-            return timestampComparison != 0
-                    ? timestampComparison
-                    : Integer.compare(snapshotBuild(), other.snapshotBuild());
+            return timestampComparison == 0
+                    ? Integer.compare(snapshotBuild(), other.snapshotBuild())
+                    : timestampComparison;
         }
 
         private int compareRelease(VersionKey other) {

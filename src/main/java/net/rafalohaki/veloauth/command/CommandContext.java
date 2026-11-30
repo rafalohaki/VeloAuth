@@ -10,9 +10,11 @@ import net.rafalohaki.veloauth.config.Settings;
 import net.rafalohaki.veloauth.database.DatabaseManager;
 import net.rafalohaki.veloauth.i18n.Messages;
 import net.rafalohaki.veloauth.lifecycle.ConnectionLifecycleRegistry;
+import net.rafalohaki.veloauth.model.RegisteredPlayer;
 import net.rafalohaki.veloauth.util.DatabaseErrorHandler;
 import net.rafalohaki.veloauth.util.PlayerAddressUtils;
 import net.rafalohaki.veloauth.util.SecurityUtils;
+import net.rafalohaki.veloauth.util.UuidUtils;
 import static net.rafalohaki.veloauth.util.PlayerMessages.playerMessage;
 import org.slf4j.Logger;
 import org.slf4j.Marker;
@@ -39,6 +41,7 @@ class CommandContext {
     private static final Marker DB_MARKER = MarkerFactory.getMarker("DATABASE");
     private static final String MSG_BRUTE_FORCE_BLOCKED = "security.brute_force.blocked";
     private static final String MSG_DATABASE_QUERY_ERROR = "error.database.query";
+    private static final String MSG_NAME_SNIPE_DENIED = "security.name_snipe.denied";
 
     private final VeloAuth plugin;
     private final DatabaseManager databaseManager;
@@ -175,18 +178,47 @@ class CommandContext {
         }
 
         InetAddress playerAddress = PlayerAddressUtils.getPlayerAddress(player);
-
-        if (playerAddress != null && authCache.isBlocked(playerAddress, player.getUsername())) {
-            messageSender.accept(playerComponent(
-                    player, MSG_BRUTE_FORCE_BLOCKED, NamedTextColor.RED));
-            if (logger.isWarnEnabled()) {
-                logger.warn(SECURITY_MARKER, "[BRUTE FORCE BLOCK] IP {} attempted {}", playerAddress.getHostAddress(), commandName);
-            }
+        if (rejectBruteForceBlocked(player, playerAddress, commandName, messageSender)) {
             return null;
         }
 
         String username = player.getUsername();
-        DatabaseManager.DbResult<net.rafalohaki.veloauth.model.RegisteredPlayer> dbResult;
+        DatabaseManager.DbResult<RegisteredPlayer> dbResult =
+                lookupPlayerForAuthentication(player, commandName, username, messageSender);
+        if (dbResult == null) {
+            return null;
+        }
+
+        RegisteredPlayer registeredPlayer = dbResult.getValue();
+        if (rejectForeignNamesake(
+                player, username, registeredPlayer, commandName, messageSender)) {
+            return null;
+        }
+
+        if (!isConnectionCurrent(operation)) {
+            return null;
+        }
+        return new AuthenticationContext(player, username, playerAddress, registeredPlayer, operation);
+    }
+
+    private boolean rejectBruteForceBlocked(
+            Player player, InetAddress playerAddress, String commandName,
+            Consumer<Component> messageSender) {
+        if (playerAddress == null || !authCache.isBlocked(playerAddress, player.getUsername())) {
+            return false;
+        }
+        messageSender.accept(playerComponent(
+                player, MSG_BRUTE_FORCE_BLOCKED, NamedTextColor.RED));
+        if (logger.isWarnEnabled()) {
+            logger.warn(SECURITY_MARKER, "[BRUTE FORCE BLOCK] IP {} attempted {}", playerAddress.getHostAddress(), commandName);
+        }
+        return true;
+    }
+
+    private DatabaseManager.DbResult<RegisteredPlayer> lookupPlayerForAuthentication(
+            Player player, String commandName, String username,
+            Consumer<Component> messageSender) {
+        DatabaseManager.DbResult<RegisteredPlayer> dbResult;
         try {
             dbResult = databaseManager.findPlayerByNickname(username).join();
         } catch (CompletionException e) {
@@ -196,39 +228,56 @@ class CommandContext {
             return null;
         }
 
-        if (DatabaseErrorHandler.handleError(
-                dbResult, username, commandName + " lookup for", logger, messages, settings,
-                player, messageSender)) {
+        if (DatabaseErrorHandler.handleError(dbResult,
+                new DatabaseErrorHandler.DatabaseErrorContext(
+                        username, commandName + " lookup for", logger, messages, settings,
+                        player, messageSender))) {
             return null;
         }
+        return dbResult;
+    }
 
-        if (!isConnectionCurrent(operation)) {
-            return null;
+    private boolean rejectForeignNamesake(
+            Player player, String username, RegisteredPlayer registeredPlayer, String commandName,
+            Consumer<Component> messageSender) {
+        if (registeredPlayer == null || !isForeignNamesake(player, registeredPlayer)) {
+            return false;
         }
-        return new AuthenticationContext(player, username, playerAddress, dbResult.getValue(), operation);
+        messageSender.accept(playerComponent(player, MSG_NAME_SNIPE_DENIED, NamedTextColor.RED));
+        if (logger.isWarnEnabled()) {
+            logger.warn(SECURITY_MARKER,
+                    "Refused {} for {}: password account {} belongs to a different identity",
+                    commandName, username, registeredPlayer.getNickname());
+        }
+        return true;
+    }
+
+    /**
+     * A password account without a premium identity belongs to whoever can prove the offline
+     * UUID stored on it. A Mojang-verified session under the same nickname is a different
+     * identity, even though it is legitimately allowed to play; it must never reach the
+     * account's password or two-factor commands.
+     *
+     * <p>Only online-mode sessions can be namesakes: an offline-mode session can only be
+     * authorized through this account's password, and its UUID legitimately differs from the
+     * stored one when the nickname case changed after registration. A row with a premium
+     * identity or a preserved UUID is not a bare password account and is left to its owner's
+     * other checks. {@code PREMIUMUUID} is deliberately not compared: the restricted rows are
+     * exactly those whose {@code PREMIUMUUID} does not parse.
+     */
+    private static boolean isForeignNamesake(Player player, RegisteredPlayer registeredPlayer) {
+        if (!player.isOnlineMode()
+                || !DatabaseManager.isPasswordAccountWithoutPremiumIdentity(registeredPlayer)) {
+            return false;
+        }
+        UUID connectionUuid = player.getUniqueId();
+        return connectionUuid == null
+                || !connectionUuid.equals(UuidUtils.parseUuidSafely(registeredPlayer.getUuid()));
     }
 
     /**
      * Checks premium status with error handling and logging.
      */
-    DatabaseManager.DbResult<Boolean> checkPremiumStatus(Player player, String operation) {
-        DatabaseManager.DbResult<Boolean> result;
-        try {
-            result = databaseManager.isPremium(player.getUsername()).join();
-        } catch (CompletionException e) {
-            logger.error(DB_MARKER, "[DATABASE ERROR] {} failed for {}", operation, player.getUsername(), e);
-            player.sendMessage(playerComponent(player, MSG_DATABASE_QUERY_ERROR, NamedTextColor.RED));
-            return DatabaseManager.DbResult.databaseError("CompletionException: " + e.getMessage());
-        }
-        if (result.isDatabaseError()) {
-            if (logger.isErrorEnabled()) {
-                logger.error(SECURITY_MARKER, "[DATABASE ERROR] {} failed for {}: {}", operation, player.getUsername(), result.getErrorMessage());
-            }
-            player.sendMessage(playerComponent(player, MSG_DATABASE_QUERY_ERROR, NamedTextColor.RED));
-        }
-        return result;
-    }
-
     DatabaseManager.DbResult<Boolean> checkPremiumStatus(
             String username, Player player, String operation,
             ConnectionLifecycleRegistry.Operation connectionOperation) {
@@ -255,21 +304,14 @@ class CommandContext {
         return result;
     }
 
-    /**
-     * Handles database errors consistently across all commands.
-     */
-    boolean handleDatabaseError(DatabaseManager.DbResult<?> result, Player player, String operation) {
-        return DatabaseErrorHandler.handleError(
-                result, player, operation, logger, messages, settings);
-    }
-
     boolean handleDatabaseError(
             DatabaseManager.DbResult<?> result, String identifier, Player player, String operation,
             ConnectionLifecycleRegistry.Operation connectionOperation) {
-        return DatabaseErrorHandler.handleError(
-                result, identifier, operation, logger, messages, settings, player,
-                message -> runIfConnectionCurrent(
-                        connectionOperation, () -> player.sendMessage(message)));
+        return DatabaseErrorHandler.handleError(result,
+                new DatabaseErrorHandler.DatabaseErrorContext(
+                        identifier, operation, logger, messages, settings, player,
+                        message -> runIfConnectionCurrent(
+                                connectionOperation, () -> player.sendMessage(message))));
     }
 
     /**
@@ -300,6 +342,39 @@ class CommandContext {
      */
     void sendDatabaseErrorMessage(CommandSource source) {
         source.sendMessage(messages.component(MSG_DATABASE_QUERY_ERROR, NamedTextColor.RED));
+    }
+
+    /**
+     * Records LOGINIP/LOGINDATE for a completed login with a targeted update, so the cached row
+     * can never overwrite a password or TOTP change made concurrently.
+     *
+     * @return {@code true} when the row still exists and was updated
+     */
+    boolean persistLoginData(AuthenticationContext authContext) {
+        Player player = authContext.player();
+        ConnectionLifecycleRegistry.Operation operation = authContext.connectionOperation();
+        authContext.registeredPlayer().updateLoginData(PlayerAddressUtils.getPlayerIp(player));
+        DatabaseManager.DbResult<Boolean> updateResult;
+        try {
+            updateResult = databaseManager.updateLoginData(authContext.registeredPlayer()).join();
+        } catch (CompletionException e) {
+            logger.error(DB_MARKER, "Failed to save login data for {}: {}", authContext.username(), e);
+            runIfConnectionCurrent(operation, () -> sendDatabaseErrorMessage(player));
+            return false;
+        }
+        if (!isConnectionCurrent(operation)) {
+            return false;
+        }
+        if (handleDatabaseError(updateResult, authContext.username(), player,
+                "Failed to save login data for", operation)) {
+            return false;
+        }
+        if (!Boolean.TRUE.equals(updateResult.getValue())) {
+            // The AUTH row vanished between lookup and login: the account no longer exists.
+            runIfConnectionCurrent(operation, () -> sendDatabaseErrorMessage(player));
+            return false;
+        }
+        return true;
     }
 
     /**

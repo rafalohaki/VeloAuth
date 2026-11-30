@@ -1,7 +1,10 @@
 package net.rafalohaki.veloauth.database;
 
 import com.zaxxer.hikari.HikariDataSource;
+import net.rafalohaki.veloauth.cache.AuthCache;
+import net.rafalohaki.veloauth.config.Settings;
 import net.rafalohaki.veloauth.i18n.Messages;
+import net.rafalohaki.veloauth.model.CachedAuthUser;
 import net.rafalohaki.veloauth.model.RegisteredPlayer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -10,16 +13,23 @@ import org.junit.jupiter.api.Test;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.doAnswer;
@@ -70,6 +80,37 @@ class DatabaseManagerTest {
         assertEquals(5, manager.getTotalRegisteredAccounts().join());
         assertEquals(3, manager.getTotalPremiumAccounts().join());
         assertEquals(3, manager.getTotalNonPremiumAccounts().join());
+    }
+
+    @Test
+    void runInOrmTransaction_shouldSerializeConcurrentTransactionsOnTheSharedConnection() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        CountDownLatch firstTransactionStarted = new CountDownLatch(1);
+        CountDownLatch releaseFirstTransaction = new CountDownLatch(1);
+        AtomicBoolean secondTransactionRan = new AtomicBoolean();
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            executor.submit(() -> manager.runInOrmTransaction(() -> {
+                firstTransactionStarted.countDown();
+                releaseFirstTransaction.await(LATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                return null;
+            }));
+            assertTrue(firstTransactionStarted.await(LATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            Future<?> second = executor.submit(() -> manager.runInOrmTransaction(() -> {
+                secondTransactionRan.set(true);
+                return null;
+            }));
+
+            assertThrows(TimeoutException.class, () -> second.get(200, TimeUnit.MILLISECONDS),
+                    "Transactions on the shared local connection must not interleave");
+            releaseFirstTransaction.countDown();
+            second.get(LATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+
+            assertTrue(secondTransactionRan.get());
+        } finally {
+            releaseFirstTransaction.countDown();
+            executor.shutdownNow();
+        }
     }
 
     @Test
@@ -172,8 +213,7 @@ class DatabaseManagerTest {
         when(jdbcAuthDao.findPlayerByLowercaseNickname("alice"))
                 .thenThrow(new SQLException("sensitive SQL details"));
 
-        manager.setConnectedForTesting(true);
-        manager.setJdbcAuthDaoForTesting(jdbcAuthDao);
+        injectJdbcAuthDao(jdbcAuthDao);
 
         DatabaseManager.DbResult<RegisteredPlayer> result = manager.findPlayerByNickname("Alice").join();
 
@@ -188,8 +228,7 @@ class DatabaseManagerTest {
         when(jdbcAuthDao.upsertPlayer(org.mockito.ArgumentMatchers.any(RegisteredPlayer.class)))
                 .thenThrow(new SQLException("jdbc:h2:mem:secret"));
 
-        manager.setConnectedForTesting(true);
-        manager.setJdbcAuthDaoForTesting(jdbcAuthDao);
+        injectJdbcAuthDao(jdbcAuthDao);
 
         DatabaseManager.DbResult<Boolean> result = manager.savePlayer(player("SaveUser", "$2a$10$offlinehashvalueofflinehashvalueofflinehashval", null)).join();
 
@@ -220,8 +259,7 @@ class DatabaseManagerTest {
                 any(DatabaseManager.RegistrationCommitPermit.class)))
                 .thenReturn(DatabaseManager.RegistrationResult.DUPLICATE);
 
-        manager.setConnectedForTesting(true);
-        manager.setJdbcAuthDaoForTesting(jdbcAuthDao);
+        injectJdbcAuthDao(jdbcAuthDao);
 
         DatabaseManager.DbResult<Boolean> result = manager.registerPlayerIfAbsent(player).join();
 
@@ -239,8 +277,7 @@ class DatabaseManagerTest {
                 any(DatabaseManager.RegistrationCommitPermit.class)))
                 .thenThrow(new SQLException("duplicate details with secret values"));
 
-        manager.setConnectedForTesting(true);
-        manager.setJdbcAuthDaoForTesting(jdbcAuthDao);
+        injectJdbcAuthDao(jdbcAuthDao);
 
         DatabaseManager.DbResult<Boolean> result = manager.registerPlayerIfAbsent(player).join();
 
@@ -267,8 +304,7 @@ class DatabaseManagerTest {
             return invocation.callRealMethod();
         }).when(permit).markFailed();
 
-        manager.setConnectedForTesting(true);
-        manager.setJdbcAuthDaoForTesting(jdbcAuthDao);
+        injectJdbcAuthDao(jdbcAuthDao);
 
         var resultFuture = manager.registerPlayerIfAbsent(player, permit);
         assertTrue(markFailedEntered.await(LATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS),
@@ -294,8 +330,7 @@ class DatabaseManagerTest {
             throw new AssertionError(e);
         }
 
-        manager.setConnectedForTesting(true);
-        manager.setPremiumUuidDaoForTesting(premiumUuidDao);
+        injectPremiumUuidDao(premiumUuidDao);
 
         DatabaseManager.DbResult<Boolean> result = manager.isPremium("Alice").join();
 
@@ -311,8 +346,7 @@ class DatabaseManagerTest {
         when(premiumUuidDao.saveOrUpdateStrict(premiumUuid, "Alice"))
                 .thenThrow(new SQLException("insert into premium_uuids values (...)"));
 
-        manager.setConnectedForTesting(true);
-        manager.setPremiumUuidDaoForTesting(premiumUuidDao);
+        injectPremiumUuidDao(premiumUuidDao);
 
         DatabaseManager.DbResult<Boolean> result = manager.savePremiumUuid("Alice", premiumUuid).join();
 
@@ -327,8 +361,7 @@ class DatabaseManagerTest {
         when(jdbcAuthDao.countRegistrationsByIp("127.0.0.1"))
                 .thenThrow(new SQLException("select count(*) from auth"));
 
-        manager.setConnectedForTesting(true);
-        manager.setJdbcAuthDaoForTesting(jdbcAuthDao);
+        injectJdbcAuthDao(jdbcAuthDao);
 
         DatabaseManager.DbResult<Long> result = manager.countRegistrationsByIpResult("127.0.0.1").join();
 
@@ -503,6 +536,27 @@ class DatabaseManagerTest {
     }
 
     @Test
+    void reconcileVerifiedPremiumProfile_passwordAccountStaysWithItsOwner() {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        String hash = "$2a$10$offlinehashvalueofflinehashvalueofflinehashval";
+        save(player("PasswordOwner", hash, null));
+        UUID verifiedPremiumUuid = UUID.randomUUID();
+
+        DatabaseManager.DbResult<DatabaseManager.PremiumProfileBinding> result = manager
+                .reconcileVerifiedPremiumProfile("PasswordOwner", verifiedPremiumUuid)
+                .join();
+
+        assertFalse(result.isDatabaseError());
+        assertEquals(verifiedPremiumUuid, result.getValue().backendUuid(),
+                "The verified player joins with their own Mojang UUID");
+        DatabaseManager.DbResult<RegisteredPlayer> stored = manager
+                .findPlayerByNickname("PasswordOwner").join();
+        assertEquals(hash, stored.getValue().getHash(), "The password account must keep its password");
+        assertNull(stored.getValue().getPremiumUuid(),
+                "The password account must not be converted to premium");
+    }
+
+    @Test
     void reconcileVerifiedPremiumProfile_storedPremiumIdentityMismatchShouldFailClosed() throws Exception {
         assertTrue(manager.initialize().join(), "Database should initialize");
 
@@ -547,6 +601,164 @@ class DatabaseManagerTest {
         assertTrue(dataSource.isClosed(), "HikariDataSource should be closed on shutdown");
     }
 
+    @Test
+    void savePlayer_withoutAuthorizationInvalidationKeepsAuthorizedSession() {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        AuthCache authCache = new AuthCache(
+                new AuthCache.AuthCacheConfig(60, 100, 100, 100, 5, 5, 0, 60),
+                mock(Settings.class), messages);
+        try {
+            manager.setAuthCacheReference(authCache);
+            RegisteredPlayer player = player(
+                    "AuthorizedWriter",
+                    "$2a$10$offlinehashvalueofflinehashvalueofflinehashval",
+                    null);
+            save(player);
+            UUID uuid = UUID.fromString(player.getUuid());
+            authCache.addAuthorizedPlayer(
+                    uuid, CachedAuthUser.fromRegisteredPlayer(player, false));
+
+            manager.savePlayerKeepingSession(player).join();
+
+            assertTrue(authCache.isPlayerAuthorized(uuid, "127.0.0.1"),
+                    "A TOTP-only save must keep the current authorization entry");
+
+            manager.savePlayer(player).join();
+
+            assertFalse(authCache.isPlayerAuthorized(uuid, "127.0.0.1"),
+                    "The default save contract must keep invalidating authorization");
+        } finally {
+            authCache.shutdown();
+        }
+    }
+
+    @Test
+    void updateLoginData_preservesHashChangedAfterTheRowWasCached() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        save(player("LoginDataStale",
+                "$2a$10$offlinehashvalueofflinehashvalueofflinehashval", null));
+        RegisteredPlayer cached = manager.findPlayerByNickname("LoginDataStale").join().getValue();
+        assertNotNull(cached, "The fixture row must be present");
+
+        String changedHash = "$2a$10$changedhashvaluechangedhashvaluechangedhashva";
+        setRawColumn("LoginDataStale", "HASH", changedHash);
+        cached.updateLoginData("192.0.2.99");
+
+        DatabaseManager.DbResult<Boolean> result = manager.updateLoginData(cached).join();
+
+        assertFalse(result.isDatabaseError());
+        assertEquals(Boolean.TRUE, result.getValue());
+        assertEquals(changedHash, rawColumn("LoginDataStale", "HASH"),
+                "A targeted login update must not overwrite a concurrently changed password");
+        assertEquals("192.0.2.99", rawColumn("LoginDataStale", "LOGINIP"));
+    }
+
+    @Test
+    void updateLoginData_doesNotReinsertDeletedRow() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        save(player("DeletedLoginData",
+                "$2a$10$offlinehashvalueofflinehashvalueofflinehashval", null));
+        RegisteredPlayer cached = manager.findPlayerByNickname("DeletedLoginData").join().getValue();
+        assertNotNull(cached, "The fixture row must be present");
+        assertTrue(manager.deletePlayer("DeletedLoginData").join().getValue(),
+                "The fixture deletion must succeed");
+        cached.updateLoginData("198.51.100.7");
+
+        DatabaseManager.DbResult<Boolean> result = manager.updateLoginData(cached).join();
+
+        assertFalse(result.isDatabaseError());
+        assertEquals(Boolean.FALSE, result.getValue(),
+                "A missing AUTH row must be reported instead of being re-inserted");
+        assertNull(rawColumn("DeletedLoginData", "LOWERCASENICKNAME"),
+                "The login update must never resurrect a deleted account");
+    }
+
+    @Test
+    void markNicknameConflict_persistsFlagWithoutRewritingChangedHash() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        save(player("ConflictStale", "$2a$10$offlinehashvalueofflinehashvalueofflinehashval", null));
+        RegisteredPlayer cached = manager.findPlayerByNickname("ConflictStale").join().getValue();
+        assertNotNull(cached, "The fixture row must be present");
+        String changedHash = "$2a$10$changedhashvaluechangedhashvaluechangedhashva";
+        setRawColumn("ConflictStale", "HASH", changedHash);
+        cached.setConflictMode(true);
+        cached.setConflictTimestamp(1_700_000_000_000L);
+
+        DatabaseManager.DbResult<Boolean> result = manager.markNicknameConflict(cached).join();
+
+        assertFalse(result.isDatabaseError());
+        assertEquals(Boolean.TRUE, result.getValue());
+        assertEquals(changedHash, rawColumn("ConflictStale", "HASH"),
+                "Marking a conflict must not overwrite a concurrently changed password");
+        assertTrue(rawColumn("ConflictStale", "CONFLICT_MODE").equalsIgnoreCase("true"),
+                "The conflict flag must be persisted");
+    }
+
+    @Test
+    void markNicknameConflict_doesNotReinsertDeletedRow() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        save(player("DeletedConflict", "$2a$10$offlinehashvalueofflinehashvalueofflinehashval", null));
+        RegisteredPlayer cached = manager.findPlayerByNickname("DeletedConflict").join().getValue();
+        assertNotNull(cached, "The fixture row must be present");
+        assertTrue(manager.deletePlayer("DeletedConflict").join().getValue(),
+                "The fixture deletion must succeed");
+        cached.setConflictMode(true);
+
+        DatabaseManager.DbResult<Boolean> result = manager.markNicknameConflict(cached).join();
+
+        assertFalse(result.isDatabaseError());
+        assertEquals(Boolean.FALSE, result.getValue(),
+                "A missing AUTH row must be reported instead of being re-inserted");
+        assertNull(rawColumn("DeletedConflict", "LOWERCASENICKNAME"),
+                "Marking a conflict must never resurrect a deleted account");
+    }
+
+    private void injectJdbcAuthDao(JdbcAuthDao jdbcAuthDao) {
+        manager.setConnectedForTesting(true);
+        manager.setJdbcAuthDaoForTesting(jdbcAuthDao);
+    }
+
+    private void injectPremiumUuidDao(PremiumUuidDao premiumUuidDao) {
+        manager.setConnectedForTesting(true);
+        manager.setPremiumUuidDaoForTesting(premiumUuidDao);
+    }
+
+    private void bindAuthInsert(PreparedStatement statement, String nickname, String hash,
+                                String premiumUuid, UUID backendUuid) throws SQLException {
+        statement.setString(1, nickname.toLowerCase(Locale.ROOT));
+        statement.setString(2, nickname);
+        statement.setString(3, hash);
+        statement.setString(4, "127.0.0.1");
+        statement.setString(5, "127.0.0.1");
+        statement.setString(6, backendUuid.toString());
+        statement.setLong(7, System.currentTimeMillis());
+        statement.setLong(8, System.currentTimeMillis());
+        statement.setString(9, premiumUuid);
+        statement.setString(10, null);
+        statement.setLong(11, 0L);
+    }
+
+    private void setRawColumn(String nickname, String column, String value) throws Exception {
+        try (Connection connection = DriverManager.getConnection(manager.getConfig().getJdbcUrl());
+             PreparedStatement statement = connection.prepareStatement(
+                     "UPDATE AUTH SET " + column + " = ? WHERE LOWERCASENICKNAME = ?")) {
+            statement.setString(1, value);
+            statement.setString(2, nickname.toLowerCase(Locale.ROOT));
+            statement.executeUpdate();
+        }
+    }
+
+    private String rawColumn(String nickname, String column) throws Exception {
+        try (Connection connection = DriverManager.getConnection(manager.getConfig().getJdbcUrl());
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT " + column + " FROM AUTH WHERE LOWERCASENICKNAME = ?")) {
+            statement.setString(1, nickname.toLowerCase(Locale.ROOT));
+            try (ResultSet resultSet = statement.executeQuery()) {
+                return resultSet.next() ? resultSet.getString(1) : null;
+            }
+        }
+    }
+
     private RegisteredPlayer player(String nickname, String hash, String premiumUuid) {
         RegisteredPlayer player = new RegisteredPlayer(
                 nickname,
@@ -574,17 +786,7 @@ class DatabaseManagerTest {
              PreparedStatement statement = connection.prepareStatement(
                       "INSERT INTO AUTH (LOWERCASENICKNAME, NICKNAME, HASH, IP, LOGINIP, UUID, REGDATE, LOGINDATE, PREMIUMUUID, TOTPTOKEN, ISSUEDTIME) "
                               + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
-            statement.setString(1, nickname.toLowerCase(Locale.ROOT));
-            statement.setString(2, nickname);
-            statement.setString(3, hash);
-            statement.setString(4, "127.0.0.1");
-            statement.setString(5, "127.0.0.1");
-            statement.setString(6, backendUuid.toString());
-            statement.setLong(7, System.currentTimeMillis());
-            statement.setLong(8, System.currentTimeMillis());
-            statement.setString(9, premiumUuid);
-            statement.setString(10, null);
-            statement.setLong(11, 0L);
+            bindAuthInsert(statement, nickname, hash, premiumUuid, backendUuid);
             statement.executeUpdate();
         }
     }
@@ -605,18 +807,8 @@ class DatabaseManagerTest {
         try (Connection connection = DriverManager.getConnection(manager.getConfig().getJdbcUrl());
              PreparedStatement statement = connection.prepareStatement(
                      "INSERT INTO AUTH (LOWERCASENICKNAME, NICKNAME, HASH, IP, LOGINIP, UUID, REGDATE, LOGINDATE, PREMIUMUUID, TOTPTOKEN, ISSUEDTIME, CONFLICT_MODE, CONFLICT_TIMESTAMP, ORIGINAL_NICKNAME) "
-                             + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
-            statement.setString(1, nickname.toLowerCase(Locale.ROOT));
-            statement.setString(2, nickname);
-            statement.setString(3, hash);
-            statement.setString(4, "127.0.0.1");
-            statement.setString(5, "127.0.0.1");
-            statement.setString(6, UUID.randomUUID().toString());
-            statement.setLong(7, System.currentTimeMillis());
-            statement.setLong(8, System.currentTimeMillis());
-            statement.setString(9, premiumUuid);
-            statement.setString(10, null);
-            statement.setLong(11, 0L);
+                              + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+            bindAuthInsert(statement, nickname, hash, premiumUuid, UUID.randomUUID());
             statement.setBoolean(12, conflictMode);
             statement.setLong(13, conflictTimestamp);
             statement.setString(14, originalNickname);
