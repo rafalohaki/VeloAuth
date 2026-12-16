@@ -300,7 +300,7 @@ if sbom_path:
         ("com.google.guava", "guava", "33.7.2-jre"),
         ("io.netty", "netty-codec-base", "4.2.21.Final"),
         ("com.mysql", "mysql-connector-j", "26.10.0"),
-        ("org.postgresql", "postgresql", "42.7.14"),
+        ("org.postgresql", "postgresql", "42.7.15"),
         ("com.h2database", "h2", "2.5.252"),
         ("org.xerial", "sqlite-jdbc", "3.54.1.0"),
     }
