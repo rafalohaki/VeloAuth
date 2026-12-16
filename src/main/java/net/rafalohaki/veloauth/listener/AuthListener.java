@@ -759,11 +759,8 @@ public class AuthListener {
 
         event.setResult(ServerPreConnectEvent.ServerResult.denied());
         connectionLifecycleRegistry.runIfCurrent(operation, () -> {
-            player.sendMessage(Component.text()
-                    .content("❌ ")
-                    .color(NamedTextColor.RED)
-                    .append(playerMessage(player, settings, messages, "auth.must_login", NamedTextColor.RED))
-                    .build());
+            player.sendMessage(playerMessage(
+                    player, settings, messages, "auth.must_login", NamedTextColor.RED));
 
             if (!checks.uuidMatches()) {
                 authCache.removeAuthorizedPlayer(player.getUniqueId());

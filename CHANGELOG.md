@@ -4,7 +4,7 @@ All notable user-visible changes to VeloAuth are documented in this file.
 
 ## [Unreleased]
 
-## [1.6.4] - 2026-11-29
+## [1.6.4] - 2026-12-16
 
 ### Added
 
@@ -34,7 +34,7 @@ All notable user-visible changes to VeloAuth are documented in this file.
 
 ### Changed
 
-- The bundled MySQL driver is now Connector/J 26.10.0.
+- The bundled MySQL driver is now Connector/J 26.10.0 and PostgreSQL JDBC is 42.7.15.
 
 - A nickname is classified as offline only by Mojang or Minecraft Services. When both are
   unreachable, a mirror can still report an account as premium; that answer only sends the
@@ -90,6 +90,8 @@ All notable user-visible changes to VeloAuth are documented in this file.
   instead of repeating every 5 seconds per waiting player.
 - An embedded limbo that fails to bind its port is closed again instead of leaving its
   listener and event loops behind.
+- Blocking an unauthenticated backend connection no longer prepends a hardcoded red `❌ ` before
+  `auth.must_login`, avoiding duplicate markers and respecting custom locale colors (#101).
 
 ### Upgrade notes
 

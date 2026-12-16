@@ -1026,6 +1026,30 @@ class AuthListenerTest {
     }
 
     @Test
+    void onServerPreConnect_unauthorizedBackendAccess_sendsMustLoginWithoutDuplicateMarker() {
+        UUID playerUuid = UUID.randomUUID();
+        Player player = player(playerUuid, "UnauthPlayer", "192.0.2.82");
+        when(player.isOnlineMode()).thenReturn(false);
+        when(player.isActive()).thenReturn(true);
+        when(authCache.isPlayerAuthorized(playerUuid, "192.0.2.82")).thenReturn(false);
+
+        RegisteredServer authServer = server("auth", 25565);
+        RegisteredServer backendServer = server("backend", 25566);
+        activateConnection(player);
+
+        ServerPreConnectEvent event = new ServerPreConnectEvent(player, backendServer, authServer);
+        EventTask task = authListener.onServerPreConnect(event);
+
+        assertNotNull(task);
+        await(task);
+        assertFalse(event.getResult().isAllowed(), "Unauthorized backend connection must be denied");
+
+        ArgumentCaptor<Component> messageCaptor = ArgumentCaptor.forClass(Component.class);
+        verify(player).sendMessage(messageCaptor.capture());
+        assertEquals("❌ You must log in to auth!", PLAIN_TEXT.serialize(messageCaptor.getValue()));
+    }
+
+    @Test
     void onServerConnected_databaseLookupFails_sendsGenericPromptFallback() throws Exception {
         UUID playerUuid = UUID.randomUUID();
         Player player = player(playerUuid, "FallbackPlayer", "192.0.2.81");
