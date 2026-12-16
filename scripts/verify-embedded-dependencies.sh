@@ -8,12 +8,12 @@ EXPECTED_VIAVERSION_SHA256="baae1443e63fb34b8b64ecd3c74277d5fda8ffd98562c1604523
 NBT_SERIALIZER_VERSION="0.2.1"
 EXPECTED_NBT_SERIALIZER_SHA256="0f0c1fcb3587ab767408fe642fcace12ef321b278ebcab2d685aeb553f282c64"
 
-if command -v mvnd >/dev/null 2>&1; then
+if [[ -x "${PROJECT_DIR}/mvnw" ]]; then
+  MAVEN=("${PROJECT_DIR}/mvnw" -B)
+elif command -v mvnd >/dev/null 2>&1; then
   MAVEN=(mvnd)
-elif [[ -x "${PROJECT_DIR}/mvnw" ]]; then
-  MAVEN=("${PROJECT_DIR}/mvnw")
 elif command -v mvn >/dev/null 2>&1; then
-  MAVEN=(mvn)
+  MAVEN=(mvn -B)
 else
   echo "Maven, mvnd or ./mvnw is required" >&2
   exit 1
@@ -42,15 +42,29 @@ if [[ "${CONFIGURED_VIAVERSION_SHA256}" != "${EXPECTED_VIAVERSION_SHA256}" ]]; t
   exit 1
 fi
 
-"${MAVEN[@]}" -q -f "${PROJECT_DIR}/pom.xml" dependency:get \
-  -Dartifact="org.geysermc.mcprotocollib:protocol:${MCPROTOCOLLIB_VERSION}" \
-  -Dtransitive=false
-"${MAVEN[@]}" -q -f "${PROJECT_DIR}/pom.xml" dependency:get \
-  -Dartifact="com.viaversion:viaversion-common:${VIAVERSION_DEPENDENCY_VERSION}" \
-  -Dtransitive=false
-"${MAVEN[@]}" -q -f "${PROJECT_DIR}/pom.xml" dependency:get \
-  -Dartifact="org.geysermc.mcprotocollib:text-serializer-nbt:${NBT_SERIALIZER_VERSION}" \
-  -Dtransitive=false
+download_artifact() {
+  local artifact="$1"
+  local attempt
+  local extra_flags=()
+  for attempt in 1 2 3; do
+    if "${MAVEN[@]}" -q -f "${PROJECT_DIR}/pom.xml" dependency:get \
+      -Dartifact="${artifact}" \
+      -Dtransitive=false \
+      "${extra_flags[@]+"${extra_flags[@]}"}"; then
+      return 0
+    fi
+    if [[ "${attempt}" -lt 3 ]]; then
+      echo "Retrying dependency:get for ${artifact} (attempt $((attempt + 1))/3)..." >&2
+      extra_flags=(-U)
+      sleep 5
+    fi
+  done
+  return 1
+}
+
+download_artifact "org.geysermc.mcprotocollib:protocol:${MCPROTOCOLLIB_VERSION}"
+download_artifact "com.viaversion:viaversion-common:${VIAVERSION_DEPENDENCY_VERSION}"
+download_artifact "org.geysermc.mcprotocollib:text-serializer-nbt:${NBT_SERIALIZER_VERSION}"
 
 MCPROTOCOLLIB_JAR="$(find \
   "${LOCAL_REPOSITORY}/org/geysermc/mcprotocollib/protocol" \
