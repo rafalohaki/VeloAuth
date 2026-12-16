@@ -165,7 +165,7 @@ public class RegisteredPlayer {
      * @param nickname Nowy nickname
      */
     public void setNickname(String nickname) {
-        String validatedNickname = requireNickname(nickname);
+        String validatedNickname = ModelValidation.requireNonBlank(nickname, NICKNAME_EMPTY_ERROR);
         this.nickname = validatedNickname;
         this.lowercaseNickname = validatedNickname.toLowerCase(Locale.ROOT);
     }
@@ -186,6 +186,15 @@ public class RegisteredPlayer {
      */
     public String getHash() {
         return hash;
+    }
+
+    /**
+     * Whether a password protects this account, as opposed to a Mojang-verified premium account.
+     *
+     * @return true when a BCrypt hash is stored
+     */
+    public boolean hasPassword() {
+        return hash != null && !hash.isBlank();
     }
 
     /**
@@ -248,7 +257,7 @@ public class RegisteredPlayer {
      * @param uuid UUID gracza
      */
     public void setUuid(String uuid) {
-        this.uuid = requireUuid(uuid, UUID_INVALID_ERROR);
+        this.uuid = ModelValidation.requireValidUuid(uuid, UUID_INVALID_ERROR);
     }
 
 
@@ -303,7 +312,7 @@ public class RegisteredPlayer {
      * @param premiumUuid Premium UUID gracza
      */
     public void setPremiumUuid(String premiumUuid) {
-        this.premiumUuid = normalizeOptionalUuid(premiumUuid, PREMIUM_UUID_INVALID_ERROR);
+        this.premiumUuid = ModelValidation.normalizeOptionalUuid(premiumUuid, PREMIUM_UUID_INVALID_ERROR);
     }
 
     /**
@@ -457,27 +466,6 @@ public class RegisteredPlayer {
                 nickname, lowercaseNickname, redactValue(uuid),
                 regDate, loginDate, hash != null && !hash.isBlank(),
                 premiumUuid != null, preserveUuid, conflictMode);
-    }
-
-    private static String requireNickname(String nickname) {
-        if (nickname == null || nickname.isBlank()) {
-            throw new IllegalArgumentException(NICKNAME_EMPTY_ERROR);
-        }
-        return nickname;
-    }
-
-    private static String requireUuid(String uuid, String errorMessage) {
-        if (UuidUtils.parseUuidSafely(uuid) == null) {
-            throw new IllegalArgumentException(errorMessage);
-        }
-        return uuid;
-    }
-
-    private static String normalizeOptionalUuid(String uuid, String errorMessage) {
-        if (uuid == null || uuid.isBlank()) {
-            return null;
-        }
-        return requireUuid(uuid, errorMessage);
     }
 
     private static String normalizeOptionalHash(String hash) {

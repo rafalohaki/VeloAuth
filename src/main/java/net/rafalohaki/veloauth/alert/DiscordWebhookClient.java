@@ -8,6 +8,7 @@ import org.slf4j.MarkerFactory;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -16,10 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
-/**
- * Discord webhook client for sending alerts.
- * Thread-safe implementation using Java 11 HttpClient.
- */
+/** Discord webhook client for sending alerts; thread-safe, backed by Java's HttpClient. */
 public class DiscordWebhookClient {
 
     private static final Logger logger = LoggerFactory.getLogger(DiscordWebhookClient.class);
@@ -62,16 +60,51 @@ public class DiscordWebhookClient {
      * @return true if valid Discord webhook URL
      */
     private static boolean isValidDiscordWebhookUrl(String url) {
-        if (!url.startsWith(DISCORD_WEBHOOK_URL_PREFIX) &&
-            !url.startsWith("https://discordapp.com/api/webhooks/")) {
+        if (!hasDiscordWebhookPrefix(url)) {
+            return false;
+        }
+        // A trailing newline/space passes the prefix and segment checks but makes URI.create
+        // throw; reject whitespace here rather than letting the token reach an exception message.
+        if (containsWhitespace(url)) {
             return false;
         }
         // Validate that URL contains webhook ID and token segments after the prefix
-        String path = url.startsWith(DISCORD_WEBHOOK_URL_PREFIX)
+        String path = webhookPath(url);
+        if (!hasWebhookSegments(path)) {
+            return false;
+        }
+        // Reject characters URI.create would throw on. URISyntaxException embeds the full
+        // URL — including the webhook token — so it must never escape this method.
+        return hasValidHttpsUri(url);
+    }
+
+    private static boolean hasDiscordWebhookPrefix(String url) {
+        return url.startsWith(DISCORD_WEBHOOK_URL_PREFIX)
+                || url.startsWith("https://discordapp.com/api/webhooks/");
+    }
+
+    private static boolean containsWhitespace(String url) {
+        return url.chars().anyMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c));
+    }
+
+    private static String webhookPath(String url) {
+        return url.startsWith(DISCORD_WEBHOOK_URL_PREFIX)
                 ? url.substring(DISCORD_WEBHOOK_URL_PREFIX.length())
                 : url.substring("https://discordapp.com/api/webhooks/".length());
+    }
+
+    private static boolean hasWebhookSegments(String path) {
         String[] segments = path.split("/", -1);
         return segments.length >= 2 && !segments[0].isEmpty() && !segments[1].isEmpty();
+    }
+
+    private static boolean hasValidHttpsUri(String url) {
+        try {
+            URI uri = new URI(url);
+            return "https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null;
+        } catch (URISyntaxException _) {
+            return false;
+        }
     }
     
     /** @return fully masked webhook URL safe for logging */
@@ -123,38 +156,48 @@ public class DiscordWebhookClient {
      */
     private boolean sendPayload(Map<String, Object> payload) {
         try {
-            String jsonBody = JSON_MAPPER.toJson(payload);
-
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(webhookUrl))
-                    .header("Content-Type", "application/json")
-                    .timeout(REQUEST_TIMEOUT)
-                    .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
-                    .build();
-
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpRequest request = createRequest(payload);
+            HttpResponse<String> response = httpClient.send(
+                    request, HttpResponse.BodyHandlers.ofString());
             return handleHttpResponse(response);
-
         } catch (IOException e) {
-            if (logger.isWarnEnabled()) {
-                logger.warn(ALERT_MARKER, "Discord webhook IO error (webhook: {})",
-                        maskWebhookUrl(), e);
-            }
-            return false;
+            return logFailure(true, "Discord webhook IO error (webhook: {})", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            if (logger.isWarnEnabled()) {
-                logger.warn(ALERT_MARKER, "Discord webhook interrupted (webhook: {})",
-                        maskWebhookUrl(), e);
+            return logFailure(true, "Discord webhook interrupted (webhook: {})", e);
+        } catch (IllegalArgumentException e) {
+            // URI.create embeds the raw URL (and its token) in the exception message; log only
+            // the exception type and the masked URL, never the exception object.
+            if (logger.isErrorEnabled()) {
+                logger.error(ALERT_MARKER, "Discord webhook rejected ({}), webhook: {}",
+                        e.getClass().getSimpleName(), maskWebhookUrl());
             }
             return false;
         } catch (Exception e) {
             // SECURITY: Don't log exception with webhook URL in message
-            if (logger.isErrorEnabled()) {
-                logger.error(ALERT_MARKER, "Discord webhook unexpected error (webhook: {})", maskWebhookUrl(), e);
-            }
-            return false;
+            return logFailure(false, "Discord webhook unexpected error (webhook: {})", e);
         }
+    }
+
+    private boolean logFailure(boolean warn, String message, Exception failure) {
+        if (warn) {
+            if (logger.isWarnEnabled()) {
+                logger.warn(ALERT_MARKER, message, maskWebhookUrl(), failure);
+            }
+        } else if (logger.isErrorEnabled()) {
+            logger.error(ALERT_MARKER, message, maskWebhookUrl(), failure);
+        }
+        return false;
+    }
+
+    private HttpRequest createRequest(Map<String, Object> payload) {
+        String jsonBody = JSON_MAPPER.toJson(payload);
+        return HttpRequest.newBuilder()
+                .uri(URI.create(webhookUrl))
+                .header("Content-Type", "application/json")
+                .timeout(REQUEST_TIMEOUT)
+                .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
+                .build();
     }
 
     /**

@@ -63,7 +63,7 @@ class RuntimeIoTest {
     }
 
     @Test
-    void closeSafely_CloseFailures_ShouldBeContainedAndLogged() throws Exception {
+    void closeSafely_CloseFailures_ShouldBeContainedAndLogged() {
         Logger logger = mock(Logger.class);
         IOException checkedFailure = new IOException("checked close failure");
         LinkageError linkageFailure = new LinkageError("runtime close failure");

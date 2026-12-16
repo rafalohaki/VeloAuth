@@ -56,7 +56,7 @@ public final class FloodgateDetector {
         try {
             return Boolean.TRUE.equals(context.methods().isFloodgatePlayer()
                     .invoke(context.instance(), playerId));
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError _) {
             return false;
         }
     }
@@ -92,8 +92,9 @@ public final class FloodgateDetector {
                     return true;
                 }
             }
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError _) {
             // Optional integration: any API mismatch falls back to the standard auth flow.
+            return false;
         }
         return false;
     }
@@ -112,7 +113,7 @@ public final class FloodgateDetector {
         try {
             Object prefix = context.methods().getPlayerPrefix().invoke(context.instance());
             return prefix instanceof String value ? Optional.of(value) : Optional.empty();
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError _) {
             return Optional.empty();
         }
     }
@@ -130,7 +131,7 @@ public final class FloodgateDetector {
         try {
             Object candidate = player.getClass().getMethod(methodName).invoke(player);
             return candidate instanceof String value && value.equalsIgnoreCase(username);
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError _) {
             return false;
         }
     }
@@ -144,7 +145,7 @@ public final class FloodgateDetector {
         try {
             Object instance = methods.getInstance().invoke(null);
             return instance != null ? new ApiContext(methods, instance) : null;
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError _) {
             return null;
         }
     }
@@ -165,10 +166,10 @@ public final class FloodgateDetector {
             );
             API_METHODS.compareAndSet(null, discovered);
             return API_METHODS.get();
-        } catch (ClassNotFoundException e) {
+        } catch (ClassNotFoundException _) {
             apiClassMissing = true;
             return null;
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError _) {
             return null;
         }
     }

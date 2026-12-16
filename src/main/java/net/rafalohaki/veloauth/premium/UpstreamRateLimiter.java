@@ -156,7 +156,7 @@ final class UpstreamRateLimiter {
         try {
             TimeUnit.NANOSECONDS.sleep(nanos);
             return true;
-        } catch (InterruptedException e) {
+        } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
             return false;
         }

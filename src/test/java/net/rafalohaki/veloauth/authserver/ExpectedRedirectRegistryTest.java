@@ -83,8 +83,10 @@ class ExpectedRedirectRegistryTest {
     void expect_InvalidUsername_ShouldRejectWithoutConsumingCapacity() {
         ExpectedRedirectRegistry registry = registry(1, NOW);
 
+        UUID uuid = UUID.randomUUID();
+        String invalidUsername = "invalid name".repeat(2);
         assertThrows(IllegalArgumentException.class,
-                () -> registry.expect(UUID.randomUUID(), "invalid name".repeat(2)));
+                () -> registry.expect(uuid, invalidUsername));
         registry.expect(UUID.randomUUID(), "Valid");
         assertEquals(1, registry.size());
     }

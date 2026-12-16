@@ -297,7 +297,7 @@ public class PremiumResolverAlertService implements AutoCloseable {
             if (!scheduler.awaitTermination(5, TimeUnit.SECONDS)) {
                 scheduler.shutdownNow();
             }
-        } catch (InterruptedException e) {
+        } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
             scheduler.shutdownNow();
         }

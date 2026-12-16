@@ -93,7 +93,7 @@ class DatabaseHealthCheck {
                 if (!healthCheckExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
                     healthCheckExecutor.shutdownNow();
                 }
-            } catch (InterruptedException e) {
+            } catch (InterruptedException _) {
                 healthCheckExecutor.shutdownNow();
                 Thread.currentThread().interrupt();
             }

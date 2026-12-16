@@ -285,6 +285,10 @@ List<String> names = markets.stream()
 - Constructor validation: `IllegalArgumentException` for null/empty required args
 - Sensitive details: never expose to players; log internally, show generic message
 
+- Unused exception variable: unnamed pattern `catch (IOException _)`, never a named placeholder
+- A catch block that deliberately drops the exception carries a comment explaining why; PMD's
+  `EmptyCatchBlock` accepts comment-only blocks for exactly this case, so no `@SuppressWarnings`
+
 ```java
 // ✅ VeloAuthException with factory methods
 public class VeloAuthException extends RuntimeException {

@@ -14,6 +14,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.slf4j.Logger;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.never;
@@ -107,8 +108,8 @@ class DatabaseErrorHandlerTest {
         verify(logger).error(any(org.slf4j.Marker.class),
                 eq("[DATABASE ERROR] {} failed for {}: {}"),
                 opCaptor.capture(), idCaptor.capture(), msgCaptor.capture());
-        assertTrue(opCaptor.getValue().equals(OPERATION));
-        assertTrue(idCaptor.getValue().equals("alice"));
+        assertEquals(OPERATION, opCaptor.getValue());
+        assertEquals("alice", idCaptor.getValue());
         assertTrue(msgCaptor.getValue().contains("connection refused"));
     }
 

@@ -97,11 +97,11 @@ class AuthenticationFlowIntegrationTest {
     private java.nio.file.Path createTempDirectory() {
         try {
             return java.nio.file.Files.createTempDirectory("veloauth-it-config");
-        } catch (java.io.IOException e) {
+        } catch (java.io.IOException _) {
             java.nio.file.Path fallback = java.nio.file.Paths.get("target", "veloauth-it-config");
             try {
                 java.nio.file.Files.createDirectories(fallback);
-            } catch (java.io.IOException ignored) {
+            } catch (java.io.IOException _) {
                 // Fallback directory creation failed, test will use non-existent path
             }
             return fallback;

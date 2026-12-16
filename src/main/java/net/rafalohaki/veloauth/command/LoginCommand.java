@@ -77,69 +77,99 @@ class LoginCommand implements SimpleCommand {
                 return;
             }
 
-            // Short-circuit only when BOTH authorization and an active session are valid.
-            // If authorized but the session has expired (TTL timeout or IP/nickname eviction),
-            // fall through to the password check — the player has reached the auth server and
-            // must re-authenticate. This closes the pre-1.3.3 deadlock where /login replied
-            // "already logged in" while ServerPreConnectEvent blocked the backend transfer.
-            String playerIp = PlayerAddressUtils.getPlayerIp(player);
-            if (ctx.authCache().isPlayerAuthorized(player.getUniqueId(), playerIp)
-                    && ctx.authCache().hasActiveSession(player.getUniqueId(), authContext.username(), playerIp)) {
-                ctx.runIfConnectionCurrent(authContext.connectionOperation(),
-                        () -> player.sendMessage(ctx.playerComponent(
-                                player, "auth.login.already_logged_in", NamedTextColor.YELLOW)));
+            if (alreadyLoggedIn(player, authContext)) {
                 return;
             }
 
-            if (authContext.registeredPlayer() == null) {
-                ctx.runIfConnectionCurrent(authContext.connectionOperation(),
-                        () -> player.sendMessage(ctx.playerComponent(
-                                player, "auth.login.not_registered", NamedTextColor.RED)));
-                return;
-            }
-            String hash = authContext.registeredPlayer().getHash();
-            if (hash == null || hash.isBlank()) {
-                ctx.runIfConnectionCurrent(authContext.connectionOperation(),
-                        () -> player.sendMessage(ctx.playerComponent(
-                                player, "auth.login.not_registered", NamedTextColor.RED)));
+            String hash = authenticatedHashOrNull(player, authContext);
+            if (hash == null) {
                 return;
             }
 
-            BCrypt.Result result = BCrypt.verifyer().verify(password.toCharArray(), hash);
-
-            if (!ctx.isConnectionCurrent(authContext.connectionOperation())) {
-                return;
-            }
-
-            if (result.verified) {
-                handleSuccessfulLogin(authContext);
-            } else {
-                handleFailedLogin(authContext);
-            }
+            handlePasswordCheck(playerAddress, password, hash, authContext);
         } finally {
             ctx.releaseCommandLock(operation.playerId(), operation);
         }
     }
 
-    private void handleSuccessfulLogin(AuthenticationContext authContext) {
-        try {
-            authContext.registeredPlayer().updateLoginData(PlayerAddressUtils.getPlayerIp(authContext.player()));
-            var saveResult = ctx.databaseManager().savePlayer(authContext.registeredPlayer()).join();
+    /**
+     * Short-circuits only when BOTH authorization and an active session are valid.
+     * If authorized but the session has expired (TTL timeout or IP/nickname eviction),
+     * the login flow falls through to the password check — the player has reached the auth
+     * server and must re-authenticate. This closes the pre-1.3.3 deadlock where /login
+     * replied "already logged in" while ServerPreConnectEvent blocked the backend transfer.
+     */
+    private boolean alreadyLoggedIn(Player player, AuthenticationContext authContext) {
+        String playerIp = PlayerAddressUtils.getPlayerIp(player);
+        if (!ctx.authCache().isPlayerAuthorized(player.getUniqueId(), playerIp)
+                || !ctx.authCache().hasActiveSession(player.getUniqueId(), authContext.username(), playerIp)) {
+            return false;
+        }
+        ctx.runIfConnectionCurrent(authContext.connectionOperation(),
+                () -> player.sendMessage(ctx.playerComponent(
+                        player, "auth.login.already_logged_in", NamedTextColor.YELLOW)));
+        return true;
+    }
 
+    private String authenticatedHashOrNull(Player player, AuthenticationContext authContext) {
+        if (authContext.registeredPlayer() == null) {
+            sendNotRegistered(player, authContext);
+            return null;
+        }
+        String hash = authContext.registeredPlayer().getHash();
+        if (hash == null || hash.isBlank()) {
+            sendNotRegistered(player, authContext);
+            return null;
+        }
+        return hash;
+    }
+
+    private void sendNotRegistered(Player player, AuthenticationContext authContext) {
+        ctx.runIfConnectionCurrent(authContext.connectionOperation(),
+                () -> player.sendMessage(ctx.playerComponent(
+                        player, "auth.login.not_registered", NamedTextColor.RED)));
+    }
+
+    private void handlePasswordCheck(
+            InetAddress playerAddress, String password, String hash,
+            AuthenticationContext authContext) {
+        BCrypt.Result result = BCrypt.verifyer().verify(password.toCharArray(), hash);
+
+        if (!result.verified) {
+            // Account the guess before the currency check: a client can close the socket
+            // while BCrypt runs, and skipping the counters here would grant it unlimited
+            // unthrottled guesses. Only the user-visible effects stay connection-bound.
+            boolean blocked = SecurityUtils.registerFailedLogin(
+                    authContext.playerAddress(), authContext.username(), ctx.authCache());
+            if (playerAddress != null) {
+                ctx.ipRateLimiter().incrementAttempts(playerAddress);
+            }
             if (!ctx.isConnectionCurrent(authContext.connectionOperation())) {
                 return;
             }
+            handleFailedLogin(authContext, blocked);
+            return;
+        }
 
-            if (ctx.handleDatabaseError(saveResult, authContext.username(), authContext.player(),
-                    "Failed to save login data for", authContext.connectionOperation())) {
+        if (!ctx.isConnectionCurrent(authContext.connectionOperation())) {
+            return;
+        }
+
+        handleSuccessfulLogin(authContext);
+    }
+
+    private void handleSuccessfulLogin(AuthenticationContext authContext) {
+        try {
+            // 2FA gate — if the account has a TOTP token AND the feature is currently enabled,
+            // park the player in a pending state instead of transferring to backend. The /2fa verify
+            // command completes the transfer once the player produces a valid code. Password-only
+            // knowledge must not rewrite LOGINIP/LOGINDATE on a TOTP account.
+            if (shouldRequireTotp(authContext.registeredPlayer())) {
+                parkForTotpVerify(authContext);
                 return;
             }
 
-            // 2FA gate — if the account has a TOTP token AND the feature is currently enabled,
-            // park the player in a pending state instead of transferring to backend. The /2fa verify
-            // command completes the transfer once the player produces a valid code.
-            if (shouldRequireTotp(authContext.registeredPlayer())) {
-                parkForTotpVerify(authContext);
+            if (!ctx.persistLoginData(authContext)) {
                 return;
             }
 
@@ -189,32 +219,31 @@ class LoginCommand implements SimpleCommand {
         });
     }
 
-    private void handleFailedLogin(AuthenticationContext authContext) {
-        ctx.runIfConnectionCurrent(authContext.connectionOperation(), () -> {
-            boolean blocked = SecurityUtils.registerFailedLogin(
-                    authContext.playerAddress(), authContext.username(), ctx.authCache());
-            InetAddress playerAddress = authContext.playerAddress();
-            if (playerAddress != null) {
-                ctx.ipRateLimiter().incrementAttempts(playerAddress);
-            }
+    private void handleFailedLogin(AuthenticationContext authContext, boolean blocked) {
+        if (blocked) {
+            reportFailedLogin(authContext, true, "security.brute_force.blocked",
+                    "brute-force-blocked", "Player {} blocked for brute force from IP {}");
+        } else {
+            reportFailedLogin(authContext, false, "auth.login.incorrect_password",
+                    "wrong-password", "Failed login attempt for player {} from IP {}");
+        }
+    }
 
+    private void reportFailedLogin(
+            AuthenticationContext authContext, boolean blocked, String messageKey,
+            String auditReason, String logMessage) {
+        ctx.runIfConnectionCurrent(authContext.connectionOperation(), () -> {
+            Player player = authContext.player();
+            player.sendMessage(ctx.playerComponent(player, messageKey, NamedTextColor.RED));
+            String playerIp = PlayerAddressUtils.getPlayerIp(player);
             if (blocked) {
-                authContext.player().sendMessage(ctx.playerComponent(
-                        authContext.player(), "security.brute_force.blocked", NamedTextColor.RED));
                 if (ctx.logger().isWarnEnabled()) {
-                    ctx.logger().warn("Player {} blocked for brute force from IP {}",
-                            authContext.username(), PlayerAddressUtils.getPlayerIp(authContext.player()));
+                    ctx.logger().warn(logMessage, authContext.username(), playerIp);
                 }
-                emitAudit(AuditEventType.LOGIN_FAIL, authContext, "brute-force-blocked");
-            } else {
-                authContext.player().sendMessage(ctx.playerComponent(
-                        authContext.player(), "auth.login.incorrect_password", NamedTextColor.RED));
-                if (ctx.logger().isDebugEnabled()) {
-                    ctx.logger().debug("Failed login attempt for player {} from IP {}",
-                            authContext.username(), PlayerAddressUtils.getPlayerIp(authContext.player()));
-                }
-                emitAudit(AuditEventType.LOGIN_FAIL, authContext, "wrong-password");
+            } else if (ctx.logger().isDebugEnabled()) {
+                ctx.logger().debug(logMessage, authContext.username(), playerIp);
             }
+            emitAudit(AuditEventType.LOGIN_FAIL, authContext, auditReason);
         });
     }
 

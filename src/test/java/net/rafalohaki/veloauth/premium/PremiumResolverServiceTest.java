@@ -498,7 +498,7 @@ class PremiumResolverServiceTest {
         for (Thread thread : threads) {
             try {
                 thread.join();
-            } catch (InterruptedException e) {
+            } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
             }
         }
@@ -541,9 +541,9 @@ class PremiumResolverServiceTest {
     }
 
     @Test
-    void selectBestResult_mojangUnknownAndMirrorOffline_returnsOfflineByQuorum() {
-        // Mojang silent, single mirror says OFFLINE → quorum-of-1 is enough (unanimous among
-        // enabled non-Mojang resolvers).
+    void selectBestResult_mojangUnknownAndMirrorOffline_returnsUnknownToDenyLogin() {
+        // Mojang silent, a single mirror says OFFLINE. A mirror's negative can be stale, so it
+        // must never classify a nickname as offline on its own.
         String username = "QuorumOfOneNick";
         PremiumResolver mojang = mockResolver("mojang",
                 PremiumResolution.unknown("mojang", "timeout"));
@@ -552,14 +552,14 @@ class PremiumResolverServiceTest {
 
         PremiumResolution result = serviceWith(List.of(mojang, ashcon)).resolve(username);
 
-        assertTrue(result.isOffline(),
-                "Mojang UNKNOWN + Ashcon OFFLINE (unanimous non-Mojang) → OFFLINE");
-        assertEquals("ashcon", result.source());
+        assertTrue(result.isUnknown(),
+                "Mojang UNKNOWN + Ashcon OFFLINE → UNKNOWN; the listener denies the login");
     }
 
     @Test
-    void selectBestResult_mojangUnknownAndMirrorsAllOffline_returnsOfflineByQuorum() {
-        // Mojang silent, BOTH mirrors say OFFLINE → unanimous quorum.
+    void selectBestResult_mojangRateLimitedAndMirrorsAllOffline_returnsUnknownToDenyLogin() {
+        // A saturated Mojang budget is attacker-reachable; every mirror agreeing OFFLINE is
+        // still no evidence that Mojang has no premium account under the nickname.
         String username = "QuorumOfTwoNick";
         PremiumResolver mojang = mockResolver("mojang",
                 PremiumResolution.unknown("mojang", "rate-limit"));
@@ -570,8 +570,8 @@ class PremiumResolverServiceTest {
 
         PremiumResolution result = serviceWith(List.of(mojang, ashcon, wpme)).resolve(username);
 
-        assertTrue(result.isOffline(),
-                "Mojang UNKNOWN + all mirrors OFFLINE → OFFLINE");
+        assertTrue(result.isUnknown(),
+                "Mojang UNKNOWN + all mirrors OFFLINE → UNKNOWN; the listener denies the login");
     }
 
     @Test
@@ -654,6 +654,24 @@ class PremiumResolverServiceTest {
 
         assertTrue(result.isOffline(),
                 "With Mojang disabled, unanimous non-Mojang OFFLINE must still resolve to OFFLINE");
+    }
+
+    @Test
+    void selectBestResult_firstPartyDisabledAndMirrorPremium_keepsTheHandshakeRouting() {
+        // Both first-party endpoints are disabled and a single mirror answers PREMIUM. The
+        // positive answer is kept so the player goes through the Mojang session handshake; the
+        // mirror alone never grants premium access.
+        String username = "MirrorOnlyNick";
+        UUID uuid = UUID.randomUUID();
+        PremiumResolver ashcon = mockResolver("ashcon",
+                PremiumResolution.premium(uuid, username, "ashcon"));
+
+        when(dao.saveOrUpdate(any(UUID.class), anyString())).thenReturn(true);
+        PremiumResolution result = serviceWith(List.of(ashcon)).resolve(username);
+
+        assertTrue(result.isPremium(),
+                "A mirror PREMIUM answer with both first-party endpoints disabled stays PREMIUM");
+        assertEquals(uuid, result.uuid());
     }
 
     @Test

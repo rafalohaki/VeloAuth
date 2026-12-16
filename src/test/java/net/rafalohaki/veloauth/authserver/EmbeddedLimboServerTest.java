@@ -14,9 +14,11 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.time.Duration;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import static net.rafalohaki.veloauth.authserver.MinecraftWireTestSupport.connect;
 import static net.rafalohaki.veloauth.authserver.MinecraftWireTestSupport.readFrame;
@@ -83,8 +85,8 @@ class EmbeddedLimboServerTest {
             position.payload().readDouble();
             assertEquals(64.0, position.payload().readDouble(),
                     "Minecraft 1.8 should retain its legacy in-world spawn height");
-            assertEquals(1, server.playersInGame());
-            assertEquals(0, server.invalidRedirects());
+            assertEquals(1, server.playersInGameCount());
+            assertEquals(0, server.invalidRedirectCount());
         }
     }
 
@@ -130,7 +132,7 @@ class EmbeddedLimboServerTest {
 
             assertThrows(EOFException.class, () -> readFrame(socket));
         }
-        assertEquals(1, server.timedOutConnections());
+        assertEquals(1, server.timedOutConnectionCount());
     }
 
     @Test
@@ -176,7 +178,7 @@ class EmbeddedLimboServerTest {
         try (Socket socket = connect(server.port())) {
             assertThrows(EOFException.class, () -> readFrame(socket));
         }
-        assertEquals(1, server.timedOutConnections());
+        assertEquals(1, server.timedOutConnectionCount());
     }
 
     @Test
@@ -191,8 +193,8 @@ class EmbeddedLimboServerTest {
             assertEquals(0x00, disconnect.packetId());
             assertTrue(readString(disconnect.payload()).contains("invalid redirect"));
         }
-        assertEquals(1, server.invalidRedirects());
-        assertEquals(0, server.playersInGame());
+        assertEquals(1, server.invalidRedirectCount());
+        assertEquals(0, server.playersInGameCount());
     }
 
     @Test
@@ -209,7 +211,7 @@ class EmbeddedLimboServerTest {
             assertEquals(0x00, response.packetId());
             assertTrue(json.contains("VeloAuth 1.8-26.3"));
             assertTrue(json.contains("\"protocol\":47"));
-            assertEquals(0, server.playersInGame());
+            assertEquals(0, server.playersInGameCount());
         }
     }
 
@@ -222,7 +224,7 @@ class EmbeddedLimboServerTest {
             sendLogin(socket, 769, "PlayerOne");
             assertThrows(EOFException.class, () -> readFrame(socket));
         }
-        assertEquals(0, server.playersInGame());
+        assertEquals(0, server.playersInGameCount());
     }
 
     @Test
@@ -230,12 +232,14 @@ class EmbeddedLimboServerTest {
         int port = availablePort();
         server = newServer(port);
         server.start();
+        Set<String> liveBeforeCollision = embeddedLimboThreadNames();
 
         EmbeddedLimboServer collision = newServer(port);
         IllegalStateException collisionFailure =
                 assertThrows(IllegalStateException.class, collision::start);
         assertTrue(collisionFailure.getMessage().contains("Failed to start embedded limbo"));
         assertTrue(collisionFailure.getCause().getMessage().contains("MCProtocolLib did not bind"));
+        assertEquals(liveBeforeCollision, embeddedLimboThreadNames());
         collision.close();
 
         server.close();
@@ -260,7 +264,7 @@ class EmbeddedLimboServerTest {
 
             assertThrows(IOException.class, () -> readFrame(socket));
         }
-        assertEquals(0, server.playersInGame());
+        assertEquals(0, server.playersInGameCount());
     }
 
     private static EmbeddedLimboServer newServer(int port) {
@@ -294,6 +298,13 @@ class EmbeddedLimboServerTest {
         channel.eventLoop().execute(() -> result.complete(
                 channel.pipeline().get(NetworkConstants.READ_TIMEOUT_NAME) != null));
         return result.get(2, TimeUnit.SECONDS);
+    }
+
+    private static Set<String> embeddedLimboThreadNames() {
+        return Thread.getAllStackTraces().keySet().stream()
+                .map(Thread::getName)
+                .filter(name -> name.startsWith("VeloAuth-EmbeddedLimbo-"))
+                .collect(Collectors.toSet());
     }
 
     private static int availablePort() throws Exception {

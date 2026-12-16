@@ -79,6 +79,25 @@ final class PlayerTransferState {
         return authReadyRetryCompletion;
     }
 
+    /** Claims the single backend connection slot for a current generation. */
+    boolean beginBackendConnection(ConnectionManager lifecycle) {
+        if (lifecycle.isStale(this) || !backendConnectionActive.compareAndSet(false, true)) {
+            return false;
+        }
+        if (lifecycle.isStale(this)) {
+            backendConnectionActive.set(false);
+            return false;
+        }
+        return true;
+    }
+
+    /** Releases the backend connection slot without resurrecting a retired generation. */
+    void endBackendConnection(ConnectionManager lifecycle) {
+        if (!lifecycle.isStale(this)) {
+            backendConnectionActive.set(false);
+        }
+    }
+
     void cancelTasks() {
         timeoutRetryActive.set(false);
         ScheduledTaskRegistry.cancel(pendingTransfer);

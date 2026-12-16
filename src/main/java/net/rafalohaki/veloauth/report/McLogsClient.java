@@ -71,7 +71,7 @@ final class McLogsClient {
             return parseResponse(response.body());
         } catch (IOException e) {
             return UploadResult.fail("Network error: " + e.getMessage());
-        } catch (InterruptedException e) {
+        } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
             return UploadResult.fail("Upload interrupted");
         }

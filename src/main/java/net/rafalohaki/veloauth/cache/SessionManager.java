@@ -11,15 +11,9 @@ import java.time.Duration;
 import java.util.UUID;
 
 /**
- * Manages active player sessions with anti-hijacking protection.
- * <p>
- * Storage is Caffeine, configured with size + access-TTL. The legacy
- * {@code ConcurrentHashMap + ReentrantLock + manual LRU eviction} approach
- * was replaced because (a) Caffeine's W-TinyLFU evicts in O(1), and (b)
- * the only lock we actually need — the one that makes {@code endSession}
- * wait for an in-flight {@link #hasActiveSession} to finish — is now
- * enforced by Caffeine's per-node synchronization on {@code asMap().computeIfPresent}
- * vs {@code invalidate}.
+ * Active player sessions with anti-hijacking protection. Caffeine's per-key
+ * {@code asMap().computeIfPresent} synchronization makes {@code endSession} wait for an
+ * in-flight {@code hasActiveSession} on the same player.
  */
 class SessionManager {
 

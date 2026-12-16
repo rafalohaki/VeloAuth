@@ -58,7 +58,23 @@ final class BoundedNetworkServer extends NetworkServer {
     private volatile EventLoopGroup workerGroup;
     private volatile SocketAddress localAddress;
 
-    BoundedNetworkServer(
+    static BoundedNetworkServer create(
+            SocketAddress bindAddress,
+            Supplier<? extends MinecraftProtocol> protocolSupplier,
+            ProtocolRuntime protocolRuntime,
+            int maximumFrameBytes,
+            int backlog) {
+        if (maximumFrameBytes <= 0) {
+            throw new IllegalArgumentException("maximumFrameBytes must be positive");
+        }
+        if (backlog <= 0) {
+            throw new IllegalArgumentException("backlog must be positive");
+        }
+        return new BoundedNetworkServer(
+                bindAddress, protocolSupplier, protocolRuntime, maximumFrameBytes, backlog);
+    }
+
+    private BoundedNetworkServer(
             SocketAddress bindAddress,
             Supplier<? extends MinecraftProtocol> protocolSupplier,
             ProtocolRuntime protocolRuntime,
@@ -67,12 +83,6 @@ final class BoundedNetworkServer extends NetworkServer {
         // Packet callbacks remain ordered on the owning Netty event loop. Embedded handlers do
         // bounded CPU only; they never perform database, filesystem or HTTP work.
         super(bindAddress, protocolSupplier, () -> Runnable::run);
-        if (maximumFrameBytes <= 0) {
-            throw new IllegalArgumentException("maximumFrameBytes must be positive");
-        }
-        if (backlog <= 0) {
-            throw new IllegalArgumentException("backlog must be positive");
-        }
         this.protocolRuntime = java.util.Objects.requireNonNull(protocolRuntime, "protocolRuntime");
         this.maximumFrameBytes = maximumFrameBytes;
         this.backlog = backlog;

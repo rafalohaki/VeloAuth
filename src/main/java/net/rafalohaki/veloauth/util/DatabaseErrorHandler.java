@@ -11,6 +11,9 @@ import org.slf4j.Logger;
 import org.slf4j.Marker;
 import org.slf4j.MarkerFactory;
 
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
 import static net.rafalohaki.veloauth.util.PlayerMessages.playerMessage;
 
 /**
@@ -49,28 +52,30 @@ public final class DatabaseErrorHandler {
     /** Handles a player DB error while delegating delivery to an owner-aware message fence. */
     public static boolean handleError(
             DbResult<?> result, Player player, String operation, Logger logger, Messages messages,
-            Settings settings, java.util.function.Consumer<Component> messageSender) {
-        if (!result.isDatabaseError()) {
-            return false;
-        }
-        return handleErrorCore(result, player.getUsername(), operation, logger,
-                () -> playerMessage(player, settings, messages, DEFAULT_ERROR_KEY,
-                        NamedTextColor.RED),
-                messageSender);
+            Settings settings, Consumer<Component> messageSender) {
+        return handleError(result, new DatabaseErrorContext(
+                player.getUsername(), operation, logger, messages, settings, player, messageSender));
     }
 
     /**
      * Handles an owner-fenced DB error using an identifier captured before asynchronous work,
      * so a connection retired meanwhile is never read on the success path.
      */
-    public static boolean handleError(
-            DbResult<?> result, String identifier, String operation, Logger logger,
-            Messages messages, Settings settings, Player player,
-            java.util.function.Consumer<Component> messageSender) {
-        return handleErrorCore(result, identifier, operation, logger,
-                () -> playerMessage(player, settings, messages, DEFAULT_ERROR_KEY,
-                        NamedTextColor.RED),
-                messageSender);
+    public static boolean handleError(DbResult<?> result, DatabaseErrorContext context) {
+        return handleErrorCore(result, context.identifier(), context.operation(), context.logger(),
+                () -> playerMessage(context.player(), context.settings(), context.messages(),
+                        DEFAULT_ERROR_KEY, NamedTextColor.RED),
+                context.messageSender());
+    }
+
+    /**
+     * Everything a player-scoped database error needs beyond the result itself: the identifier
+     * captured before asynchronous work, the operation label, the diagnostics, and the
+     * owner-fenced message sender.
+     */
+    public record DatabaseErrorContext(
+            String identifier, String operation, Logger logger, Messages messages,
+            Settings settings, Player player, Consumer<Component> messageSender) {
     }
 
     /**
@@ -116,8 +121,8 @@ public final class DatabaseErrorHandler {
      */
     private static boolean handleErrorCore(DbResult<?> result, String identifier, String operation,
                                            Logger logger,
-                                           java.util.function.Supplier<Component> errorMessage,
-                                           java.util.function.Consumer<Component> messageSender) {
+                                           Supplier<Component> errorMessage,
+                                           Consumer<Component> messageSender) {
         if (!result.isDatabaseError()) {
             return false;
         }

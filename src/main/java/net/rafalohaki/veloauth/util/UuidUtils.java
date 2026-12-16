@@ -28,7 +28,7 @@ public final class UuidUtils {
         }
         try {
             return UUID.fromString(uuidString);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException _) {
             return null;
         }
     }

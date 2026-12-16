@@ -9,10 +9,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
-/**
- * Abstract base class for premium resolvers using HTTP APIs.
- * Implements template method pattern to reduce code duplication.
- */
+/** Template for HTTP-backed premium resolvers: retries, rate budget and response mapping. */
 abstract class AbstractPremiumResolver implements PremiumResolver {
 
     private final Logger logger;
@@ -160,7 +157,7 @@ abstract class AbstractPremiumResolver implements PremiumResolver {
     protected UUID parseUuid(String uuidStr) {
         try {
             return UUID.fromString(uuidStr);
-        } catch (IllegalArgumentException ex) {
+        } catch (IllegalArgumentException _) {
             return null;
         }
     }

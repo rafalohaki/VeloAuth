@@ -54,6 +54,27 @@ class ReportRedactorTest {
     }
 
     @Test
+    void redactYaml_quotedKey_replaced() {
+        String input = "database:\n  \"password\": \"hunter2\"\n";
+
+        String result = ReportRedactor.redact(input);
+
+        assertTrue(result.contains("\"password\": \"<redacted>\""), () -> "Expected redacted quoted key, got: " + result);
+        assertFalse(result.contains("hunter2"), () -> "Secret leaked in: " + result);
+    }
+
+    @Test
+    void redactYaml_flowMappingSecret_replaced() {
+        String input = "database: { user: u, password: hunter2 }\n";
+
+        String result = ReportRedactor.redact(input);
+
+        assertTrue(result.contains("user: u"), () -> "Non-secret flow value was redacted: " + result);
+        assertTrue(result.contains("password: <redacted>"), () -> "Expected redacted flow value, got: " + result);
+        assertFalse(result.contains("hunter2"), () -> "Secret leaked in: " + result);
+    }
+
+    @Test
     void redactYaml_webhookUrl_replaced() {
         String input = "discord:\n  webhook-url: \"https://discord.com/api/webhooks/123/abc\"\n";
 
@@ -146,6 +167,28 @@ class ReportRedactorTest {
         assertFalse(result.contains("user:p@ss@"));
         assertFalse(result.contains("ss@db.example"));
         assertTrue(result.contains("postgresql://<redacted>@db.example:5432/veloauth"));
+    }
+
+    @Test
+    void redact_connectionUrlPasswordContainingSlash_redactsCompleteUserInfo() {
+        String input = "connection-url: \"postgresql://admin:S3cr3t/P@ss@db.example:5432/veloauth\"\n";
+
+        String result = ReportRedactor.redact(input);
+
+        assertFalse(result.contains("S3cr3t/P@ss"), () -> "URL credentials leaked in: " + result);
+        assertTrue(result.contains("postgresql://<redacted>@db.example:5432/veloauth"),
+                () -> "Expected redacted URL, got: " + result);
+    }
+
+    @Test
+    void redact_connectionUrlSingleQuoted_redactsCompleteUserInfo() {
+        String input = "connection-url: 'postgresql://admin:S3cr3t/P@ss@db.example:5432/veloauth'\n";
+
+        String result = ReportRedactor.redact(input);
+
+        assertFalse(result.contains("S3cr3t/P@ss"), () -> "URL credentials leaked in: " + result);
+        assertTrue(result.contains("'postgresql://<redacted>@db.example:5432/veloauth'"),
+                () -> "Expected redacted single-quoted URL, got: " + result);
     }
 
     @Test

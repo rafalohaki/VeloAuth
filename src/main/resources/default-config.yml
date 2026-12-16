@@ -136,6 +136,29 @@ connection:
   # first world. PlayerSettingsChangedEvent is not a world-readiness signal.
   # 0 disables the buffer; values above 30000 are rejected.
   auto-transfer-delay-ms: 1500
+  # Backend routing after authentication. Both keys need a full proxy restart
+  # and take a YAML boolean (true/false; yes, no, on and off count as well).
+  # Any other value, including an empty one, is rejected when the configuration
+  # is loaded, instead of silently restoring the default. A misspelled key is
+  # ignored with a warning.
+  # Global fallback: when nothing in the Velocity `try` list answers, VeloAuth tries
+  # every other registered server that is not the auth server, in Velocity's order.
+  # The default true keeps players online through an outage, but they can land on an
+  # unrelated server. With false no server outside `try` is tried; the server Velocity
+  # first picked for the player and the strict forced-host list below still apply. When
+  # nothing is available, a player who logged in waits on the auth server, and a
+  # premium/Floodgate player who bypasses the auth server is disconnected.
+  global-fallback: true
+  # Strict forced hosts: a player who joined through a hostname listed in Velocity's
+  # [forced-hosts] only goes to that host's servers, in the configured order. This is
+  # what Velocity itself does on a first connection. When all of them are down the
+  # player waits on the auth server instead of falling back to `try` or another server.
+  # The default false keeps the legacy behaviour: an offline forced-host target falls
+  # back to `try`, then to the global fallback. With strict forced hosts enabled, each
+  # [forced-hosts] entry that players join through should list at least one server other
+  # than the auth server; VeloAuth warns at startup about entries that list only the
+  # auth server and when Velocity has no [forced-hosts] entries at all.
+  strict-forced-hosts: false
 
 # Security settings for password hashing and brute-force protection
 security:
@@ -326,7 +349,7 @@ audit-log:
 
 # Two-Factor Authentication (TOTP / RFC 6238) — opt-in per player.
 # Compatible with Google Authenticator, Authy, Aegis, FreeOTP, and LimboAuth tokens.
-# See 2FA.md for the full setup flow and operator handbook.
+# See docs/two-factor.md for the full setup flow and operator handbook.
 two-factor:
   # Master switch.
   # - true  → players can /2fa setup; existing tokens are enforced at /login.
@@ -364,10 +387,25 @@ report:
   # but reports should still be shared only with trusted support staff.
   include-logs: false
 
+# Modrinth release notifications. The check is enabled by default: 60 seconds after a
+# successful startup VeloAuth makes one anonymous request to api.modrinth.com for the
+# stable releases of the `veloauth` project, then repeats every check-interval-hours. It
+# only compares the newest stable release with this build; it never downloads or installs
+# an update, and sends no player, server, address or token data. Players with the
+# `veloauth.admin` permission see a join notice when a newer release is available.
+# Both keys are restart-only; /vauth reload reports them as pending until the proxy
+# restarts.
+updates:
+  # Set to false to prevent all Modrinth traffic.
+  check-enabled: true
+  # Hours between checks (default: 24). 0 = check once, 60 seconds after startup, then stop.
+  # Negative values are rejected as invalid configuration.
+  check-interval-hours: 24
+
 # Anonymous bStats telemetry is controlled globally by Velocity's bStats file,
 # not by a VeloAuth YAML key: plugins/bStats/config.txt (restart after changing it).
 # VeloAuth reports aggregate environment data plus bounded custom charts for
 # online client protocol versions, active auth mode, database family, built-in
 # language/custom, premium/Floodgate routing and whether 2FA support is enabled.
 # Nicknames, UUIDs, IP addresses, hostnames, database names and secrets are never
-# included. See README.md for chart IDs and the one-time bStats panel setup.
+# included. See docs/configuration.md for chart IDs and the one-time bStats panel setup.

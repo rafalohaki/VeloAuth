@@ -6,14 +6,8 @@ import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 
 /**
- * Renders Adventure {@link Component} kick reasons into log-friendly strings.
- * <p>
- * The Adventure default {@code Component.toString()} produces verbose dumps of internal
- * state ({@code TextComponentImpl{content=..., style=StyleImpl{...}, children=[...]}})
- * which spam server logs and obscure the actual message. This helper extracts the plain
- * (or legacy color-coded) text payload so logs stay readable.
- * <p>
- * Thread-safe: serializers are immutable singletons.
+ * Renders Adventure kick reasons as readable text. {@code Component.toString()} dumps internal
+ * state and would obscure log messages; the immutable serializers keep this thread-safe.
  */
 final class KickReasonRenderer {
 
@@ -21,12 +15,7 @@ final class KickReasonRenderer {
 
     private KickReasonRenderer() {}
 
-    /**
-     * Renders a kick reason as plain text (no color codes).
-     *
-     * @param component the kick reason component, may be {@code null}
-     * @return readable plain-text reason, never {@code null}
-     */
+    /** Renders a kick reason as plain text, or {@code unknown} when it is missing. */
     static String renderPlain(Component component) {
         if (component == null) {
             return UNKNOWN_REASON;
@@ -34,12 +23,7 @@ final class KickReasonRenderer {
         return PlainTextComponentSerializer.plainText().serialize(component);
     }
 
-    /**
-     * Renders a kick reason preserving legacy {@code §}-style color codes.
-     *
-     * @param component the kick reason component, may be {@code null}
-     * @return legacy-serialized reason, never {@code null}
-     */
+    /** Renders a kick reason with legacy {@code §}-style color codes. */
     static String renderLegacy(Component component) {
         if (component == null) {
             return UNKNOWN_REASON;
@@ -47,12 +31,7 @@ final class KickReasonRenderer {
         return LegacyComponentSerializer.legacySection().serialize(component);
     }
 
-    /**
-     * Extracts and renders the reason from a connection request result.
-     *
-     * @param result the connection result, may be {@code null}
-     * @return plain-text reason or {@link #UNKNOWN_REASON} when result/reason missing
-     */
+    /** Renders the reason of a connection result, or {@code unknown} when it is missing. */
     static String renderPlain(ConnectionRequestBuilder.Result result) {
         if (result == null) {
             return UNKNOWN_REASON;

@@ -39,23 +39,25 @@ final class ExpectedRedirectRegistry {
         removeExpired();
         ExpectedRedirect replacement = new ExpectedRedirect(
                 uniqueId, username, clock.instant().plus(timeToLive));
-        while (true) {
-            ExpectedRedirect existing = redirects.get(key);
-            if (existing != null) {
-                if (redirects.replace(key, existing, replacement)) {
-                    return;
-                }
-                continue;
-            }
-
-            if (!tryAcquireCapacity()) {
-                throw new CapacityExceededException();
-            }
-            if (redirects.putIfAbsent(key, replacement) == null) {
-                return;
-            }
-            capacity.release();
+        boolean installed = installReplacing(key, replacement);
+        while (!installed) {
+            installed = installReplacing(key, replacement);
         }
+    }
+
+    private boolean installReplacing(String key, ExpectedRedirect replacement) {
+        ExpectedRedirect existing = redirects.get(key);
+        if (existing != null) {
+            return redirects.replace(key, existing, replacement);
+        }
+        if (!tryAcquireCapacity()) {
+            throw new CapacityExceededException();
+        }
+        if (redirects.putIfAbsent(key, replacement) == null) {
+            return true;
+        }
+        capacity.release();
+        return false;
     }
 
     Optional<ExpectedPlayer> consume(String username) {

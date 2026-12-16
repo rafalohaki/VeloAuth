@@ -167,9 +167,7 @@ final class LegacyProtocolCodec {
         }
 
         @Override
-        public void serialize(ByteBuf output) {
-            writeString(output, json);
-        }
+        public void serialize(ByteBuf output) { writeString(output, json); }
     }
 
     record Ping(long value) implements MinecraftPacket {
@@ -178,9 +176,7 @@ final class LegacyProtocolCodec {
         }
 
         @Override
-        public void serialize(ByteBuf output) {
-            output.writeLong(value);
-        }
+        public void serialize(ByteBuf output) { output.writeLong(value); }
     }
 
     record Pong(long value) implements MinecraftPacket {
@@ -189,9 +185,7 @@ final class LegacyProtocolCodec {
         }
 
         @Override
-        public void serialize(ByteBuf output) {
-            output.writeLong(value);
-        }
+        public void serialize(ByteBuf output) { output.writeLong(value); }
     }
 
     record LoginStart(String username) implements MinecraftPacket {
@@ -206,9 +200,7 @@ final class LegacyProtocolCodec {
         }
 
         @Override
-        public void serialize(ByteBuf output) {
-            writeString(output, username);
-        }
+        public void serialize(ByteBuf output) { writeString(output, username); }
     }
 
     record LoginSuccess(UUID uniqueId, String username) implements MinecraftPacket {
@@ -249,9 +241,7 @@ final class LegacyProtocolCodec {
         }
 
         @Override
-        public void serialize(ByteBuf output) {
-            writeVarInt(output, challenge);
-        }
+        public void serialize(ByteBuf output) { writeVarInt(output, challenge); }
     }
 
     record JoinGame(int entityId) implements MinecraftPacket {
@@ -357,7 +347,6 @@ final class LegacyProtocolCodec {
             writeString(output, stringPayload);
         }
     }
-
     private enum IgnoredServerboundPacket implements MinecraftPacket {
         INSTANCE;
 

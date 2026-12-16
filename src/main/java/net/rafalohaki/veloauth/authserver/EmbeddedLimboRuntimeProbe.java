@@ -47,57 +47,55 @@ final class EmbeddedLimboRuntimeProbe {
     static void verify(ManagedProtocolRuntime runtime, Logger logger) {
         Objects.requireNonNull(runtime, "runtime");
         Objects.requireNonNull(logger, "logger");
-        UUID playerId = UUID.randomUUID();
-        String username = "VAuthProbe";
         try (EmbeddedLimboServer server = new EmbeddedLimboServer(
                 new EmbeddedLimboServer.Config(
-                        0,
-                        1,
-                        Duration.ofSeconds(3),
-                        Duration.ofSeconds(6),
-                        PROBE_KEEP_ALIVE_INTERVAL),
+                        0, 1, Duration.ofSeconds(3), Duration.ofSeconds(6), PROBE_KEEP_ALIVE_INTERVAL),
                 runtime,
                 new EmbeddedLimboServer.PlayerMessages(
                         Component.empty(), Component.empty(), Component.empty(), Component.empty()),
                 logger)) {
-            ClientSession client = null;
-            try {
-                server.start();
-                server.expectPlayer(playerId, username);
-                ProbeEvidence evidence = new ProbeEvidence();
-                MinecraftProtocol protocol = new MinecraftProtocol(new GameProfile(playerId, username), null);
-                int clientProtocol = protocol.getCodec().getProtocolVersion();
-                if (!runtime.supportsProtocol(clientProtocol)) {
-                    throw new IllegalStateException(
-                            "Managed runtime does not support the bundled-client protocol " + clientProtocol);
-                }
-                client = ClientNetworkSessionFactory.factory()
-                        .setAddress(LoopbackAddress.socket(0).getHostString(), server.port())
-                        .setProtocol(protocol)
-                        .setPacketHandlerExecutor(Runnable::run)
-                        .create();
-                client.addListener(evidence);
-                client.connect(true);
-
-                if (!evidence.await(PROBE_TIMEOUT)) {
-                    throw new IllegalStateException(
-                            "Bundled-client loopback login and keepalive did not complete within "
-                                    + PROBE_TIMEOUT.toSeconds() + " seconds ("
-                                    + evidence.describe(client, server) + ')');
-                }
-                TimeUnit.MILLISECONDS.sleep(PROBE_KEEP_ALIVE_INTERVAL.multipliedBy(2).toMillis());
-                evidence.verify(client, server);
-            } finally {
-                if (client != null && client.isConnected()) {
-                    client.disconnect("VeloAuth embedded runtime preflight complete");
-                }
-            }
+            runProbe(runtime, server, UUID.randomUUID(), "VAuthProbe");
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted during embedded protocol runtime preflight", interrupted);
         } catch (RuntimeException | LinkageError failure) {
             throw new IllegalStateException(
                     "Embedded protocol runtime failed the bundled-client loopback preflight", failure);
+        }
+    }
+
+    private static void runProbe(ManagedProtocolRuntime runtime, EmbeddedLimboServer server,
+            UUID playerId, String username) throws InterruptedException {
+        ClientSession client = null;
+        try {
+            server.start();
+            server.expectPlayer(playerId, username);
+            ProbeEvidence evidence = new ProbeEvidence();
+            MinecraftProtocol protocol = new MinecraftProtocol(new GameProfile(playerId, username), null);
+            int clientProtocol = protocol.getCodec().getProtocolVersion();
+            if (!runtime.supportsProtocol(clientProtocol)) {
+                throw new IllegalStateException(
+                        "Managed runtime does not support the bundled-client protocol " + clientProtocol);
+            }
+            client = ClientNetworkSessionFactory.factory()
+                    .setAddress(LoopbackAddress.socket(0).getHostString(), server.port())
+                    .setProtocol(protocol)
+                    .setPacketHandlerExecutor(Runnable::run)
+                    .create();
+            client.addListener(evidence);
+            client.connect(true);
+            if (!evidence.await(PROBE_TIMEOUT)) {
+                throw new IllegalStateException(
+                        "Bundled-client loopback login and keepalive did not complete within "
+                                + PROBE_TIMEOUT.toSeconds() + " seconds ("
+                                + evidence.describe(client, server) + ')');
+            }
+            TimeUnit.MILLISECONDS.sleep(PROBE_KEEP_ALIVE_INTERVAL.multipliedBy(2).toMillis());
+            evidence.verify(client, server);
+        } finally {
+            if (client != null && client.isConnected()) {
+                client.disconnect("VeloAuth embedded runtime preflight complete");
+            }
         }
     }
 
@@ -113,38 +111,53 @@ final class EmbeddedLimboRuntimeProbe {
 
         @Override
         public void packetReceived(Session session, Packet packet) {
-            if (packet instanceof ClientboundCustomQueryPacket query
-                    && VELOCITY_FORWARDING.equals(query.getChannel())
-                    && query.getData().length == 0
-                    && forwardingRequest.compareAndSet(false, true)) {
-                signals.countDown();
-            } else if (packet instanceof ClientboundRegistryDataPacket registry
-                    && DIMENSION_REGISTRY.equals(registry.getRegistry())) {
-                recordEndDimension(registry);
-            } else if (packet instanceof ClientboundLoginPacket joined
-                    && login.compareAndSet(null, joined)) {
-                signals.countDown();
-            } else if (packet instanceof ClientboundGameEventPacket event
-                    && event.getNotification() == GameEvent.LEVEL_CHUNKS_LOAD_START
-                    && loadingStarted.compareAndSet(false, true)) {
-                signals.countDown();
-            } else if (packet instanceof ClientboundPlayerPositionPacket positioned
-                    && position.compareAndSet(null, positioned)) {
-                signals.countDown();
-            } else if (packet instanceof ClientboundKeepAlivePacket
-                    && keepAliveReceived.compareAndSet(false, true)) {
+            if (recordSignal(packet)) {
                 signals.countDown();
             }
         }
 
-        private void recordEndDimension(ClientboundRegistryDataPacket registry) {
+        private boolean recordSignal(Packet packet) {
+            if (packet instanceof ClientboundCustomQueryPacket query) {
+                return recordForwardingRequest(query);
+            }
+            if (packet instanceof ClientboundRegistryDataPacket registry) {
+                return recordEndDimension(registry);
+            }
+            if (packet instanceof ClientboundLoginPacket joined) {
+                return login.compareAndSet(null, joined);
+            }
+            if (packet instanceof ClientboundGameEventPacket event) {
+                return recordLoadingStart(event);
+            }
+            if (packet instanceof ClientboundPlayerPositionPacket positioned) {
+                return position.compareAndSet(null, positioned);
+            }
+            return packet instanceof ClientboundKeepAlivePacket
+                    && keepAliveReceived.compareAndSet(false, true);
+        }
+
+        private boolean recordForwardingRequest(ClientboundCustomQueryPacket query) {
+            return VELOCITY_FORWARDING.equals(query.getChannel())
+                    && query.getData().length == 0
+                    && forwardingRequest.compareAndSet(false, true);
+        }
+
+        private boolean recordLoadingStart(ClientboundGameEventPacket event) {
+            return event.getNotification() == GameEvent.LEVEL_CHUNKS_LOAD_START
+                    && loadingStarted.compareAndSet(false, true);
+        }
+
+        private boolean recordEndDimension(ClientboundRegistryDataPacket registry) {
+            if (!DIMENSION_REGISTRY.equals(registry.getRegistry())) {
+                return false;
+            }
             for (int index = 0; index < registry.getEntries().size(); index++) {
                 if (END_WORLD.equals(registry.getEntries().get(index).getId())
                         && endDimensionId.compareAndSet(-1, index)) {
-                    signals.countDown();
-                    return;
+                    return true;
                 }
             }
+            return false;
         }
 
         @Override
@@ -167,24 +180,35 @@ final class EmbeddedLimboRuntimeProbe {
             ClientboundLoginPacket joined = Objects.requireNonNull(login.get(), "missing Join Game packet");
             ClientboundPlayerPositionPacket positioned =
                     Objects.requireNonNull(position.get(), "missing player position packet");
-            int endId = endDimensionId.get();
-            if (!forwardingRequest.get()
-                    || !loadingStarted.get()
-                    || !keepAliveReceived.get()
-                    || endId < 0
-                    || joined.getCommonPlayerSpawnInfo().getDimension() != endId
-                    || !END_WORLD.equals(joined.getCommonPlayerSpawnInfo().getWorldName())
-                    || joined.getCommonPlayerSpawnInfo().getGameMode() != GameMode.SPECTATOR
-                    || !Arrays.asList(joined.getWorldNames()).contains(END_WORLD)
-                    || !joined.isEnforcesSecureChat()
+            if (!observedAllSignals()
+                    || !joinedReviewedEnd(joined, endDimensionId.get())
                     || positioned.getPosition().getY() < 320.0
-                    || !client.isConnected()
-                    || server.playersInGame() != 1
-                    || server.invalidRedirects() != 0
-                    || server.timedOutConnections() != 0) {
+                    || !serverIsHealthy(client, server)) {
                 throw new IllegalStateException(
                         "Bundled-client loopback produced incomplete or unsafe limbo state");
             }
+        }
+
+        private boolean observedAllSignals() {
+            return forwardingRequest.get()
+                    && loadingStarted.get()
+                    && keepAliveReceived.get()
+                    && endDimensionId.get() >= 0;
+        }
+
+        private static boolean joinedReviewedEnd(ClientboundLoginPacket joined, int endId) {
+            return joined.getCommonPlayerSpawnInfo().getDimension() == endId
+                    && END_WORLD.equals(joined.getCommonPlayerSpawnInfo().getWorldName())
+                    && joined.getCommonPlayerSpawnInfo().getGameMode() == GameMode.SPECTATOR
+                    && Arrays.asList(joined.getWorldNames()).contains(END_WORLD)
+                    && joined.isEnforcesSecureChat();
+        }
+
+        private static boolean serverIsHealthy(ClientSession client, EmbeddedLimboServer server) {
+            return client.isConnected()
+                    && server.playersInGameCount() == 1
+                    && server.invalidRedirectCount() == 0
+                    && server.timedOutConnectionCount() == 0;
         }
 
         String describe(ClientSession client, EmbeddedLimboServer server) {
@@ -196,9 +220,9 @@ final class EmbeddedLimboRuntimeProbe {
                     + ", keepalive=" + keepAliveReceived.get()
                     + ", connected=" + client.isConnected()
                     + ", serverConnections=" + server.activeConnections()
-                    + ", playersInGame=" + server.playersInGame()
-                    + ", invalidRedirects=" + server.invalidRedirects()
-                    + ", timeouts=" + server.timedOutConnections()
+                    + ", playersInGame=" + server.playersInGameCount()
+                    + ", invalidRedirects=" + server.invalidRedirectCount()
+                    + ", timeouts=" + server.timedOutConnectionCount()
                     + ", clientFailure=" + failureSummary();
         }
 

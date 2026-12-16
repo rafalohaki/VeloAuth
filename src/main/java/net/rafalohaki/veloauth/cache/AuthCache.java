@@ -1,7 +1,5 @@
 package net.rafalohaki.veloauth.cache;
 
-import com.github.benmanes.caffeine.cache.Cache;
-import com.github.benmanes.caffeine.cache.Expiry;
 import net.rafalohaki.veloauth.command.IPRateLimiter;
 import net.rafalohaki.veloauth.config.Settings;
 import net.rafalohaki.veloauth.i18n.Messages;
@@ -10,86 +8,24 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.InetAddress;
-import java.time.Duration;
 import java.util.UUID;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
 
 /**
- * Thread-safe authentication cache for VeloAuth.
- * <p>
- * Storage is delegated to Caffeine (W-TinyLFU eviction, lock-striped concurrency,
- * scheduled time-based expiration). The hand-rolled {@code ReentrantLock} +
- * {@code ConcurrentHashMap} + per-insert O(N) eviction this class used to ship
- * has been removed entirely; Caffeine subsumes all three responsibilities.
- *
- * <h2>Stored Caches</h2>
- * <ul>
- *   <li>{@code authorizedPlayers} — UUID → {@link CachedAuthUser}, bounded by
- *       {@code maxSize}, evicted by access-TTL ({@code ttlMinutes}).</li>
- *   <li>{@code premiumCache} — nickname (lowercase) → {@link PremiumCacheEntry},
- *       bounded by {@code maxPremiumCache}, evicted per-entry TTL (positive entries
- *       use the configured premium hit-ttl, negative entries use {@link #NEGATIVE_PREMIUM_TTL_MINUTES}).</li>
- *   <li>{@link BruteForceTracker} — brute-force counters (delegated).</li>
- *   <li>{@link SessionManager} — active sessions (delegated).</li>
- * </ul>
- *
- * <h2>Invalidation</h2>
- * <ul>
- *   <li>{@code authorizedPlayers} — on player data update, TTL expiration, manual removal, or logout.</li>
- *   <li>{@code premiumCache} — on per-entry TTL expiration, manual removal, or W-TinyLFU eviction.</li>
- *   <li>{@code bruteForceAttempts} — on timeout expiration, successful login, or manual reset.</li>
- *   <li>{@code activeSessions} — on player disconnect, session hijacking detection, or inactivity.</li>
- * </ul>
+ * Thread-safe authentication cache facade over Caffeine-backed collaborators:
+ * {@link AuthorizedPlayerCache}, {@link PremiumStatusCache}, {@link BruteForceTracker} and
+ * {@link SessionManager}. {@link CacheMaintenance} owns scheduled upkeep and metrics.
  */
 public class AuthCache {
 
     private static final Logger logger = LoggerFactory.getLogger(AuthCache.class);
 
-    /** Negative-result TTL (player resolved as non-premium). Short on purpose so the cache can
-     *  recover quickly when a player upgrades to a premium account. */
-    private static final long NEGATIVE_PREMIUM_TTL_MINUTES = 5;
-
-    /** Per-entry expiry for {@link PremiumCacheEntry} — reads the TTL the entry was constructed
-     *  with so positive vs negative hits can coexist with different lifetimes. */
-    private static final Expiry<String, PremiumCacheEntry> PREMIUM_EXPIRY =
-            new Expiry<>() {
-                @Override
-                public long expireAfterCreate(String key, PremiumCacheEntry value, long currentTime) {
-                    return TimeUnit.MILLISECONDS.toNanos(value.getTtlMillis());
-                }
-
-                @Override
-                public long expireAfterUpdate(String key, PremiumCacheEntry value, long currentTime, long currentDuration) {
-                    return TimeUnit.MILLISECONDS.toNanos(value.getTtlMillis());
-                }
-
-                @Override
-                public long expireAfterRead(String key, PremiumCacheEntry value, long currentTime, long currentDuration) {
-                    return currentDuration;
-                }
-            };
-
-    private final Cache<UUID, CachedAuthUser> authorizedPlayers;
-    private final Cache<String, PremiumCacheEntry> premiumCache;
+    private final AuthorizedPlayerCache authorizedPlayerCache;
+    private final PremiumStatusCache premiumStatusCache;
     private final BruteForceTracker bruteForceTracker;
     private final SessionManager sessionManager;
+    private final CacheMaintenance maintenance;
 
-    private final int ttlMinutes;
-    private final int maxSize;
-    private final int premiumTtlHours;
-    private final double premiumRefreshThreshold;
-
-    private final ScheduledExecutorService scheduler;
-    private final CacheMetrics authMetrics = new CacheMetrics();
-
-    private final Settings settings;
     private final Messages messages;
-
-    /** Optional IP rate limiter for periodic cleanup. Set after construction because
-     *  {@link IPRateLimiter} is created later by {@code CommandContext}. */
-    private volatile IPRateLimiter ipRateLimiter;
 
     /** Configuration parameters for AuthCache. */
     public record AuthCacheConfig(
@@ -112,17 +48,15 @@ public class AuthCache {
             throw new IllegalArgumentException(error);
         }
 
-        this.ttlMinutes = config.ttlMinutes();
-        this.maxSize = config.maxSize();
-        this.premiumTtlHours = settings.getPremiumTtlHours();
-        this.premiumRefreshThreshold = settings.getPremiumRefreshThreshold();
-        this.settings = settings;
+        int ttlMinutes = config.ttlMinutes();
+        int maxSize = config.maxSize();
         this.messages = messages;
 
-        this.authorizedPlayers = VeloAuthCaches.accessTtl(
-                config.maxSize(), Duration.ofMinutes(Math.max(1L, config.ttlMinutes())));
-        this.premiumCache = VeloAuthCaches.variableTtl(
-                config.maxPremiumCache(), PREMIUM_EXPIRY);
+        this.authorizedPlayerCache = new AuthorizedPlayerCache(
+                maxSize, ttlMinutes, logger, messages);
+        this.premiumStatusCache = new PremiumStatusCache(
+                config.maxPremiumCache(), settings.getPremiumTtlHours(),
+                settings.getPremiumRefreshThreshold(), logger, messages);
 
         this.bruteForceTracker = new BruteForceTracker(
                 config.maxLoginAttempts(), config.bruteForceTimeoutMinutes(), messages);
@@ -131,40 +65,18 @@ public class AuthCache {
                 config.sessionTimeoutMinutes() > 0 ? config.sessionTimeoutMinutes() : 60,
                 messages);
 
-        this.scheduler = Executors.newScheduledThreadPool(1, r -> {
-            Thread t = new Thread(r, "AuthCache-Scheduler");
-            t.setDaemon(true);
-            return t;
-        });
-
-        if (config.cleanupIntervalMinutes() > 0) {
-            // skipcq: JAVA-W1087 - Periodic scheduled task, fire-and-forget.
-            scheduler.scheduleAtFixedRate(
-                    this::cleanupExpiredEntries,
-                    config.cleanupIntervalMinutes(),
-                    config.cleanupIntervalMinutes(),
-                    TimeUnit.MINUTES
-            );
-        }
-
-        // skipcq: JAVA-W1087 - Periodic scheduled task, fire-and-forget.
-        scheduler.scheduleAtFixedRate(
-                this::logPeriodicCacheMetrics,
-                5, 5, TimeUnit.MINUTES
-        );
+        this.maintenance = new CacheMaintenance(
+                new CacheMaintenance.Reporting(messages, logger), settings,
+                authorizedPlayerCache, premiumStatusCache, bruteForceTracker, sessionManager, config);
 
         if (logger.isDebugEnabled()) {
             logger.debug(messages.get("cache.auth.created"),
-                    this.ttlMinutes, this.maxSize, config.maxLoginAttempts(), config.bruteForceTimeoutMinutes());
+                    ttlMinutes, maxSize, config.maxLoginAttempts(), config.bruteForceTimeoutMinutes());
         }
     }
 
-    /**
-     * Sets the IP rate limiter for periodic cleanup integration.
-     * Called after CommandContext creates the IPRateLimiter instance.
-     */
     public void setIpRateLimiter(IPRateLimiter ipRateLimiter) {
-        this.ipRateLimiter = ipRateLimiter;
+        maintenance.setIpRateLimiter(ipRateLimiter);
     }
 
     private static String validateParams(int ttlMinutes, int maxSize, int maxSessions, int maxPremiumCache,
@@ -178,135 +90,53 @@ public class AuthCache {
         return null;
     }
 
-    // ===== Authorized Players =====
-
-    /**
-     * Convenience helper: atomically marks the player as authorized and starts a session.
-     * Equivalent to {@link #addAuthorizedPlayer(UUID, CachedAuthUser)} followed by
-     * {@link #startSession(UUID, String, String)}, kept as one call so the two-step
-     * cache update is not accidentally split across paths.
-     * <p>
-     * Does NOT handle:
-     * <ul>
-     *   <li>premium UUID resolution — callers must build {@code CachedAuthUser} themselves
-     *       to keep the premium/offline decision explicit at the call site;</li>
-     *   <li>brute-force counter reset — that lives in {@code SecurityUtils} / command flow;</li>
-     *   <li>auth-server timeout cancellation — handled by {@code AuthTimeoutScheduler} in
-     *       PostAuthFlow only (timeouts are only armed in the auth-server path).</li>
-     * </ul>
-     */
     public void authorize(UUID uuid, CachedAuthUser user, String nickname, String ip) {
         addAuthorizedPlayer(uuid, user);
         startSession(uuid, nickname, ip);
     }
 
     public void addAuthorizedPlayer(UUID uuid, CachedAuthUser user) {
-        if (uuid == null || user == null) {
-            throw new IllegalArgumentException("UUID and user must not be null");
-        }
-        authorizedPlayers.put(uuid, user);
-        if (logger.isDebugEnabled()) {
-            logger.debug(messages.get("cache.debug.auth.added"), user.getNickname(), uuid);
-        }
+        authorizedPlayerCache.add(uuid, user);
     }
 
     @javax.annotation.Nullable
     public CachedAuthUser getAuthorizedPlayer(@javax.annotation.Nullable UUID uuid) {
-        if (uuid == null) {
-            return null;
-        }
-        // Caffeine handles TTL: an expired entry is invisible to getIfPresent(),
-        // which collapses the previous "missing OR expired" branches into one path.
-        CachedAuthUser user = authorizedPlayers.getIfPresent(uuid);
-        if (user == null) {
-            authMetrics.recordMiss();
-            logCacheAccessMetric("cache.debug.uuid.miss", uuid);
-            return null;
-        }
-        authMetrics.recordHit();
-        logCacheAccessMetric("cache.debug.hit.rate");
-        return user;
+        return authorizedPlayerCache.get(uuid);
     }
 
     public java.util.Optional<CachedAuthUser> findAuthorizedPlayer(@javax.annotation.Nullable UUID uuid) {
-        return java.util.Optional.ofNullable(getAuthorizedPlayer(uuid));
+        return authorizedPlayerCache.find(uuid);
     }
 
     public void removeAuthorizedPlayer(UUID uuid) {
-        if (uuid == null) {
-            return;
-        }
-        CachedAuthUser removed = authorizedPlayers.asMap().remove(uuid);
-        if (removed != null && logger.isDebugEnabled()) {
-            logger.debug(messages.get("cache.debug.player.removed"),
-                    removed.getNickname(), uuid);
-        }
+        authorizedPlayerCache.remove(uuid);
     }
 
     public boolean isPlayerAuthorized(UUID uuid, String currentIp) {
-        CachedAuthUser user = getAuthorizedPlayer(uuid);
+        CachedAuthUser user = authorizedPlayerCache.get(uuid);
         return user != null && user.matchesIp(currentIp);
     }
 
     public void invalidatePlayerData(UUID playerUuid) {
-        if (playerUuid == null) {
-            return;
-        }
-        CachedAuthUser removed = authorizedPlayers.asMap().remove(playerUuid);
-        if (removed != null && logger.isDebugEnabled()) {
-            logger.debug("Invalidated cached data for player UUID: {} (nickname: {})",
-                    playerUuid, removed.getNickname());
-        }
+        authorizedPlayerCache.invalidate(playerUuid);
     }
 
-    // ===== Premium Cache =====
-
     public void removePremiumPlayer(String nickname) {
-        if (nickname == null || nickname.isEmpty()) {
-            return;
-        }
-        PremiumCacheEntry removed = premiumCache.asMap().remove(nickname.toLowerCase(java.util.Locale.ROOT));
-        if (removed != null && logger.isDebugEnabled()) {
-            logger.debug(messages.get("cache.debug.premium.removed"),
-                    nickname, removed.isPremium());
-        }
+        premiumStatusCache.remove(nickname);
     }
 
     public void addPremiumPlayer(String nickname, UUID premiumUuid) {
-        if (nickname == null || nickname.isEmpty()) {
-            return;
-        }
-        String key = nickname.toLowerCase(java.util.Locale.ROOT);
-        long ttlMillis = (premiumUuid == null)
-                ? TimeUnit.MINUTES.toMillis(NEGATIVE_PREMIUM_TTL_MINUTES)
-                : TimeUnit.HOURS.toMillis(premiumTtlHours);
-        premiumCache.put(key,
-                new PremiumCacheEntry(premiumUuid != null, premiumUuid, ttlMillis, premiumRefreshThreshold));
-
-        if (logger.isDebugEnabled()) {
-            logger.debug("{} | nickname: {}, premium entry: {}, TTL: {}h, threshold: {}",
-                    messages.get("cache.debug.premium.added"),
-                    nickname,
-                    premiumUuid != null,
-                    premiumTtlHours,
-                    premiumRefreshThreshold);
-        }
+        premiumStatusCache.add(nickname, premiumUuid);
     }
 
     @javax.annotation.Nullable
     public PremiumCacheEntry getPremiumStatus(@javax.annotation.Nullable String nickname) {
-        if (nickname == null || nickname.isEmpty()) {
-            return null;
-        }
-        // Per-entry TTL is enforced by Caffeine's Expiry — an expired entry is invisible here.
-        return premiumCache.getIfPresent(nickname.toLowerCase(java.util.Locale.ROOT));
+        return premiumStatusCache.get(nickname);
     }
 
     public java.util.Optional<PremiumCacheEntry> findPremiumStatus(@javax.annotation.Nullable String nickname) {
-        return java.util.Optional.ofNullable(getPremiumStatus(nickname));
+        return premiumStatusCache.find(nickname);
     }
-
-    // ===== Brute Force Delegation =====
 
     public boolean registerFailedLogin(InetAddress address, String username) {
         return bruteForceTracker.registerFailedLogin(address, username);
@@ -320,8 +150,6 @@ public class AuthCache {
         bruteForceTracker.resetLoginAttempts(address, username);
     }
 
-    // ===== Session Delegation =====
-
     public void startSession(UUID uuid, String nickname, String ip) {
         sessionManager.startSession(uuid, nickname, ip);
     }
@@ -334,12 +162,10 @@ public class AuthCache {
         return sessionManager.hasActiveSession(uuid, nickname, currentIp);
     }
 
-    // ===== Clear / Cleanup =====
-
     public void clearAll() {
         try {
-            authorizedPlayers.invalidateAll();
-            premiumCache.invalidateAll();
+            authorizedPlayerCache.clear();
+            premiumStatusCache.clear();
             bruteForceTracker.clear();
             sessionManager.clear();
             if (logger.isDebugEnabled()) {
@@ -350,117 +176,21 @@ public class AuthCache {
         }
     }
 
-    /**
-     * Forces Caffeine to run its pending maintenance (expired-entry eviction, size cap
-     * enforcement) for every cache we own. Caffeine schedules this work proactively via
-     * {@code Scheduler.systemScheduler()} but the periodic kick keeps the cleanup deterministic
-     * on idle proxies and matches the legacy {@code cacheCleanupInterval} expectation.
-     */
     public void cleanupExpiredEntries() {
-        try {
-            authorizedPlayers.cleanUp();
-            premiumCache.cleanUp();
-            bruteForceTracker.cleanUp();
-            sessionManager.cleanUp();
-            IPRateLimiter limiter = this.ipRateLimiter;
-            if (limiter != null) {
-                limiter.cleanupExpired();
-            }
-        } catch (RuntimeException e) {
-            logger.error("Error during cache cleanup", e);
-        }
-    }
-
-    // ===== Metrics & Shutdown =====
-
-    private void logCacheAccessMetric(String messageKey, Object... args) {
-        if (!logger.isDebugEnabled()) {
-            return;
-        }
-        Object[] logArgs = new Object[args.length + 1];
-        System.arraycopy(args, 0, logArgs, 0, args.length);
-        logArgs[args.length] = authMetrics.formatHitRate();
-        logger.debug(messages.get(messageKey), logArgs);
-    }
-
-    private void logPeriodicCacheMetrics() {
-        try {
-            if (!settings.isDebugEnabled()) {
-                return;
-            }
-
-            CacheStats stats = getStats();
-            double hitRate = stats.getHitRate();
-            long totalRequests = stats.getTotalRequests();
-            String hitRateStr = String.format(java.util.Locale.US, "%.2f", hitRate);
-
-            logger.debug("=== CACHE METRICS ===");
-            logger.debug("Authorized Players: {}/{} ({}% full)",
-                    stats.authorizedPlayersCount(), stats.maxSize(),
-                    (double) stats.authorizedPlayersCount() / Math.max(1, stats.maxSize()) * 100);
-            logger.debug("Brute Force Entries: {}", stats.bruteForceEntriesCount());
-            logger.debug("Premium Cache Entries: {}", stats.premiumCacheCount());
-            logger.debug("Cache Performance: {} hits, {} misses, {}% hit rate",
-                    stats.cacheHits(), stats.cacheMisses(), hitRateStr);
-            logger.debug("Total Requests: {}", totalRequests);
-
-            if (hitRate < 80.0 && totalRequests > 100) {
-                logger.warn("Low cache hit rate ({}%) - consider increasing TTL or cache size", hitRateStr);
-            }
-
-            if (stats.authorizedPlayersCount() >= stats.maxSize() * 0.9) {
-                logger.warn("Cache approaching capacity ({}/{} entries) - consider increasing maxSize",
-                        stats.authorizedPlayersCount(), stats.maxSize());
-            }
-
-            logger.debug("====================");
-        } catch (RuntimeException e) {
-            logger.error("Error logging cache metrics", e);
-        }
+        maintenance.cleanupExpiredEntries();
     }
 
     public void shutdown() {
-        try {
-            if (authMetrics.getTotalRequests() > 0 && logger.isDebugEnabled()) {
-                logger.debug(messages.get("cache.stats_final"),
-                        authMetrics.getHits(), authMetrics.getMisses(), authMetrics.formatHitRate());
-            }
-
-            scheduler.shutdown();
-            if (!scheduler.awaitTermination(5, TimeUnit.SECONDS)) {
-                scheduler.shutdownNow();
-            }
-
+        if (!maintenance.shutdown()) {
             clearAll();
             if (logger.isDebugEnabled()) {
                 logger.debug(messages.get("cache.shutdown"));
             }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            scheduler.shutdownNow();
-            if (logger.isWarnEnabled()) {
-                logger.warn(messages.get("cache.interrupted_shutdown"));
-            }
         }
     }
 
-    // ===== Stats =====
-
     public CacheStats getStats() {
-        // cleanUp() forces Caffeine to converge to its size cap before we read the count.
-        // Otherwise size assertions in tests (and the approaching-capacity warning at
-        // runtime) can momentarily see entries that the async maintenance hasn't evicted yet.
-        authorizedPlayers.cleanUp();
-        premiumCache.cleanUp();
-        return new CacheStats(
-                (int) Math.min(Integer.MAX_VALUE, authorizedPlayers.estimatedSize()),
-                bruteForceTracker.size(),
-                (int) Math.min(Integer.MAX_VALUE, premiumCache.estimatedSize()),
-                authMetrics.getHits(),
-                authMetrics.getMisses(),
-                maxSize,
-                ttlMinutes
-        );
+        return maintenance.getStats();
     }
 
     public record CacheStats(
@@ -482,17 +212,6 @@ public class AuthCache {
         }
     }
 
-    // ===== Inner Data Classes (kept public for external usage) =====
-
-    /**
-     * Premium cache entry with TTL.
-     * <p>
-     * {@code isExpired()} / {@code isStale()} were the only mechanism the legacy
-     * {@code ConcurrentHashMap}-backed implementation had to honor per-entry TTL. With
-     * Caffeine handling expiration via {@link AuthCache#PREMIUM_EXPIRY}, those methods
-     * survive only for external callers ({@code getStale()} is still used to decide
-     * whether to refresh a premium entry proactively).
-     */
     public static class PremiumCacheEntry {
         private final boolean isPremium;
         private final UUID premiumUuid;
@@ -526,9 +245,6 @@ public class AuthCache {
         }
     }
 
-    /**
-     * Active player session — anti-hijacking record managed by {@link SessionManager}.
-     */
     public static class ActiveSession {
         private final UUID uuid;
         private final String nickname;

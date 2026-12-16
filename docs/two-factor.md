@@ -4,8 +4,10 @@ VeloAuth ships with RFC 6238 Time-based One-Time Password (TOTP) support. This i
 algorithm Google Authenticator, Authy, Aegis, FreeOTP and 1Password all speak — so a player can
 enroll with whichever authenticator app they already use, no extra setup required.
 
+Part of the [VeloAuth documentation](../README.md#documentation).
+
 This document is the operator + player handbook. Source code lives under
-[`net/rafalohaki/veloauth/auth/totp/`](src/main/java/net/rafalohaki/veloauth/auth/totp/).
+[`net/rafalohaki/veloauth/auth/totp/`](../src/main/java/net/rafalohaki/veloauth/auth/totp/).
 
 ---
 

@@ -18,17 +18,21 @@ public final class EventTaskTestSupport {
     public static void await(EventTask task) {
         Objects.requireNonNull(task, "task");
         CompletableFuture<Void> completion = new CompletableFuture<>();
-        task.execute(new Continuation() {
-            @Override
-            public void resume() {
-                completion.complete(null);
-            }
-
-            @Override
-            public void resumeWithException(Throwable exception) {
-                completion.completeExceptionally(exception);
-            }
-        });
+        task.execute(new CompletionContinuation(completion));
         completion.orTimeout(COMPLETION_TIMEOUT.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS).join();
+    }
+
+    private record CompletionContinuation(CompletableFuture<Void> completion)
+            implements Continuation {
+
+        @Override
+        public void resume() {
+            completion.complete(null);
+        }
+
+        @Override
+        public void resumeWithException(Throwable exception) {
+            completion.completeExceptionally(exception);
+        }
     }
 }

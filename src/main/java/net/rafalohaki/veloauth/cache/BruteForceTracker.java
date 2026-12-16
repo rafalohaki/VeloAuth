@@ -12,26 +12,7 @@ import java.time.Duration;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/**
- * Tracks brute-force login attempts per IP and per username, and decides whether
- * a given (IP, username) pair is blocked.
- * <p>
- * Storage is Caffeine, configured with size + write-TTL. The legacy
- * {@code ConcurrentHashMap + LinkedHashMap + ReentrantLock + manual LRU} approach
- * was replaced; Caffeine's W-TinyLFU evicts in O(1) and {@code asMap().compute} +
- * {@code asMap().remove} synchronize on a per-key node lock, which is exactly the
- * coordination contract {@code BruteForceTrackerTest.testResetLoginAttempts_ConcurrentRegister_*}
- * pins.
- * <p>
- * Two complementary expiry mechanisms cooperate:
- * <ul>
- *   <li>Caffeine's {@code expireAfterWrite} bounds memory — entries Caffeine no longer needs
- *       are evicted automatically.</li>
- *   <li>{@link BruteForceEntry#isExpired(int)} bounds the <em>semantic</em> counter window
- *       (measured from the entry's {@code firstAttemptTime}). If Caffeine still has an entry
- *       whose counter window has elapsed, the compute lambda resets it before incrementing.</li>
- * </ul>
- */
+/** Tracks brute-force login attempts per IP and username; Caffeine bounds memory and expiry. */
 class BruteForceTracker {
 
     private static final Logger logger = LoggerFactory.getLogger(BruteForceTracker.class);
@@ -55,15 +36,6 @@ class BruteForceTracker {
         this.usernameAttempts = VeloAuthCaches.writeTtl(MAX_USERNAME_MAP_SIZE, ttl);
     }
 
-    /**
-     * Records a failed login. Returns {@code true} iff either the per-IP or the per-username
-     * counter has reached the {@code maxLoginAttempts} threshold.
-     * <p>
-     * The IP and username counters are updated under Caffeine's per-key node lock via
-     * {@code asMap().compute}. A concurrent {@link #resetLoginAttempts} on the same key
-     * waits until the compute lambda returns — preserving the lock contract pinned by
-     * the {@code BruteForceTrackerTest} race tests.
-     */
     boolean registerFailedLogin(InetAddress address, String username) {
         if (address == null) {
             logger.warn("Null IP address in registerFailedLogin - treating as blocked");

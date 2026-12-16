@@ -28,7 +28,7 @@ final class PremiumUuidFormatter {
 
         try {
             return UUID.fromString(formatted);
-        } catch (IllegalArgumentException ex) {
+        } catch (IllegalArgumentException _) {
             return null;
         }
     }

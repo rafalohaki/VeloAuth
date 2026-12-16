@@ -23,6 +23,7 @@ import java.util.concurrent.Future;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 /**
  * Opt-in integration coverage for the production AUTH DAO on PostgreSQL and MySQL.
@@ -35,23 +36,18 @@ class JdbcAuthDaoDatabaseIT {
     private static final String COMPETING_HASH = "$2a$10$competinghashcompetinghashcompetinghashc";
     private static final String LOOPBACK_ADDRESS = InetAddress.getLoopbackAddress().getHostAddress();
 
-    private String databaseType;
-    private String databaseUrl;
-    private String databaseUser;
-    private String databasePassword;
+    private DatabaseSettings database;
     private JdbcConnectionSource connectionSource;
     private JdbcAuthDao dao;
 
     @BeforeEach
     void setUp() throws SQLException {
-        databaseType = requiredProperty("veloauth.database.type");
-        databaseUrl = requiredProperty("veloauth.database.url");
-        databaseUser = requiredProperty("veloauth.database.user");
-        databasePassword = requiredProperty("veloauth.database.password");
+        database = DatabaseSettings.fromSystemProperties();
 
         DatabaseConfig config = DatabaseConfig.forRemoteJdbcUrl(
-                databaseType, databaseUrl, databaseUser, databasePassword);
-        connectionSource = new JdbcConnectionSource(databaseUrl, databaseUser, databasePassword);
+                database.type(), database.url(), database.user(), database.password());
+        connectionSource = new JdbcConnectionSource(
+                database.url(), database.user(), database.password());
         new DatabaseMigrationService(config).createTablesAndMigrate(
                 connectionSource, "Creating dialect test tables", "Dialect test tables created");
         dao = new JdbcAuthDao(config);
@@ -96,7 +92,7 @@ class JdbcAuthDaoDatabaseIT {
                 new DatabaseManager.RegistrationCommitPermit();
 
         try (Connection blocker = DriverManager.getConnection(
-                databaseUrl, databaseUser, databasePassword);
+                database.url(), database.user(), database.password());
              ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             blocker.setAutoCommit(false);
             insertAuthRow(blocker, registration);
@@ -156,14 +152,14 @@ class JdbcAuthDaoDatabaseIT {
 
     private JdbcAuthDao daoWithObservedInsert(CountDownLatch insertEntered) throws SQLException {
         Connection realConnection = DriverManager.getConnection(
-                databaseUrl, databaseUser, databasePassword);
-        Connection observedConnection = org.mockito.Mockito.mock(
+                database.url(), database.user(), database.password());
+        Connection observedConnection = mock(
                 Connection.class, org.mockito.AdditionalAnswers.delegatesTo(realConnection));
         org.mockito.Mockito.doAnswer(invocation -> {
             PreparedStatement realStatement = realConnection.prepareStatement(
                     invocation.getArgument(0, String.class));
             PreparedStatement observedStatement =
-                    org.mockito.Mockito.mock(
+                    mock(
                             PreparedStatement.class,
                             org.mockito.AdditionalAnswers.delegatesTo(realStatement));
             org.mockito.Mockito.doAnswer(ignored -> {
@@ -173,16 +169,19 @@ class JdbcAuthDaoDatabaseIT {
             return observedStatement;
         }).when(observedConnection).prepareStatement(
                 org.mockito.ArgumentMatchers.anyString());
-        DataSource dataSource = org.mockito.Mockito.mock(DataSource.class);
-        org.mockito.Mockito.when(dataSource.getConnection()).thenReturn(observedConnection);
-        DatabaseConfig observedConfig = org.mockito.Mockito.mock(DatabaseConfig.class);
-        org.mockito.Mockito.when(observedConfig.getStorageType()).thenReturn(databaseType);
-        org.mockito.Mockito.when(observedConfig.getDataSource()).thenReturn(dataSource);
+        DataSource dataSource = mock(DataSource.class, invocation -> observedConnection);
+        DatabaseConfig observedConfig = mock(DatabaseConfig.class, invocation -> {
+            String method = invocation.getMethod().getName();
+            if ("getStorageType".equals(method)) {
+                return database.type();
+            }
+            return "getDataSource".equals(method) ? dataSource : null;
+        });
         return new JdbcAuthDao(observedConfig);
     }
 
     private void insertAuthRow(Connection connection, RegisteredPlayer player) throws SQLException {
-        boolean postgres = "POSTGRESQL".equalsIgnoreCase(databaseType);
+        boolean postgres = "POSTGRESQL".equalsIgnoreCase(database.type());
         String quote = postgres ? "\"" : "";
         String sql = "INSERT INTO " + quote + "AUTH" + quote + " ("
                 + quotedColumns(quote,
@@ -192,22 +191,38 @@ class JdbcAuthDaoDatabaseIT {
                         "ORIGINAL_NICKNAME")
                 + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, player.getLowercaseNickname());
-            statement.setString(2, player.getNickname());
-            statement.setString(3, player.getHash());
-            statement.setString(4, player.getIp());
-            statement.setString(5, player.getLoginIp());
-            statement.setString(6, player.getUuid());
-            statement.setLong(7, player.getRegDate());
-            statement.setLong(8, player.getLoginDate());
-            statement.setString(9, player.getPremiumUuid());
-            statement.setBoolean(10, player.isPreserveUuid());
-            statement.setString(11, player.getTotpToken());
-            statement.setLong(12, player.getIssuedTime());
-            statement.setBoolean(13, player.getConflictMode());
-            statement.setLong(14, player.getConflictTimestamp());
-            statement.setString(15, player.getOriginalNickname());
+            Object[] values = {
+                    player.getLowercaseNickname(),
+                    player.getNickname(),
+                    player.getHash(),
+                    player.getIp(),
+                    player.getLoginIp(),
+                    player.getUuid(),
+                    player.getRegDate(),
+                    player.getLoginDate(),
+                    player.getPremiumUuid(),
+                    player.isPreserveUuid(),
+                    player.getTotpToken(),
+                    player.getIssuedTime(),
+                    player.getConflictMode(),
+                    player.getConflictTimestamp(),
+                    player.getOriginalNickname()
+            };
+            for (int index = 0; index < values.length; index++) {
+                bindColumn(statement, index + 1, values[index]);
+            }
             statement.executeUpdate();
+        }
+    }
+
+    private static void bindColumn(PreparedStatement statement, int index, Object value)
+            throws SQLException {
+        if (value instanceof Boolean flag) {
+            statement.setBoolean(index, flag);
+        } else if (value instanceof Long number) {
+            statement.setLong(index, number);
+        } else {
+            statement.setString(index, (String) value);
         }
     }
 
@@ -226,10 +241,10 @@ class JdbcAuthDaoDatabaseIT {
     }
 
     private int countRows(String lowercaseNickname) throws SQLException {
-        boolean postgres = "POSTGRESQL".equalsIgnoreCase(databaseType);
+        boolean postgres = "POSTGRESQL".equalsIgnoreCase(database.type());
         String table = postgres ? "\"AUTH\"" : "AUTH";
         String column = postgres ? "\"LOWERCASENICKNAME\"" : "LOWERCASENICKNAME";
-        try (Connection connection = DriverManager.getConnection(databaseUrl, databaseUser, databasePassword);
+        try (Connection connection = DriverManager.getConnection(database.url(), database.user(), database.password());
              PreparedStatement statement = connection.prepareStatement(
                      "SELECT COUNT(*) FROM " + table + " WHERE " + column + " = ?")) {
             statement.setString(1, lowercaseNickname);
@@ -239,6 +254,16 @@ class JdbcAuthDaoDatabaseIT {
                 }
                 return resultSet.getInt(1);
             }
+        }
+    }
+
+    private record DatabaseSettings(String type, String url, String user, String password) {
+        private static DatabaseSettings fromSystemProperties() {
+            return new DatabaseSettings(
+                    requiredProperty("veloauth.database.type"),
+                    requiredProperty("veloauth.database.url"),
+                    requiredProperty("veloauth.database.user"),
+                    requiredProperty("veloauth.database.password"));
         }
     }
 

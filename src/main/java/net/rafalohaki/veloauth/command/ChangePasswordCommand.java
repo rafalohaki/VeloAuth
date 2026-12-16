@@ -1,7 +1,6 @@
 package net.rafalohaki.veloauth.command;
 
 import at.favre.lib.crypto.bcrypt.BCrypt;
-import com.velocitypowered.api.command.SimpleCommand;
 import com.velocitypowered.api.proxy.Player;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.rafalohaki.veloauth.audit.AuditEventType;
@@ -18,16 +17,12 @@ import java.util.concurrent.CompletionException;
  * Handles the /changepassword command.
  * Verifies old password, validates new one, and updates the database.
  */
-class ChangePasswordCommand implements SimpleCommand {
+class ChangePasswordCommand extends AbstractPasswordCommand {
 
-    private static final String ERROR_DATABASE_QUERY = "error.database.query";
     private static final Marker AUTH_MARKER = MarkerFactory.getMarker("AUTH");
-    private static final Marker DB_MARKER = MarkerFactory.getMarker("DATABASE");
-
-    private final CommandContext ctx;
 
     ChangePasswordCommand(CommandContext ctx) {
-        this.ctx = ctx;
+        super(ctx, "auth.changepassword.usage", 1, false);
     }
 
     @Override
@@ -38,32 +33,14 @@ class ChangePasswordCommand implements SimpleCommand {
     }
 
     @Override
-    @SuppressWarnings("FutureReturnValueIgnored")
-    public void execute(Invocation invocation) {
-        CommandHelper.CommandInputs inputs = CommandHelper.requirePlayerAndArgs(
-                invocation, ctx.messages(), ctx.settings(), 2,
-                "auth.changepassword.usage");
-        if (inputs == null) {
-            return;
-        }
-        Player player = inputs.player();
-        String oldPassword = inputs.args()[0];
-        String newPassword = inputs.args()[1];
-        var passwordSettings = ctx.settings().captureOperationSettings().password();
-
-        if (!CommandHelper.requireValidPassword(
-                player, newPassword, ctx.settings(), ctx.messages())) {
-            return;
-        }
-
-        ConnectionLifecycleRegistry.Operation operation = ctx.captureConnectionOperation(player);
-        if (operation == null) {
-            return;
-        }
+    void beginPasswordFlow(
+            Player player, String oldPassword, String newPassword,
+            Settings.PasswordSettings passwordSettings,
+            ConnectionLifecycleRegistry.Operation operation) {
         ctx.runAsyncCommand(player, operation,
                 () -> processPasswordChange(
                         player, oldPassword, newPassword, operation, passwordSettings),
-                ERROR_DATABASE_QUERY);
+                CommandHelper.ERROR_DATABASE_QUERY);
     }
 
     private void processPasswordChange(
@@ -163,7 +140,7 @@ class ChangePasswordCommand implements SimpleCommand {
             }
             return true;
         } catch (CompletionException e) {
-            ctx.logger().error(DB_MARKER, "Failed to save password change for player {}", authCtx.username(), e);
+            ctx.logger().error(CommandHelper.DB_MARKER, "Failed to save password change for player {}", authCtx.username(), e);
             ctx.runIfConnectionCurrent(authCtx.connectionOperation(),
                     () -> ctx.sendDatabaseErrorMessage(authCtx.player()));
             return false;
@@ -225,21 +202,26 @@ class ChangePasswordCommand implements SimpleCommand {
             if (connected == origin) {
                 continue;
             }
-            try {
-                if (connected.getUsername().equalsIgnoreCase(username)) {
-                    connected.disconnect(ctx.playerComponent(
-                            connected, "general.kick.message", NamedTextColor.YELLOW));
-                    if (ctx.logger().isWarnEnabled()) {
-                        ctx.logger().warn(
-                                "Disconnected duplicate player {} — password changed from IP {}",
-                                username, playerIp);
-                    }
-                }
-            } catch (RuntimeException disconnectFailure) {
-                ctx.logger().error(AUTH_MARKER,
-                        "Failed to disconnect duplicate session for {} after password change",
-                        username, disconnectFailure);
+            disconnectDuplicate(connected, username, playerIp);
+        }
+    }
+
+    private void disconnectDuplicate(Player connected, String username, String playerIp) {
+        try {
+            if (!connected.getUsername().equalsIgnoreCase(username)) {
+                return;
             }
+            connected.disconnect(ctx.playerComponent(
+                    connected, "general.kick.message", NamedTextColor.YELLOW));
+            if (ctx.logger().isWarnEnabled()) {
+                ctx.logger().warn(
+                        "Disconnected duplicate player {} — password changed from IP {}",
+                        username, playerIp);
+            }
+        } catch (RuntimeException disconnectFailure) {
+            ctx.logger().error(AUTH_MARKER,
+                    "Failed to disconnect duplicate session for {} after password change",
+                    username, disconnectFailure);
         }
     }
 }

@@ -65,12 +65,8 @@ public final class CachedAuthUser {
      */
     public CachedAuthUser(UUID uuid, String nickname, String loginIp,
                           long loginTime, boolean isPremium, UUID premiumUuid) {
-        if (uuid == null) {
-            throw new IllegalArgumentException("UUID must not be null");
-        }
-        if (nickname == null || nickname.isBlank()) {
-            throw new IllegalArgumentException("Nickname must not be empty");
-        }
+        ModelValidation.requireNonNull(uuid, "UUID must not be null");
+        ModelValidation.requireNonBlank(nickname, "Nickname must not be empty");
         if (!isPremium && premiumUuid != null) {
             throw new IllegalArgumentException("Premium UUID wymaga konta premium");
         }

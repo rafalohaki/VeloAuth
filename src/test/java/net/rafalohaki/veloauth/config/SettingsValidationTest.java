@@ -6,8 +6,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.Logger;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -28,6 +31,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 /**
  * Tests for premium resolver configuration validation.
@@ -342,6 +350,142 @@ class SettingsValidationTest {
                 "Generated default config should document the safe auto-transfer delay");
     }
 
+    @Test
+    void missingRoutingKeys_KeepLegacyBackendRouting() throws IOException {
+        Files.writeString(tempDir.resolve("config.yml"), """
+                connection:
+                  timeout-seconds: 30
+                """);
+
+        assertTrue(settings.load(), "A config without the routing keys must still load");
+        assertTrue(settings.isGlobalFallbackEnabled(),
+                "A missing connection.global-fallback must keep the global fallback");
+        assertFalse(settings.isStrictForcedHostsEnabled(),
+                "A missing connection.strict-forced-hosts must keep the legacy forced-host fallback");
+    }
+
+    @Test
+    void customBackendRouting_LoadsBothKeys() throws IOException {
+        Files.writeString(tempDir.resolve("config.yml"), """
+                connection:
+                  global-fallback: false
+                  strict-forced-hosts: true
+                """);
+
+        assertTrue(settings.load(), "Custom backend routing keys must load");
+        assertFalse(settings.isGlobalFallbackEnabled());
+        assertTrue(settings.isStrictForcedHostsEnabled());
+    }
+
+    @Test
+    void generatedDefaultConfigDocumentsBackendRoutingDefaults() throws IOException {
+        settings.load();
+        String generatedConfig = Files.readString(tempDir.resolve("config.yml"));
+
+        assertTrue(generatedConfig.contains("global-fallback: true"),
+                "Generated default config should document the global-fallback default");
+        assertTrue(generatedConfig.contains("strict-forced-hosts: false"),
+                "Generated default config should document the strict-forced-hosts default");
+        assertTrue(settings.isGlobalFallbackEnabled());
+        assertFalse(settings.isStrictForcedHostsEnabled());
+    }
+
+    @ParameterizedTest(name = "should reject strict-forced-hosts={0}")
+    @ValueSource(strings = {"ture", "\"yes\"", "1", "null"})
+    void invalidRoutingFlagValue_RejectsTheConfig(String value) throws IOException {
+        Files.writeString(tempDir.resolve("config.yml"), """
+                connection:
+                  strict-forced-hosts: %s
+                """.formatted(value));
+
+        assertFalse(settings.load(), "A present routing key must hold an explicit boolean");
+    }
+
+    @Test
+    void emptyRoutingFlagValue_IsNotTreatedAsMissing() throws IOException {
+        Files.writeString(tempDir.resolve("config.yml"), """
+                connection:
+                  global-fallback:
+                """);
+
+        assertFalse(settings.load(), "An empty value is a present, invalid value");
+    }
+
+    @Test
+    void rejectedReload_KeepsThePreviouslyLoadedRouting() throws IOException {
+        Path configFile = tempDir.resolve("config.yml");
+        Files.writeString(configFile, """
+                connection:
+                  strict-forced-hosts: true
+                  global-fallback: false
+                """);
+        assertTrue(settings.load());
+
+        Files.writeString(configFile, """
+                connection:
+                  strict-forced-hosts: ture
+                  global-fallback: false
+                """);
+
+        assertFalse(settings.load(), "A typo in a routing flag must reject the reload");
+        assertTrue(settings.isStrictForcedHostsEnabled(), "The active routing must stay strict");
+        assertFalse(settings.isGlobalFallbackEnabled(), "The active routing must keep the fallback off");
+    }
+
+    @Test
+    void quotedRoutingKeyWithNullValue_IsRejected() throws IOException {
+        Files.writeString(tempDir.resolve("config.yml"), """
+                connection:
+                  "global-fallback":
+                """);
+
+        assertFalse(settings.load(), "A quoted key with an explicit null is still an explicit null");
+    }
+
+    @ParameterizedTest(name = "strict-forced-hosts={0} loads as {1}")
+    @CsvSource({"TRUE,true", "True,true", "yes,true", "on,true", "FALSE,false", "no,false", "off,false"})
+    void yamlBooleanSpellings_AreAccepted(String value, boolean expected) throws IOException {
+        Files.writeString(tempDir.resolve("config.yml"), """
+                connection:
+                  strict-forced-hosts: %s
+                """.formatted(value));
+
+        assertTrue(settings.load(), "YAML 1.1 boolean spellings are booleans");
+        assertEquals(expected, settings.isStrictForcedHostsEnabled());
+    }
+
+    @Test
+    void validReload_FlipsARoutingFlagOnlyAfterRestart() throws IOException {
+        Path configFile = tempDir.resolve("config.yml");
+        assertTrue(settings.load());
+        Files.writeString(configFile, Files.readString(configFile)
+                .replace("strict-forced-hosts: false", "strict-forced-hosts: true"));
+
+        assertTrue(settings.load(), "A valid reload must be accepted");
+        assertFalse(settings.isStrictForcedHostsEnabled(), "The active routing changes only after a restart");
+        assertTrue(settings.getPendingRestartChanges().contains("connection"));
+
+        Settings afterRestart = new Settings(tempDir);
+        assertTrue(afterRestart.load());
+        assertTrue(afterRestart.isStrictForcedHostsEnabled());
+    }
+
+    @Test
+    void misspelledRoutingKey_IsReportedAndIgnored() throws IOException {
+        Path configFile = tempDir.resolve("config.yml");
+        Files.writeString(configFile, """
+                connection:
+                  strict-forced-host: true
+                """);
+        Logger loaderLogger = mock(Logger.class);
+
+        Settings.Snapshot snapshot = SettingsLoader.load(configFile, loaderLogger);
+
+        assertFalse(snapshot.connection().strictForcedHosts(), "A key no setting reads keeps the default");
+        verify(loaderLogger).warn(startsWith("Unknown key 'connection.{}' is ignored"),
+                eq("strict-forced-host"), any());
+    }
+
     private int autoTransferDelayMillis() {
         try {
             return (int) Settings.class.getMethod("getAutoTransferDelayMillis").invoke(settings);
@@ -437,6 +581,185 @@ class SettingsValidationTest {
     }
 
     @Test
+    void updateCheckerDefaultsToEnabledEvery24Hours() {
+        writeConfigFile(tempDir.resolve("config.yml"), "language: en\n");
+
+        assertTrue(settings.load(), "A config without updates keys must load");
+        Settings.UpdateSettings updates = settings.getUpdateSettings();
+        assertTrue(updates.isCheckEnabled(), "Missing updates.check-enabled must default to on");
+        assertEquals(24, updates.getCheckIntervalHours(),
+                "Missing updates.check-interval-hours must default to 24");
+    }
+
+    @Test
+    void updateCheckerOptOutAndStartupOnlyIntervalArePreserved() throws IOException {
+        Path configFile = tempDir.resolve("config.yml");
+        String operatorConfig = """
+                updates:
+                  check-enabled: false
+                  check-interval-hours: 0
+                """;
+        writeConfigFile(configFile, operatorConfig);
+
+        assertTrue(settings.load(), "A disabled startup-only checker is valid");
+        assertFalse(settings.getUpdateSettings().isCheckEnabled(),
+                "check-enabled: false must disable all Modrinth traffic");
+        assertEquals(0, settings.getUpdateSettings().getCheckIntervalHours(),
+                "0 must mean the startup check only");
+        assertEquals(operatorConfig, Files.readString(configFile),
+                "Loading must never overwrite operator values");
+    }
+
+    @Test
+    void customUpdateCheckIntervalLoads() {
+        writeConfigFile(tempDir.resolve("config.yml"), """
+                updates:
+                  check-interval-hours: 12
+                """);
+
+        assertTrue(settings.load(), "A custom update interval must load");
+        assertTrue(settings.getUpdateSettings().isCheckEnabled(),
+                "An absent opt-out must keep the checker enabled");
+        assertEquals(12, settings.getUpdateSettings().getCheckIntervalHours());
+    }
+
+    @ParameterizedTest(name = "shouldReject updates.check-interval-hours={0}")
+    @ValueSource(ints = {-1, -24})
+    void negativeUpdateCheckIntervalIsRejected(int interval) {
+        writeConfigFile(tempDir.resolve("config.yml"), """
+                updates:
+                  check-interval-hours: %d
+                """.formatted(interval));
+
+        assertFalse(settings.load(), "Negative update check intervals must be rejected");
+    }
+
+    @ParameterizedTest(name = "shouldReject updates.check-enabled={0}")
+    @ValueSource(strings = {"ture", "\"yes\"", "1"})
+    void invalidUpdateCheckEnabledIsRejected(String value) {
+        writeConfigFile(tempDir.resolve("config.yml"), """
+                updates:
+                  check-enabled: %s
+                """.formatted(value));
+
+        assertFalse(settings.load(), "A present update opt-out must be an explicit boolean");
+    }
+
+    @Test
+    void explicitNullUpdateCheckEnabledIsRejectedWithoutNpe() {
+        writeConfigFile(tempDir.resolve("config.yml"), """
+                updates:
+                  check-enabled: null
+                """);
+
+        assertFalse(assertDoesNotThrow(settings::load),
+                "An explicit null opt-out must be rejected as invalid configuration");
+    }
+
+    @Test
+    void bareUpdateCheckEnabledIsRejectedWithoutNpe() {
+        writeConfigFile(tempDir.resolve("config.yml"), """
+                updates:
+                  check-enabled:
+                """);
+
+        assertFalse(assertDoesNotThrow(settings::load),
+                "A bare opt-out key is an explicit null and must be rejected");
+    }
+
+    @Test
+    void misspelledUpdateKey_IsReportedAndIgnored() throws IOException {
+        Path configFile = tempDir.resolve("config.yml");
+        writeConfigFile(configFile, """
+                updates:
+                  check-enable: false
+                """);
+        Logger loaderLogger = mock(Logger.class);
+
+        Settings.Snapshot snapshot = SettingsLoader.load(configFile, loaderLogger);
+
+        assertTrue(snapshot.updates().isCheckEnabled(),
+                "A misspelled opt-out must leave the default-enabled checker unchanged");
+        assertEquals(24, snapshot.updates().getCheckIntervalHours(),
+                "A misspelled interval key must keep the default schedule");
+        verify(loaderLogger).warn(startsWith("Unknown key 'updates.{}' is ignored"),
+                eq("check-enable"), any());
+    }
+
+    @Test
+    void updateSettingsAreRestartOnlyAndReportedAsPending() {
+        Path configFile = tempDir.resolve("config.yml");
+        writeConfigFile(configFile, """
+                updates:
+                  check-enabled: false
+                  check-interval-hours: 0
+                """);
+        assertTrue(settings.load());
+
+        writeConfigFile(configFile, """
+                updates:
+                  check-enabled: true
+                  check-interval-hours: 12
+                """);
+        assertTrue(settings.load(), "A valid update-check change is a valid reload");
+
+        assertFalse(settings.getUpdateSettings().isCheckEnabled(),
+                "The active checker must keep its startup values");
+        assertEquals(0, settings.getUpdateSettings().getCheckIntervalHours(),
+                "The active schedule must keep its startup interval");
+        assertEquals(Set.of("updates"), settings.getPendingRestartChanges(),
+                "The changed update group must be reported as pending restart");
+
+        Settings afterRestart = new Settings(tempDir);
+        assertTrue(afterRestart.load());
+        assertTrue(afterRestart.getUpdateSettings().isCheckEnabled());
+        assertEquals(12, afterRestart.getUpdateSettings().getCheckIntervalHours());
+    }
+
+    @Test
+    void removedUpdateSettingsRestoreDefaultsForNextRestart() {
+        Path configFile = tempDir.resolve("config.yml");
+        writeConfigFile(configFile, """
+                updates:
+                  check-enabled: false
+                  check-interval-hours: 0
+                """);
+        assertTrue(settings.load());
+
+        writeConfigFile(configFile, "language: en\n");
+        assertTrue(settings.load(), "Removing the updates section must remain a valid reload");
+
+        assertFalse(settings.getUpdateSettings().isCheckEnabled(),
+                "The active checker must stay disabled until restart");
+        assertEquals(Set.of("updates"), settings.getPendingRestartChanges());
+
+        Settings afterRestart = new Settings(tempDir);
+        assertTrue(afterRestart.load());
+        assertTrue(afterRestart.getUpdateSettings().isCheckEnabled(),
+                "A fresh restart must use the default-on checker after the section is removed");
+        assertEquals(24, afterRestart.getUpdateSettings().getCheckIntervalHours());
+    }
+
+    @Test
+    void generatedDefaultConfigShouldDocumentUpdateCheckerDefaults() throws IOException {
+        assertTrue(settings.load());
+        String generatedConfig = Files.readString(tempDir.resolve("config.yml"));
+
+        assertTrue(generatedConfig.contains("updates:"),
+                "Generated default config should contain the updates section");
+        assertTrue(generatedConfig.contains("check-interval-hours: 24"),
+                "Generated default config should document the 24-hour interval");
+        assertTrue(generatedConfig.contains("api.modrinth.com"),
+                "Generated default config should name the Modrinth API endpoint");
+        assertTrue(generatedConfig.contains("never downloads or installs"),
+                "Generated default config should state that updates are never installed");
+        assertTrue(generatedConfig.contains("veloauth.admin"),
+                "Generated default config should document the admin join notice permission");
+        assertTrue(generatedConfig.contains("restart-only"),
+                "Generated default config should state the restart semantics");
+    }
+
+    @Test
     void changingUpstreamRequestBudgetOnReloadIsRestartRequiredAndNotHotApplied() {
         Path configFile = tempDir.resolve("config.yml");
         writeConfigFile(configFile, """
@@ -504,6 +827,97 @@ class SettingsValidationTest {
         assertFalse(settings.load());
     }
 
+    @ParameterizedTest(name = "shouldReject invalid {0}")
+    @MethodSource("invalidConfigurationSections")
+    void shouldRejectInvalidConfigurationSection(String description, String yaml) {
+        writeConfigFile(tempDir.resolve("config.yml"), yaml);
+
+        assertFalse(settings.load(), description);
+    }
+
+    private static Stream<Arguments> invalidConfigurationSections() {
+        return Stream.of(
+                // Regression: validation returned early on check-enabled=false, so a limit that the
+                // resolver still uses at startup (0 concurrent lookups) was accepted.
+                Arguments.of("premium resolver limits when premium checks are disabled", """
+                        premium:
+                          check-enabled: false
+                          resolver:
+                            max-concurrent-lookups: 0
+                        """),
+                Arguments.of("discord webhook when alerts are enabled", """
+                        alerts:
+                          enabled: true
+                          discord:
+                            enabled: true
+                            webhook-url: ""
+                        """),
+                Arguments.of("embedded auth-server limits", """
+                        auth-server:
+                          mode: embedded
+                          embedded:
+                            max-connections: 0
+                            handshake-timeout-seconds: 0
+                            login-timeout-seconds: 0
+                        """));
+    }
+
+    @Test
+    void shouldAllowAllResolverSourcesDisabledWhenPremiumCheckIsDisabled() {
+        // A cracked-only server may disable every upstream; only the source check is gated,
+        // not the timeout/TTL/limit checks.
+        writeConfigFile(tempDir.resolve("config.yml"), """
+                premium:
+                  check-enabled: false
+                  resolver:
+                    mojang-enabled: false
+                    ashcon-enabled: false
+                    wpme-enabled: false
+                """);
+
+        assertTrue(settings.load(), "Disabled premium checks may leave every resolver source off");
+    }
+
+    @ParameterizedTest(name = "shouldReject invalid alerts setting {0}={1}")
+    @CsvSource({
+        "check-interval-minutes, 0",
+        "alert-cooldown-minutes, -1",
+        "min-requests-for-alert, 0",
+        "failure-rate-threshold, 0",
+        "failure-rate-threshold, 1.5"
+    })
+    void shouldRejectInvalidAlertsSettings(String key, String value) {
+        // Regression: alerts.* was never validated, so these values crashed the alert service
+        // during initialisation and every connection was denied afterwards.
+        writeConfigFile(tempDir.resolve("config.yml"), """
+                alerts:
+                  enabled: true
+                  %s: %s
+                """.formatted(key, value));
+
+        assertFalse(settings.load());
+    }
+
+    @Test
+    void shouldAcceptEnabledAlertsWithValidSettings() {
+        writeConfigFile(tempDir.resolve("config.yml"), """
+                alerts:
+                  enabled: true
+                  failure-rate-threshold: 0.75
+                  min-requests-for-alert: 5
+                  check-interval-minutes: 2
+                  alert-cooldown-minutes: 10
+                """);
+
+        assertTrue(settings.load(), "Valid alert settings must not be rejected");
+    }
+
+    @Test
+    void defaultAlertSettingsShouldValidate() {
+        assertDoesNotThrow(() -> SettingsValidator.validate(settings),
+                "The default disabled alerts configuration must keep validating");
+    }
+
     @Test
     void shouldIgnoreConnectionUrlQueryParametersInsteadOfCorruptingDatabaseName() {
         String config = """
@@ -547,6 +961,58 @@ class SettingsValidationTest {
         assertEquals("user", settings.getDatabaseUser(), "User is the segment before the first colon");
         assertEquals("p@ss:word", settings.getDatabasePassword(),
                 "Password is everything after the first colon — colons inside the password must be preserved");
+    }
+
+    @Test
+    void connectionUrlPasswordContainingPlusShouldPreservePlus() {
+        // Regression: URLDecoder is form decoding, so a literal '+' became a space.
+        String config = """
+                database:
+                  storage-type: POSTGRESQL
+                  connection-url: "postgresql://user:p+ss@db.example.com:5432/veloauth"
+                """;
+
+        Path configFile = tempDir.resolve("config.yml");
+        writeConfigFile(configFile, config);
+
+        assertTrue(settings.load(), "Should load connection-url with a literal plus in the password");
+        assertEquals("p+ss", settings.getDatabasePassword(),
+                "RFC 3986 userinfo keeps '+' literal — it must not be decoded as a space");
+    }
+
+    @Test
+    void connectionUrlPercentEncodedPlusShouldDecodeToPlus() {
+        String config = """
+                database:
+                  storage-type: POSTGRESQL
+                  connection-url: "postgresql://user:p%2Bss@db.example.com:5432/veloauth"
+                """;
+
+        Path configFile = tempDir.resolve("config.yml");
+        writeConfigFile(configFile, config);
+
+        assertTrue(settings.load(), "Should load connection-url with %2B in the password");
+        assertEquals("p+ss", settings.getDatabasePassword(),
+                "%2B must still decode to a literal plus");
+    }
+
+    @Test
+    void connectionUrlMalformedPercentEscapeShouldBeKeptLiteral() {
+        // Regression: URLDecoder threw, the whole URL fell back to defaults, and the user
+        // named in the URL was silently replaced.
+        String config = """
+                database:
+                  storage-type: POSTGRESQL
+                  connection-url: "postgresql://user:pa%ss@db.example.com:5432/veloauth"
+                """;
+
+        Path configFile = tempDir.resolve("config.yml");
+        writeConfigFile(configFile, config);
+
+        assertTrue(settings.load(), "Should load connection-url despite a malformed % escape");
+        assertEquals("user", settings.getDatabaseUser(), "Malformed escape must not discard the URL user");
+        assertEquals("pa%ss", settings.getDatabasePassword(),
+                "A malformed % escape should be kept verbatim");
     }
 
     @Test
@@ -910,20 +1376,6 @@ class SettingsValidationTest {
         assertFalse(settings.load());
     }
 
-    @Test
-    void invalidEmbeddedLimitsShouldBeRejected() {
-        writeConfigFile(tempDir.resolve("config.yml"), """
-                auth-server:
-                  mode: embedded
-                  embedded:
-                    max-connections: 0
-                    handshake-timeout-seconds: 0
-                    login-timeout-seconds: 0
-                """);
-
-        assertFalse(settings.load());
-    }
-
     @ParameterizedTest(name = "shouldReject embedded.max-connections={0}")
     @CsvSource({"0", "10001", "-1"})
     void invalidEmbeddedConnectionCapacityShouldBeRejected(int maximumConnections) {
@@ -959,6 +1411,7 @@ class SettingsValidationTest {
         assertTrue(Settings.PremiumSettings.class.isRecord());
         assertTrue(Settings.PasswordSettings.class.isRecord());
         assertTrue(Settings.TwoFactorSettings.class.isRecord());
+        assertTrue(Settings.UpdateSettings.class.isRecord());
     }
 
     @Test
@@ -1003,6 +1456,9 @@ class SettingsValidationTest {
                   issuer: VeloAuth
                   qr-link-enabled: false
                   pending-timeout-seconds: 300
+                updates:
+                  check-enabled: true
+                  check-interval-hours: 24
                 """);
         assertTrue(settings.load());
 
@@ -1046,6 +1502,9 @@ class SettingsValidationTest {
                   issuer: NextAuth
                   qr-link-enabled: true
                   pending-timeout-seconds: 301
+                updates:
+                  check-enabled: false
+                  check-interval-hours: 12
                 """);
 
         assertTrue(settings.load());
@@ -1070,6 +1529,8 @@ class SettingsValidationTest {
         assertEquals(90, settings.getAuditLogSettings().getRetentionDays());
         assertTrue(settings.getTwoFactorSettings().isEnabled());
         assertEquals("VeloAuth", settings.getTwoFactorSettings().getIssuer());
+        assertTrue(settings.getUpdateSettings().isCheckEnabled());
+        assertEquals(24, settings.getUpdateSettings().getCheckIntervalHours());
 
         assertEquals(Set.of(
                 "database/pool",
@@ -1082,7 +1543,8 @@ class SettingsValidationTest {
                 "floodgate",
                 "alerts",
                 "audit-log",
-                "two-factor"), settings.getPendingRestartChanges());
+                "two-factor",
+                "updates"), settings.getPendingRestartChanges());
     }
 
     @Test
@@ -1148,6 +1610,7 @@ class SettingsValidationTest {
                 "alerts: 7\n",
                 "audit-log: 7\n",
                 "two-factor: 7\n",
+                "updates: 7\n",
                 "report: 7\n",
                 "database:\n  postgresql: 7\n",
                 "auth-server:\n  embedded: 7\n",

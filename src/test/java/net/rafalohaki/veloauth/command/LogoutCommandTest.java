@@ -23,6 +23,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.slf4j.Logger;
 
 import java.net.InetSocketAddress;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -35,6 +36,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -80,7 +82,8 @@ class LogoutCommandTest {
                         "auth.logged_out", NamedTextColor.YELLOW));
         when(context.auditLogService()).thenReturn(auditLogService);
         when(context.plugin()).thenReturn(plugin);
-        when(context.logger()).thenReturn(org.mockito.Mockito.mock(org.slf4j.Logger.class));
+        Logger logger = mock(Logger.class);
+        when(context.logger()).thenReturn(logger);
         when(plugin.getConnectionManager()).thenReturn(connectionManager);
         command = new LogoutCommand(context);
     }
@@ -187,7 +190,7 @@ class LogoutCommandTest {
     }
 
     private SimpleCommand.Invocation invocation(CommandSource source, String... arguments) {
-        SimpleCommand.Invocation invocation = org.mockito.Mockito.mock(SimpleCommand.Invocation.class);
+        SimpleCommand.Invocation invocation = mock(SimpleCommand.Invocation.class);
         when(invocation.source()).thenReturn(source);
         when(invocation.arguments()).thenReturn(arguments);
         return invocation;

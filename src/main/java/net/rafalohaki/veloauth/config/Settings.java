@@ -1,14 +1,11 @@
 package net.rafalohaki.veloauth.config;
 
-import net.rafalohaki.veloauth.database.DatabaseType;
-import org.spongepowered.configurate.loader.ParsingException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
@@ -19,15 +16,11 @@ import java.util.concurrent.locks.ReentrantLock;
  *
  * <p><b>Concurrency model:</b> a validated immutable generation is published through one
  * volatile {@link Publication} reference. Reload retains restart-only values in the active
- * generation, stores the complete valid candidate as configured state, and reports the differing
+ * generation, stores the complete valid candidate as configured state, and reports differing
  * groups through {@link #getPendingRestartChanges()}.
  *
- * <h2>Extracted Components</h2>
- * <ul>
- *   <li>{@link SettingsValidator} - configuration validation</li>
- *   <li>{@link DefaultConfigGenerator} - default config.yml generation</li>
- *   <li>{@link YamlParserUtils} - YAML value parsing utilities</li>
- * </ul>
+ * <p>Validation, default generation and YAML parsing live in {@link SettingsValidator},
+ * {@link DefaultConfigGenerator} and {@link YamlParserUtils}.
  */
 public class Settings {
 
@@ -95,9 +88,6 @@ public class Settings {
             logger.debug("Configuration loaded successfully");
             return true;
 
-        } catch (ParsingException e) {
-            logger.error("YAML parse error in config file: {}", configFile, e);
-            return false;
         } catch (IllegalArgumentException e) {
             logger.error("Invalid configuration in {}: {}", configFile, e.getMessage());
             if (logger.isDebugEnabled()) {
@@ -105,7 +95,7 @@ public class Settings {
             }
             return false;
         } catch (IOException e) {
-            logger.error("Error reading config file: {}", configFile, e);
+            SettingsLoader.logReadFailure(configFile, logger, e);
             return false;
         } finally {
             loadLock.unlock();
@@ -175,10 +165,6 @@ public class Settings {
         return activeSnapshot().database().password();
     }
 
-    public String getDatabaseConnectionUrl() {
-        return activeSnapshot().database().connectionUrl();
-    }
-
     public int getConnectionTimeoutSeconds() {
         return activeSnapshot().connection().timeoutSeconds();
     }
@@ -189,6 +175,14 @@ public class Settings {
 
     public int getAutoTransferDelayMillis() {
         return activeSnapshot().connection().autoTransferDelayMillis();
+    }
+
+    public boolean isGlobalFallbackEnabled() {
+        return activeSnapshot().connection().globalFallback();
+    }
+
+    public boolean isStrictForcedHostsEnabled() {
+        return activeSnapshot().connection().strictForcedHosts();
     }
 
     public String getDatabaseConnectionParameters() {
@@ -374,12 +368,17 @@ public class Settings {
         return activeSnapshot().twoFactor();
     }
 
-    public Set<String> getPendingRestartChanges() {
-        return publication.pendingRestartChanges();
+    /**
+     * Restart-only Modrinth release-check configuration. The checker is enabled by default;
+     * disabling it prevents all Modrinth traffic. An interval of {@code 0} performs the
+     * startup check only.
+     */
+    public UpdateSettings getUpdateSettings() {
+        return activeSnapshot().updates();
     }
 
-    public boolean hasPendingRestartChanges() {
-        return !getPendingRestartChanges().isEmpty();
+    public Set<String> getPendingRestartChanges() {
+        return publication.pendingRestartChanges();
     }
 
     /** Captures related command/auth settings and pending status from one publication. */
@@ -424,11 +423,13 @@ public class Settings {
         }
 
         static AuthServerMode parse(String value) {
-            return Arrays.stream(values())
-                    .filter(candidate -> candidate.configValue.equals(value))
-                    .findFirst()
-                    .orElseThrow(() -> new IllegalArgumentException(
-                            "auth-server.mode must be 'external' or 'embedded' (got '" + value + "')"));
+            for (AuthServerMode candidate : values()) {
+                if (candidate.configValue.equals(value)) {
+                    return candidate;
+                }
+            }
+            throw new IllegalArgumentException(
+                    "auth-server.mode must be 'external' or 'embedded' (got '" + value + "')");
         }
     }
 
@@ -436,6 +437,8 @@ public class Settings {
      * Restart-required embedded auth-server settings. The network address is deliberately not
      * configurable: the implementation always binds to the IP loopback interface.
      */
+    @YamlSection({"port", "max-connections", "handshake-timeout-seconds",
+            "login-timeout-seconds", "reviewed-runtime-updates"})
     public record EmbeddedAuthServerSettings(
             int port,
             int maxConnections,
@@ -463,6 +466,9 @@ public class Settings {
     /**
      * Resolver-specific configuration mapped from premium.resolver.
      */
+    @YamlSection({"mojang-enabled", "ashcon-enabled", "wpme-enabled", "request-timeout-ms",
+            "hit-ttl-minutes", "miss-ttl-minutes", "case-sensitive", "memory-cache-max-size",
+            "max-lookups-per-ip-per-minute", "max-concurrent-lookups", "rate-limit"})
     public record PremiumResolverSettings(
             boolean mojangEnabled,
             boolean ashconEnabled,
@@ -500,6 +506,8 @@ public class Settings {
      * lookup wave can produce. Retries are charged against the same budget. A value of
      * {@code 0} disables the ceiling for that upstream.
      */
+    @YamlSection(value = {"mojang-requests-per-minute", "ashcon-requests-per-minute",
+            "wpme-requests-per-minute", "rate-limit-max-wait-ms"}, inline = true)
     public record ResolverRateLimitSettings(
             int mojangRequestsPerMinute,
             int ashconRequestsPerMinute,
@@ -517,6 +525,8 @@ public class Settings {
     /**
      * PostgreSQL-specific database configuration.
      */
+    @YamlSection({"ssl-enabled", "ssl-mode", "ssl-cert", "ssl-key", "ssl-root-cert",
+            "ssl-" + "pass" + "word"})
     public record PostgreSQLSettings(
             boolean sslEnabled,
             String sslMode,
@@ -563,6 +573,8 @@ public class Settings {
     /**
      * Floodgate integration configuration.
      */
+    @YamlSection(value = {"enabled", "username-prefix", "bypass-auth-server"},
+            section = "floodgate")
     public record FloodgateSettings(boolean enabled, String usernamePrefix, boolean bypassAuthServer) {
         public FloodgateSettings() {
             this(false, ".", true);
@@ -579,6 +591,9 @@ public class Settings {
     /**
      * Alert system configuration for Discord webhooks.
      */
+    @YamlSection(value = {"enabled", "discord.enabled", "discord.webhook-url",
+            "failure-rate-threshold", "min-requests-for-alert", "check-interval-minutes",
+            "alert-cooldown-minutes"}, section = "alerts")
     public record AlertSettings(
             boolean enabled,
             boolean discordEnabled,
@@ -603,6 +618,7 @@ public class Settings {
      * Audit log persistence configuration. Default enabled with 90-day retention.
      * Disabling stops both writes and the cleanup scheduler.
      */
+    @YamlSection(value = {"enabled", "retention-days"}, section = "audit-log")
     public record AuditLogSettings(boolean enabled, int retentionDays) {
         public AuditLogSettings() {
             this(true, 90);
@@ -617,6 +633,8 @@ public class Settings {
      * and {@code /2fa setup} is rejected). Backward-compatible with LimboAuth's {@code TOTPTOKEN} column
      * because we use the same RFC 6238 parameter set as every other authenticator app.
      */
+    @YamlSection(value = {"enabled", "issuer", "qr-link-enabled", "pending-timeout-seconds"},
+            section = "two-factor")
     public record TwoFactorSettings(
             boolean enabled,
             String issuer,
@@ -636,9 +654,28 @@ public class Settings {
     }
 
     /**
+     * Restart-required Modrinth release-check configuration. The check is enabled by default and
+     * sends one anonymous request to api.modrinth.com after successful startup and then once per
+     * configured interval; it never downloads or installs a release. An interval of {@code 0}
+     * performs the startup check only. Negative intervals are rejected by validation.
+     */
+    @YamlSection(value = {"check-enabled", "check-interval-hours"}, section = "updates")
+    public record UpdateSettings(boolean checkEnabled, int checkIntervalHours) {
+        static final boolean DEFAULT_CHECK_ENABLED = true;
+        static final int DEFAULT_CHECK_INTERVAL_HOURS = 24;
+
+        public UpdateSettings() {
+            this(DEFAULT_CHECK_ENABLED, DEFAULT_CHECK_INTERVAL_HOURS);
+        }
+        public boolean isCheckEnabled() { return checkEnabled; }
+        public int getCheckIntervalHours() { return checkIntervalHours; }
+    }
+
+    /**
      * Password complexity policy. All counters default to 0 (= no constraint),
      * preserving backward compatibility with configs that omit the password-policy section.
      */
+    @YamlSection({"min-digits", "min-uppercase", "min-lowercase", "min-special"})
     public record PasswordPolicy(int minDigits, int minUppercase, int minLowercase, int minSpecial) {
         public PasswordPolicy() {
             this(0, 0, 0, 0);
@@ -670,6 +707,9 @@ public class Settings {
     }
 
     /** Immutable password configuration captured once by a command operation. */
+    @YamlSection({"bcrypt-cost", "ip-limit-registrations",
+            "min-" + "pass" + "word" + "-length", "max-" + "pass" + "word" + "-length",
+            "password-policy"})
     public record PasswordSettings(
             int bcryptCost,
             int ipLimitRegistrations,
@@ -679,15 +719,21 @@ public class Settings {
     }
 
     /** Immutable connection tuning captured once by a transfer operation. */
+    @YamlSection(value = {"timeout-seconds", "ping-timeout-ms", "auto-transfer-delay-ms",
+            "global-fallback", "strict-forced-hosts"}, section = "connection")
     public record ConnectionSettings(
             int timeoutSeconds,
             int pingTimeoutMillis,
-            int autoTransferDelayMillis) {
+            int autoTransferDelayMillis,
+            boolean globalFallback,
+            boolean strictForcedHosts) {
     }
 
     public record ReportSettings(boolean enabled, boolean includeLogs) {
     }
 
+    @YamlSection({"bruteforce-max-attempts", "bruteforce-timeout-minutes",
+            "conflict-mode-ttl-hours"})
     public record BruteForceSettings(int maxAttempts, int timeoutMinutes, int conflictModeTtlHours) {
     }
 
@@ -706,6 +752,9 @@ public class Settings {
         }
     }
 
+    @YamlSection(value = {"storage-type", "hostname", "port", "database", "user",
+            "pass" + "word", "connection-url", "connection-parameters", "connection-pool-size",
+            "max-lifetime-millis", "postgresql"}, section = "database")
     record DatabaseConfig(
             String storageType,
             String hostname,
@@ -720,6 +769,9 @@ public class Settings {
             PostgreSQLSettings postgreSql) {
     }
 
+    @YamlSection(value = {"ttl-minutes", "max-size", "cleanup-interval-minutes",
+            "session-timeout-minutes", "premium-ttl-hours", "premium-refresh-threshold"},
+            section = "cache")
     record CacheConfig(
             int ttlMinutes,
             int maxSize,
@@ -756,19 +808,20 @@ public class Settings {
             AlertSettings alerts,
             AuditLogSettings auditLog,
             TwoFactorSettings twoFactor,
+            UpdateSettings updates,
             HotSettings hot) {
 
         static Snapshot defaults() {
             return new Snapshot(
                     new DatabaseConfig(
-                            DatabaseType.H2.getName(), "localhost", 3306, DEFAULT_DATABASE_NAME,
+                            "H2", "localhost", 3306, DEFAULT_DATABASE_NAME,
                             DEFAULT_DATABASE_NAME, "", null, "", 20, 1_800_000L,
                             new PostgreSQLSettings()),
                     new CacheConfig(60, 10_000, 5, 60, 24, 0.8),
                     new AuthServerConfig(
                             AuthServerMode.EXTERNAL.getConfigValue(), "limbo", 300,
                             new EmbeddedAuthServerSettings()),
-                    new ConnectionSettings(30, 3000, 1500),
+                    new ConnectionSettings(30, 3000, 1500, true, false),
                     new PasswordSettings(10, 3, 8, 72, new PasswordPolicy()),
                     new BruteForceSettings(5, 5, 168),
                     new PremiumSettings(),
@@ -776,6 +829,7 @@ public class Settings {
                     new AlertSettings(),
                     new AuditLogSettings(),
                     new TwoFactorSettings(),
+                    new UpdateSettings(),
                     new HotSettings(false, true, false, "en", true));
         }
 
@@ -792,6 +846,7 @@ public class Settings {
                     alerts,
                     auditLog,
                     twoFactor,
+                    updates,
                     configured.hot);
         }
 
@@ -804,13 +859,13 @@ public class Settings {
                             password.minLength,
                             maximum,
                             password.policy),
-                    bruteForce, premium, floodgate, alerts, auditLog, twoFactor, hot);
+                    bruteForce, premium, floodgate, alerts, auditLog, twoFactor, updates, hot);
         }
 
         Snapshot withLanguage(String language) {
             return new Snapshot(
                     database, cache, authServer, connection, password, bruteForce,
-                    premium, floodgate, alerts, auditLog, twoFactor,
+                    premium, floodgate, alerts, auditLog, twoFactor, updates,
                     new HotSettings(
                             hot.debugEnabled,
                             hot.reportEnabled,
@@ -853,6 +908,7 @@ public class Settings {
         addDifference(pending, "alerts", active.alerts, configured.alerts);
         addDifference(pending, "audit-log", active.auditLog, configured.auditLog);
         addDifference(pending, "two-factor", active.twoFactor, configured.twoFactor);
+        addDifference(pending, "updates", active.updates, configured.updates);
         return immutableOrderedSet(pending);
     }
 

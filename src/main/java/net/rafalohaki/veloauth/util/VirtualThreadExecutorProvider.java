@@ -86,7 +86,7 @@ public final class VirtualThreadExecutorProvider {
         try {
             VIRTUAL_EXECUTOR.execute(task);
             return true;
-        } catch (RejectedExecutionException e) {
+        } catch (RejectedExecutionException _) {
             return false;
         }
     }

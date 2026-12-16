@@ -13,9 +13,8 @@ import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 /**
- * Owns the concrete-player generation allowed to mutate UUID-keyed authentication state.
- * Publication, retirement and guarded effects for one UUID share a striped lock, so cleanup from
- * an older connection cannot overlap publication of its replacement.
+ * Owns the concrete-player generation allowed to mutate UUID-keyed authentication state; a striped
+ * lock excludes cleanup from an older connection against publication of its replacement.
  */
 @SuppressWarnings("PMD.CompareObjectsWithEquals") // Concrete Velocity connection ownership is identity-based.
 public final class ConnectionLifecycleRegistry {
@@ -65,9 +64,8 @@ public final class ConnectionLifecycleRegistry {
     }
 
     /**
-     * Retires the concrete owner after atomically clearing its connection-bound state. Cleanup
-     * runs before the retirement linearization point so a transfer that observed a current token
-     * cannot enter a still-owned manager generation after logout wins.
+     * Retires the concrete owner after clearing its connection-bound state; cleanup runs before
+     * the retirement point so a later transfer cannot enter a still-owned generation.
      */
     public boolean markRetired(Player player, Runnable cleanup) {
         Objects.requireNonNull(player, PLAYER_PARAM);
@@ -86,8 +84,8 @@ public final class ConnectionLifecycleRegistry {
     }
 
     /**
-     * Retires and cleans the concrete owner. When {@code allowUnowned} is true, successful
-     * pre-publication disconnects may still run cleanup, but only while no replacement is present.
+     * Retires and cleans the concrete owner; {@code allowUnowned} permits cleanup before
+     * publication, but only while no replacement is present.
      */
     public boolean retire(Player player, boolean allowUnowned, Runnable cleanup) {
         Objects.requireNonNull(player, PLAYER_PARAM);
@@ -157,10 +155,7 @@ public final class ConnectionLifecycleRegistry {
         }
     }
 
-    /**
-     * Closes the registry at a lock-linearized barrier. Once this returns, a racing activation
-     * cannot publish a generation and every captured operation is terminally stale.
-     */
+    /** Closes at a lock-linearized barrier: afterwards no activation publishes, all tokens stale. */
     public void close() {
         closed.compareAndSet(false, true);
         for (ReentrantLock lock : lifecycleLocks) {

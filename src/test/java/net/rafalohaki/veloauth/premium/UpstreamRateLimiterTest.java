@@ -151,7 +151,7 @@ class UpstreamRateLimiterTest {
                                 granted.incrementAndGet();
                             }
                         }
-                    } catch (InterruptedException e) {
+                    } catch (InterruptedException _) {
                         Thread.currentThread().interrupt();
                     } finally {
                         done.countDown();

@@ -52,7 +52,7 @@ class ReleaseIdentityTest {
     @Test
     void generatedMetadata_ProjectVersion_MatchesFilteredOutputsAndOptionalJar() throws Exception {
         String projectVersion = readProjectVersion(Path.of("pom.xml"));
-        assertEquals(projectVersion, BuildConstants.VERSION,
+        assertEquals(BuildConstants.VERSION, projectVersion,
                 "Generated BuildConstants must use the Maven project version");
 
         try (InputStream input = getClass().getClassLoader().getResourceAsStream("velocity-plugin.json")) {

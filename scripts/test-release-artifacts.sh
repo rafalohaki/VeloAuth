@@ -134,7 +134,7 @@ expected = {
     "channel": "local",
     "commit": commit,
     "jdk": "Eclipse Temurin 25.0.4+7",
-    "maven": "Apache Maven 3.10.0",
+    "maven": "Apache Maven 3.10.2",
     "outputTimestamp": "2026-08-11T00:00:00Z",
     "repository": "rafalohaki/VeloAuth",
     "runId": "local",
@@ -298,7 +298,7 @@ manifest = {
     "channel": "tag",
     "commit": sys.argv[3],
     "jdk": "Eclipse Temurin 25.0.4+7",
-    "maven": "Apache Maven 3.10.0",
+    "maven": "Apache Maven 3.10.2",
     "outputTimestamp": "2026-08-11T00:00:00Z",
     "repository": "rafalohaki/VeloAuth",
     "runId": "123456789",
@@ -826,9 +826,9 @@ raise "TEST FAILURE: rolling must wait for verification and OSV" unless Array(ro
 raise "TEST FAILURE: OSV must fail on vulnerable dependencies" unless jobs.fetch("osv-scan").fetch("with").fetch("fail-on-vuln") == true
 RUBY
 
-grep -Fq 'verify-release-candidate.sh --existing' "${PROJECT_DIR}/README.md" \
+grep -Fq 'verify-release-candidate.sh --existing' "${PROJECT_DIR}/docs/verification.md" \
   || fail "README must document offline verification of an existing candidate"
-grep -Fq 'releases/latest/download/veloauth-latest.jar' "${PROJECT_DIR}/README.md" \
+grep -Fq 'releases/latest/download/veloauth-latest.jar' "${PROJECT_DIR}/docs/architecture.md" \
   || fail "README must document the permanent rolling download URL owned by the latest release"
 
 echo "Release artifact fixture tests passed"

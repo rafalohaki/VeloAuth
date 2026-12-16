@@ -21,7 +21,7 @@ public final class PlayerLocaleUtils {
         }
         try {
             return player.getEffectiveLocale();
-        } catch (RuntimeException e) {
+        } catch (RuntimeException _) {
             return null;
         }
     }

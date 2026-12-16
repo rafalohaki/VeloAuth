@@ -67,42 +67,54 @@ class UnregisterCommand implements SimpleCommand {
 
             var deleteResult = ctx.databaseManager().deletePlayer(nickname).join();
 
-            if (handleDatabaseError(deleteResult, source, nickname, "Admin unregistration delete failed for")) {
+            if (handleDatabaseError(deleteResult, source, nickname,
+                    "Admin unregistration delete failed for")) {
                 return;
             }
 
-            boolean deleted = Boolean.TRUE.equals(deleteResult.getValue());
-            if (deleted) {
-                ctx.authCache().removeAuthorizedPlayer(playerUuid);
-                ctx.authCache().endSession(playerUuid);
-                ctx.authCache().removePremiumPlayer(nickname);
-
-                ctx.plugin().getServer().getPlayer(nickname).ifPresent(player -> {
-                    player.disconnect(ctx.playerComponent(
-                            player, "general.kick.message", NamedTextColor.YELLOW));
-                    ctx.logger().info("Disconnected player {} — account deleted by admin", nickname);
-                });
-
-                source.sendMessage(ctx.messages().component(
-                        "admin.account_deleted", NamedTextColor.GREEN, nickname));
-                String adminName = source instanceof Player player ? player.getUsername() : "CONSOLE";
-                ctx.logger().info(AUTH_MARKER, "Admin {} deleted player account: {}", adminName, nickname);
-
-                AuditLogService audit = ctx.plugin().getAuditLogService();
-                if (audit != null) {
-                    String adminIp = source instanceof Player p ? PlayerAddressUtils.getPlayerIp(p) : null;
-                    audit.save(AuditEventType.UNREGISTER, nickname, adminIp, "admin=" + adminName);
-                }
-
+            if (Boolean.TRUE.equals(deleteResult.getValue())) {
+                completeAdminUnregistration(source, nickname, playerUuid);
             } else {
                 CommandHelper.sendError(source, ctx.messages(), ERROR_DATABASE_QUERY);
-                ctx.logger().error(DB_MARKER, "Failed to delete player account: {} (admin action)", nickname);
+                ctx.logger().error(DB_MARKER,
+                        "Failed to delete player account: {} (admin action)", nickname);
             }
-
         } catch (Exception e) {
             ctx.logger().error(DB_MARKER, "Error during admin account deletion: {}", nickname, e);
             CommandHelper.sendError(source, ctx.messages(), ERROR_DATABASE_QUERY);
         }
+    }
+
+    private void completeAdminUnregistration(CommandSource source, String nickname, UUID playerUuid) {
+        ctx.authCache().removeAuthorizedPlayer(playerUuid);
+        ctx.authCache().endSession(playerUuid);
+        ctx.authCache().removePremiumPlayer(nickname);
+
+        disconnectOnlinePlayer(nickname);
+        source.sendMessage(ctx.messages().component(
+                "admin.account_deleted", NamedTextColor.GREEN, nickname));
+        String adminName = source instanceof Player player ? player.getUsername() : "CONSOLE";
+        ctx.logger().info(AUTH_MARKER, "Admin {} deleted player account: {}", adminName, nickname);
+        saveDeletionAudit(source, nickname, adminName);
+    }
+
+    private void disconnectOnlinePlayer(String nickname) {
+        ctx.plugin().getServer().getPlayer(nickname).ifPresent(player -> {
+            player.disconnect(ctx.playerComponent(
+                    player, "general.kick.message", NamedTextColor.YELLOW));
+            ctx.logger().info("Disconnected player {} — account deleted by admin", nickname);
+        });
+    }
+
+    private void saveDeletionAudit(CommandSource source, String nickname, String adminName) {
+        AuditLogService audit = ctx.plugin().getAuditLogService();
+        if (audit == null) {
+            return;
+        }
+        String adminIp = source instanceof Player player
+                ? PlayerAddressUtils.getPlayerIp(player)
+                : null;
+        audit.save(AuditEventType.UNREGISTER, nickname, adminIp, "admin=" + adminName);
     }
 
     private boolean handleDatabaseError(DatabaseManager.DbResult<?> result, CommandSource source, String nickname, String operation) {
@@ -112,7 +124,7 @@ class UnregisterCommand implements SimpleCommand {
     private UUID parsePlayerUuid(RegisteredPlayer registeredPlayer, String nickname, CommandSource source) {
         try {
             return UUID.fromString(registeredPlayer.getUuid());
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException _) {
             ctx.logger().warn("Invalid UUID for player {}: {}", nickname, registeredPlayer.getUuid());
             source.sendMessage(ctx.messages().component("admin.uuid_invalid", NamedTextColor.RED));
             return null;

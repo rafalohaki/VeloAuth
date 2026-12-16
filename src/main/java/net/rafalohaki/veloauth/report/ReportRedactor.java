@@ -2,6 +2,7 @@ package net.rafalohaki.veloauth.report;
 
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -56,17 +57,37 @@ final class ReportRedactor {
      * against an anchored line is linear. The closing quote is reconstructed in the replacement
      * from the captured opening quote, so an unterminated quoted secret is still redacted (and
      * even normalised to a closed quote) — it never leaks.
+     * <p>
+     * The key itself may be quoted ({@code "password": "xxx"}), which is valid YAML and used
+     * by some operators; the optional quote groups preserve that spelling.
      */
     private static final Pattern YAML_KEY_VALUE = Pattern.compile(
-            "(?m)^[ \\t]*([A-Za-z0-9._-]+)([ \\t]*[:=][ \\t]*)([\"']?).*$"
+            "(?m)^[ \\t]*([\"']?)([A-Za-z0-9._-]+)([\"']?)([ \\t]*[:=][ \\t]*)([\"']?).*$"
+    );
+
+    /**
+     * A key inside a YAML flow mapping, for example the {@code password: hunter2} entry of a
+     * map written on one line.
+     * The first pass only sees keys at the start of a line, so keys preceded by an opening
+     * brace or a comma need their own pass. The value is intentionally not part of the match: a
+     * non-secret key must not swallow the rest of the flow mapping before the secret key is
+     * inspected (and scanning the value here would make long flow mappings quadratic). For a
+     * secret key the remaining line is removed by the caller; no nested quantifiers and no
+     * backreferences are involved.
+     */
+    private static final Pattern FLOW_MAPPING_KEY = Pattern.compile(
+            "([\\{,][ \\t]*[\"']?([A-Za-z0-9._-]+)[\"']?[ \\t]*[:=][ \\t]*)([\"']?)"
     );
 
     /**
      * Credentials embedded in a connection URL: {@code scheme://user:pass@host}.
-     * Captures everything between {@code://} and the {@code @} and replaces it.
+     * Captures everything between {@code://} and the LAST {@code @} of the token and replaces
+     * it. Greedy matching backtracks to the last {@code @} just like
+     * {@code SettingsLoader.parseConnectionCredentials}, so a raw {@code /} or {@code @} in the
+     * password cannot hide the credentials; quotes and whitespace delimit the URL token.
      */
     private static final Pattern URL_CREDENTIALS = Pattern.compile(
-            "(://)[^\\s/]*(@)"
+            "(://)[^\\s\"']*(@)"
     );
 
     /** Secret assignments inside JDBC/URI query strings and connection-parameters values. */
@@ -105,10 +126,58 @@ final class ReportRedactor {
         if (input == null || input.isEmpty()) {
             return input;
         }
-        return YAML_KEY_VALUE.matcher(input).replaceAll(m ->
-                isSecretKey(m.group(1))
-                        ? m.group(1) + m.group(2) + m.group(3) + REDACTED + m.group(3)
+        String redacted = YAML_KEY_VALUE.matcher(input).replaceAll(m ->
+                isSecretKey(m.group(2))
+                        ? m.group(1) + m.group(2) + m.group(3) + m.group(4)
+                                + m.group(5) + REDACTED + m.group(5)
                         : m.group());
+        return redactFlowMappingSecrets(redacted);
+    }
+
+    private static String redactFlowMappingSecrets(String input) {
+        Matcher matcher = FLOW_MAPPING_KEY.matcher(input);
+        StringBuilder redacted = new StringBuilder(input.length());
+        int copied = 0;
+        int searchFrom = 0;
+        while (searchFrom < input.length()) {
+            if (!findNextSecretKey(matcher, input, searchFrom)) {
+                break;
+            }
+            int valueStart = matcher.end(3);
+            int end = lineEnd(input, valueStart);
+            String quote = matcher.group(3);
+            redacted.append(input, copied, valueStart)
+                    .append(REDACTED)
+                    .append(quote);
+            copied = end;
+            searchFrom = end;
+        }
+        if (copied == 0) {
+            return input;
+        }
+        return redacted.append(input, copied, input.length()).toString();
+    }
+
+    /**
+     * Positions {@code matcher} on the next flow-mapping key whose value is a secret.
+     * Non-secret keys are skipped by resuming after the key name so a secret pair later on the
+     * same line is still found; the secret key's own match is left for the caller to copy.
+     *
+     * @return {@code true} when the matcher is positioned on a secret key
+     */
+    private static boolean findNextSecretKey(Matcher matcher, String input, int from) {
+        int searchFrom = from;
+        while (searchFrom < input.length()) {
+            matcher.region(searchFrom, input.length());
+            if (!matcher.find()) {
+                return false;
+            }
+            if (isSecretKey(matcher.group(2))) {
+                return true;
+            }
+            searchFrom = matcher.end(2);
+        }
+        return false;
     }
 
     /**

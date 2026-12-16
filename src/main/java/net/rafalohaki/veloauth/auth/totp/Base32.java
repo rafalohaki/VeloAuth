@@ -77,18 +77,12 @@ final class Base32 {
         if (clean.isEmpty()) {
             return new byte[0];
         }
-        int outputLen = clean.length() * BITS_PER_CHAR / BITS_PER_BYTE;
-        byte[] result = new byte[outputLen];
+        byte[] result = new byte[clean.length() * BITS_PER_CHAR / BITS_PER_BYTE];
         int buffer = 0;
         int bits = 0;
         int outIdx = 0;
         for (int i = 0; i < clean.length(); i++) {
-            char c = clean.charAt(i);
-            int v = (c < DECODE.length) ? DECODE[c] : -1;
-            if (v < 0) {
-                throw new IllegalArgumentException("Invalid Base32 character: '" + c + "' at index " + i);
-            }
-            buffer = (buffer << BITS_PER_CHAR) | v;
+            buffer = (buffer << BITS_PER_CHAR) | decodeValue(clean.charAt(i), i);
             bits += BITS_PER_CHAR;
             if (bits >= BITS_PER_BYTE) {
                 bits -= BITS_PER_BYTE;
@@ -96,5 +90,13 @@ final class Base32 {
             }
         }
         return result;
+    }
+
+    private static int decodeValue(char c, int index) {
+        int value = c < DECODE.length ? DECODE[c] : -1;
+        if (value < 0) {
+            throw new IllegalArgumentException("Invalid Base32 character: '" + c + "' at index " + index);
+        }
+        return value;
     }
 }

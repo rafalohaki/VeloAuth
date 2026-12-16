@@ -7,13 +7,13 @@ TEST_MODE="${VELOAUTH_RELEASE_ARTIFACT_TEST_MODE:-false}"
 
 BUILD_COMMAND="./mvnw -B -V clean verify pmd:cpd-check -DskipTests=false"
 JDK_IDENTITY="Eclipse Temurin 25.0.4+7"
-MAVEN_IDENTITY="Apache Maven 3.10.0"
+MAVEN_IDENTITY="Apache Maven 3.10.2"
 REPOSITORY="rafalohaki/VeloAuth"
 PINNED_JAVA_VERSION="25.0.4"
 PINNED_JAVA_RUNTIME_PREFIX="25.0.4+7"
 PINNED_JAVA_VENDOR="Eclipse Adoptium"
 PINNED_JAVA_VENDOR_VERSION="Temurin-25.0.4+7"
-PINNED_MAVEN_VERSION="3.10.0"
+PINNED_MAVEN_VERSION="3.10.2"
 
 fail() {
   echo "$1" >&2
