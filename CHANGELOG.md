@@ -4,6 +4,21 @@ All notable user-visible changes to VeloAuth are documented in this file.
 
 ## [Unreleased]
 
+## [1.6.5] - 2026-12-24
+
+### Security
+
+- Block unauthenticated players from executing proxy and plugin commands before dispatch via a
+  high-priority `CommandExecuteEvent` guard (including `/velocity`, `/lpv`, `/server`,
+  `/unregister`, `/vauth`, `/changepassword`, and non-`verify` `/2fa` subcommands), regardless of
+  LuckPerms permissions such as `*` (#111). Only `/login` (`log`, `l`), `/register` (`reg`),
+  `/logout`, and `/2fa verify` (`totp`, `twofa`) during a pending `LOGIN` TOTP challenge remain
+  reachable pre-authentication; online-mode players and Floodgate bypass players retain access.
+- Require full authorization and an active session for player callers on `/unregister`, `/vauth`
+  (including `2fa-remove`, `reload`, `cache-reset`, `stats`, `conflicts`, and `report`),
+  `/changepassword` (both `hasPermission` and `execute`), and `/2fa` non-pending flows (#111).
+  Console execution is unchanged.
+
 ## [1.6.4] - 2026-12-16
 
 ### Added

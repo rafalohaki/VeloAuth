@@ -32,9 +32,14 @@ class UnregisterCommand implements SimpleCommand {
     }
 
     @Override
+    public boolean hasPermission(Invocation invocation) {
+        return CommandHelper.isAuthorizedAdmin(invocation, ctx);
+    }
+
+    @Override
     @SuppressWarnings("FutureReturnValueIgnored")
     public void execute(Invocation invocation) {
-        CommandHelper.runAsAdmin(invocation, ctx.messages(), (source, args) -> {
+        CommandHelper.runAsAuthorizedAdmin(invocation, ctx, (source, args) -> {
             if (args.length != 1) {
                 CommandHelper.sendError(source, ctx.messages(), "admin.unregister.usage");
                 return;

@@ -28,6 +28,9 @@ abstract class AbstractPasswordCommand implements SimpleCommand {
     @Override
     @SuppressWarnings("FutureReturnValueIgnored")
     public final void execute(Invocation invocation) {
+        if (!authorizeInvocation(invocation)) {
+            return;
+        }
         CommandHelper.PasswordCommandInputs inputs =
                 CommandHelper.requirePasswordCommandInputs(
                         invocation, ctx, usageKey, passwordArgumentIndex, requireConfirmation);
@@ -36,6 +39,10 @@ abstract class AbstractPasswordCommand implements SimpleCommand {
         }
         beginPasswordFlow(inputs.player(), inputs.first(), inputs.second(),
                 inputs.passwordSettings(), inputs.operation());
+    }
+
+    boolean authorizeInvocation(Invocation invocation) {
+        return true;
     }
 
     abstract void beginPasswordFlow(

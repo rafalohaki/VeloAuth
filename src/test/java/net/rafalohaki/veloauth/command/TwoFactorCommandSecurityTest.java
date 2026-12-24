@@ -121,6 +121,7 @@ class TwoFactorCommandSecurityTest {
 
         AuthCache authCache = mock(AuthCache.class);
         when(authCache.isPlayerAuthorized(connectionUuid, "192.0.2.71")).thenReturn(true);
+        when(authCache.hasActiveSession(connectionUuid, nickname, "192.0.2.71")).thenReturn(true);
         Settings settings = mock(Settings.class);
         when(settings.getTwoFactorSettings()).thenReturn(new Settings.TwoFactorSettings());
         TotpService totpService = mock(TotpService.class);
@@ -153,6 +154,7 @@ class TwoFactorCommandSecurityTest {
 
         AuthCache authCache = mock(AuthCache.class);
         when(authCache.isPlayerAuthorized(connectionUuid, "192.0.2.72")).thenReturn(true);
+        when(authCache.hasActiveSession(connectionUuid, nickname, "192.0.2.72")).thenReturn(true);
         Settings settings = mock(Settings.class);
         when(settings.getTwoFactorSettings()).thenReturn(new Settings.TwoFactorSettings());
         TotpService totpService = mock(TotpService.class);
@@ -188,6 +190,7 @@ class TwoFactorCommandSecurityTest {
     private static AuthCache authorizedCache(UUID uuid, String ip) {
         AuthCache authCache = mock(AuthCache.class);
         when(authCache.isPlayerAuthorized(uuid, ip)).thenReturn(true);
+        when(authCache.hasActiveSession(any(UUID.class), anyString(), eq(ip))).thenReturn(true);
         return authCache;
     }
 

@@ -110,6 +110,7 @@ class CommandContextOwnershipTest {
         when(databaseManager.findPlayerByNickname("SharedName")).thenReturn(
                 CompletableFuture.completedFuture(DatabaseManager.DbResult.success(ownerRow)));
         when(authCache.isPlayerAuthorized(connectionUuid, TEST_IP)).thenReturn(true);
+        when(authCache.hasActiveSession(connectionUuid, "SharedName", TEST_IP)).thenReturn(true);
 
         new TwoFactorCommand(context).execute(invocation(player, "setup"));
 
@@ -128,6 +129,8 @@ class CommandContextOwnershipTest {
         RegisteredPlayer ownerRow = passwordRow("SharedName", offlineUuid("SharedName"));
         when(databaseManager.findPlayerByNickname("SharedName")).thenReturn(
                 CompletableFuture.completedFuture(DatabaseManager.DbResult.success(ownerRow)));
+        when(authCache.isPlayerAuthorized(connectionUuid, TEST_IP)).thenReturn(true);
+        when(authCache.hasActiveSession(connectionUuid, "SharedName", TEST_IP)).thenReturn(true);
 
         new ChangePasswordCommand(context).execute(
                 invocation(player, "wrongOldPassword", "newPassword123"));

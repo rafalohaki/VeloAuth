@@ -4,6 +4,7 @@ import com.velocitypowered.api.command.CommandSource;
 import com.velocitypowered.api.command.SimpleCommand;
 import com.velocitypowered.api.proxy.Player;
 import net.kyori.adventure.text.format.NamedTextColor;
+import net.rafalohaki.veloauth.cache.AuthCache;
 import net.rafalohaki.veloauth.config.Settings;
 import net.rafalohaki.veloauth.i18n.Messages;
 import net.rafalohaki.veloauth.lifecycle.ConnectionLifecycleRegistry;
@@ -191,15 +192,37 @@ public final class CommandHelper {
     }
 
     /**
+     * Checks whether a player holds both a matching authorization cache entry and an active
+     * session for their current IP address.
+     */
+    public static boolean isPlayerFullyAuthorized(Player player, AuthCache authCache) {
+        String playerIp = PlayerAddressUtils.getPlayerIp(player);
+        return authCache.isPlayerAuthorized(player.getUniqueId(), playerIp)
+                && authCache.hasActiveSession(player.getUniqueId(), player.getUsername(), playerIp);
+    }
+
+    /**
      * {@link SimpleCommand#hasPermission} helper for commands that require an already-authorized
-     * player (e.g. {@code /changepassword}). Console always returns {@code true}.
+     * player with an active session (e.g. {@code /changepassword}). Console always returns {@code true}.
      */
     public static boolean isPlayerAuthorized(SimpleCommand.Invocation invocation, CommandContext ctx) {
         if (!(invocation.source() instanceof Player player)) {
             return true;
         }
-        return ctx.authCache().isPlayerAuthorized(
-                player.getUniqueId(), PlayerAddressUtils.getPlayerIp(player));
+        return isPlayerFullyAuthorized(player, ctx.authCache());
+    }
+
+    /**
+     * {@link SimpleCommand#hasPermission} helper for admin commands: requires
+     * {@code veloauth.admin}, and when invoked by a player also requires full authentication.
+     */
+    public static boolean isAuthorizedAdmin(SimpleCommand.Invocation invocation, CommandContext ctx) {
+        CommandSource source = invocation.source();
+        if (!source.hasPermission("veloauth.admin")) {
+            return false;
+        }
+        return !(source instanceof Player player)
+                || isPlayerFullyAuthorized(player, ctx.authCache());
     }
 
     /**
@@ -251,6 +274,24 @@ public final class CommandHelper {
                                   java.util.function.BiConsumer<CommandSource, String[]> body) {
         CommandSource source = invocation.source();
         if (!checkAdminPermission(source, messages)) {
+            return;
+        }
+        body.accept(source, invocation.arguments());
+    }
+
+    /**
+     * Convenience wrapper for admin commands that additionally enforces full player
+     * authentication when invoked by a {@link Player} (console remains unaffected).
+     */
+    public static void runAsAuthorizedAdmin(SimpleCommand.Invocation invocation, CommandContext ctx,
+                                            java.util.function.BiConsumer<CommandSource, String[]> body) {
+        CommandSource source = invocation.source();
+        if (!checkAdminPermission(source, ctx.messages())) {
+            return;
+        }
+        if (source instanceof Player player && !isPlayerFullyAuthorized(player, ctx.authCache())) {
+            player.sendMessage(playerMessage(
+                    player, ctx.settings(), ctx.messages(), "auth.must_login", NamedTextColor.RED));
             return;
         }
         body.accept(source, invocation.arguments());

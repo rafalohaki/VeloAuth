@@ -85,8 +85,7 @@ class TwoFactorCommand implements SimpleCommand {
         if (!(invocation.source() instanceof Player player)) {
             return true;
         }
-        boolean authorized = ctx.authCache().isPlayerAuthorized(
-                player.getUniqueId(), PlayerAddressUtils.getPlayerIp(player));
+        boolean authorized = CommandHelper.isPlayerFullyAuthorized(player, ctx.authCache());
         boolean hasPending = ctx.pendingTotpStore().get(player.getUniqueId()).isPresent();
         return authorized || hasPending;
     }
@@ -446,7 +445,7 @@ class TwoFactorCommand implements SimpleCommand {
      */
     private RegisteredPlayer loadAuthorizedPlayerOrNull(
             Player player, String opName, ConnectionLifecycleRegistry.Operation operation) {
-        if (!ctx.authCache().isPlayerAuthorized(player.getUniqueId(), PlayerAddressUtils.getPlayerIp(player))) {
+        if (!CommandHelper.isPlayerFullyAuthorized(player, ctx.authCache())) {
             sendIfCurrent(operation, () -> player.sendMessage(
                     ctx.playerComponent(player, "auth.must_login", NamedTextColor.RED)));
             return null;

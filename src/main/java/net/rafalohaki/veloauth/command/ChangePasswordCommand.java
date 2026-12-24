@@ -33,6 +33,17 @@ class ChangePasswordCommand extends AbstractPasswordCommand {
     }
 
     @Override
+    boolean authorizeInvocation(Invocation invocation) {
+        if (CommandHelper.isPlayerAuthorized(invocation, ctx)) {
+            return true;
+        }
+        if (invocation.source() instanceof Player player) {
+            player.sendMessage(ctx.playerComponent(player, "auth.must_login", NamedTextColor.RED));
+        }
+        return false;
+    }
+
+    @Override
     void beginPasswordFlow(
             Player player, String oldPassword, String newPassword,
             Settings.PasswordSettings passwordSettings,

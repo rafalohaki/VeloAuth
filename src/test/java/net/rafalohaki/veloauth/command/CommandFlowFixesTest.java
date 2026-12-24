@@ -187,6 +187,7 @@ class CommandFlowFixesTest {
 
     @Test
     void testChangePasswordCommand_WhenLockHeld_ShowsInProgressMessage() {
+        authorizePlayerInCache(playerUuid, TEST_PLAYER_NAME, TEST_IP);
         ChangePasswordCommand command = new ChangePasswordCommand(inlineContext);
         var operation = inlineContext.captureConnectionOperation(player);
         assertNotNull(operation);
@@ -216,6 +217,7 @@ class CommandFlowFixesTest {
 
     @Test
     void testChangePasswordCommand_InvalidPassword_ShowsLocalizedValidationMessage() {
+        authorizePlayerInCache(playerUuid, TEST_PLAYER_NAME, TEST_IP);
         ChangePasswordCommand command = new ChangePasswordCommand(inlineContext);
 
         command.execute(invocation(player, "oldPassword", "short"));
@@ -225,6 +227,90 @@ class CommandFlowFixesTest {
         List<String> sentMessages = capturedTexts(messagesCaptor);
         assertTrue(sentMessages.contains(messages.get("validation.password.too_short", 6)));
         assertFalse(sentMessages.contains("validation.password.too_short"));
+    }
+
+    @Test
+    void testUnregisterCommand_UnauthenticatedAdminPlayer_DeniedEvenWithWildcardPermission() {
+        when(player.hasPermission("veloauth.admin")).thenReturn(true);
+        UnregisterCommand command = new UnregisterCommand(inlineContext);
+
+        assertFalse(command.hasPermission(invocation(player, "Victim")));
+        command.execute(invocation(player, "Victim"));
+
+        ArgumentCaptor<Component> captor = ArgumentCaptor.forClass(Component.class);
+        verify(player).sendMessage(captor.capture());
+        assertTrue(capturedTexts(captor).contains(messages.get("auth.must_login")));
+        assertTrue(databaseManager.deletedPlayers().isEmpty());
+    }
+
+    @Test
+    void testUnregisterCommand_AuthorizedWithoutActiveSession_Denied() {
+        when(player.hasPermission("veloauth.admin")).thenReturn(true);
+        RegisteredPlayer registeredPlayer = createRegisteredPlayer(TEST_PLAYER_NAME, playerUuid, hash("pw"));
+        authCache.addAuthorizedPlayer(playerUuid, CachedAuthUser.fromRegisteredPlayer(registeredPlayer, false));
+        UnregisterCommand command = new UnregisterCommand(inlineContext);
+
+        assertFalse(command.hasPermission(invocation(player, "Victim")));
+        command.execute(invocation(player, "Victim"));
+
+        ArgumentCaptor<Component> captor = ArgumentCaptor.forClass(Component.class);
+        verify(player).sendMessage(captor.capture());
+        assertTrue(capturedTexts(captor).contains(messages.get("auth.must_login")));
+        assertTrue(databaseManager.deletedPlayers().isEmpty());
+    }
+
+    @Test
+    void testUnregisterCommand_ConsoleWithAdminPermission_Allowed() {
+        when(commandSource.hasPermission("veloauth.admin")).thenReturn(true);
+        UnregisterCommand command = new UnregisterCommand(inlineContext);
+
+        assertTrue(command.hasPermission(invocation(commandSource, "Victim")));
+    }
+
+    @Test
+    void testVAuthCommand_UnauthenticatedAdminPlayer_DeniedEvenWithAdminPermission() {
+        when(player.hasPermission("veloauth.admin")).thenReturn(true);
+        authorizePlayerInCache(UUID.randomUUID(), "OtherPlayer", "10.0.0.99");
+        VAuthCommand command = new VAuthCommand(inlineContext);
+
+        assertFalse(command.hasPermission(invocation(player, "cache-reset")));
+        command.execute(invocation(player, "cache-reset"));
+
+        ArgumentCaptor<Component> captor = ArgumentCaptor.forClass(Component.class);
+        verify(player).sendMessage(captor.capture());
+        assertTrue(capturedTexts(captor).contains(messages.get("auth.must_login")));
+        assertEquals(1, authCache.getStats().authorizedPlayersCount());
+    }
+
+    @Test
+    void testVAuthCommand_AuthenticatedAdminPlayer_Allowed() {
+        when(player.hasPermission("veloauth.admin")).thenReturn(true);
+        authorizePlayerInCache(playerUuid, TEST_PLAYER_NAME, TEST_IP);
+        VAuthCommand command = new VAuthCommand(inlineContext);
+
+        assertTrue(command.hasPermission(invocation(player, "cache-reset")));
+    }
+
+    @Test
+    void testChangePasswordCommand_UnauthenticatedAndExpiredSession_DeniedInExecuteAndHasPermission() {
+        ChangePasswordCommand command = new ChangePasswordCommand(inlineContext);
+        assertFalse(command.hasPermission(invocation(player, "oldPassword", "newPassword123")));
+
+        RegisteredPlayer registeredPlayer = createRegisteredPlayer(TEST_PLAYER_NAME, playerUuid, hash("oldPassword"));
+        authCache.addAuthorizedPlayer(playerUuid, CachedAuthUser.fromRegisteredPlayer(registeredPlayer, false));
+        assertFalse(command.hasPermission(invocation(player, "oldPassword", "newPassword123")));
+
+        command.execute(invocation(player, "oldPassword", "newPassword123"));
+
+        ArgumentCaptor<Component> captor = ArgumentCaptor.forClass(Component.class);
+        verify(player).sendMessage(captor.capture());
+        assertTrue(capturedTexts(captor).contains(messages.get("auth.must_login")));
+    }
+
+    private void authorizePlayerInCache(UUID uuid, String name, String ip) {
+        RegisteredPlayer registered = createRegisteredPlayer(name, uuid, hash("pw"));
+        authCache.addAuthorizedPlayer(uuid, CachedAuthUser.fromRegisteredPlayer(registered, false));
+        authCache.startSession(uuid, name, ip);
     }
 
     @Test
@@ -762,6 +848,7 @@ class CommandFlowFixesTest {
                 TEST_PLAYER_NAME, playerUuid, hash("secret123"));
         authCache.addAuthorizedPlayer(
                 playerUuid, CachedAuthUser.fromRegisteredPlayer(registeredPlayer, false));
+        authCache.startSession(playerUuid, TEST_PLAYER_NAME, TEST_IP);
         CompletableFuture<DatabaseManager.DbResult<RegisteredPlayer>> pendingLookup =
                 new CompletableFuture<>();
         databaseManager.setFindResult(TEST_PLAYER_NAME, pendingLookup);
@@ -796,6 +883,7 @@ class CommandFlowFixesTest {
         registeredPlayer.setTotpToken(secret);
         authCache.addAuthorizedPlayer(
                 playerUuid, CachedAuthUser.fromRegisteredPlayer(registeredPlayer, false));
+        authCache.startSession(playerUuid, TEST_PLAYER_NAME, TEST_IP);
         net.rafalohaki.veloauth.auth.totp.TotpService totpService =
                 mock(net.rafalohaki.veloauth.auth.totp.TotpService.class);
         when(totpService.matchedWindow(secret, "123456")).thenReturn(42L);
@@ -1265,6 +1353,8 @@ class CommandFlowFixesTest {
                 new ConcurrentLinkedDeque<>();
         private final java.util.concurrent.atomic.AtomicInteger savePlayerInvocations =
                 new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.List<String> deletedPlayers =
+                new java.util.concurrent.CopyOnWriteArrayList<>();
         private final java.util.concurrent.atomic.AtomicInteger updateLoginDataInvocations =
                 new java.util.concurrent.atomic.AtomicInteger();
         private volatile Runnable onSaveInvalidatingAuthorization;
@@ -1412,6 +1502,16 @@ class CommandFlowFixesTest {
 
         int savePlayerInvocations() {
             return savePlayerInvocations.get();
+        }
+
+        List<String> deletedPlayers() {
+            return List.copyOf(deletedPlayers);
+        }
+
+        @Override
+        public CompletableFuture<DbResult<Boolean>> deletePlayer(String nickname) {
+            deletedPlayers.add(nickname);
+            return CompletableFuture.completedFuture(DbResult.success(true));
         }
 
         int updateLoginDataInvocations() {

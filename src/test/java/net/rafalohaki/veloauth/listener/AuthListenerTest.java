@@ -1,6 +1,7 @@
 package net.rafalohaki.veloauth.listener;
 
 import com.velocitypowered.api.event.EventTask;
+import com.velocitypowered.api.event.command.CommandExecuteEvent;
 import com.velocitypowered.api.event.connection.LoginEvent;
 import com.velocitypowered.api.event.connection.PreLoginEvent;
 import com.velocitypowered.api.event.connection.DisconnectEvent;
@@ -1377,6 +1378,148 @@ class AuthListenerTest {
         Field initializedField = VeloAuth.class.getDeclaredField("initialized");
         initializedField.setAccessible(true);
         initializedField.set(plugin, value);
+    }
+
+    @Test
+    void onCommandExecute_UnauthenticatedPlayer_DeniesProxyAndAdminCommands() throws Exception {
+        Player player = createTestPlayer("Attacker", false, "127.0.0.1");
+        activateConnection(player);
+
+        List<String> blockedCommands = List.of(
+                "unregister Admin",
+                "vauth 2fa-remove Admin",
+                "vauth reload",
+                "lpv editor",
+                "luckperms:lpv editor",
+                "velocity plugins",
+                "server lobby",
+                "changepassword old new",
+                "2fa",
+                "2fa setup",
+                "2fa disable 123456",
+                "2fa status",
+                "2fa verify 123456",
+                "   /lpv editor"
+        );
+
+        for (String command : blockedCommands) {
+            CommandExecuteEvent event = new CommandExecuteEvent(player, command);
+            authListener.onCommandExecute(event);
+            assertFalse(event.getResult().isAllowed(), "Expected denied for command: " + command);
+        }
+        verify(player, org.mockito.Mockito.times(blockedCommands.size())).sendMessage(argThat((Component component) ->
+                PLAIN_TEXT.serialize(component).contains(messages.get("auth.must_login"))));
+    }
+
+    @Test
+    void onCommandExecute_UnauthenticatedPlayer_AllowsAuthCommands() throws Exception {
+        Player player = createTestPlayer("Newbie", false, "127.0.0.1");
+        activateConnection(player);
+
+        for (String command : List.of(
+                "login secret", "LOG secret", "l secret",
+                "register secret secret", "reg secret secret", "logout",
+                "   /login secret")) {
+            CommandExecuteEvent event = new CommandExecuteEvent(player, command);
+            authListener.onCommandExecute(event);
+            assertTrue(event.getResult().isAllowed(), "Expected allowed for command: " + command);
+        }
+        verify(player, never()).sendMessage(any(Component.class));
+    }
+
+    @Test
+    void onCommandExecute_PendingTotpLogin_AllowsOnlyVerifySubcommand() throws Exception {
+        Player player = createTestPlayer("TwoFactorUser", false, "127.0.0.1");
+        activateConnection(player);
+        PendingTotpStore pendingStore = new PendingTotpStore(Duration.ofSeconds(60), null);
+        setPluginField("pendingTotpStore", pendingStore);
+        RegisteredPlayer row = new RegisteredPlayer();
+        row.setNickname("TwoFactorUser");
+        row.setUuid(player.getUniqueId().toString());
+        pendingStore.put(PendingTotpState.forLogin(player.getUniqueId(), row, "127.0.0.1"));
+
+        for (String allowed : List.of("2fa verify 123456", "totp VERIFY 123456", "twofa	verify 123456")) {
+            CommandExecuteEvent event = new CommandExecuteEvent(player, allowed);
+            authListener.onCommandExecute(event);
+            assertTrue(event.getResult().isAllowed(), "Expected allowed for: " + allowed);
+        }
+        for (String denied : List.of("2fa", "2fa setup", "2fa disable 123456", "2fa status", "lpv editor")) {
+            CommandExecuteEvent event = new CommandExecuteEvent(player, denied);
+            authListener.onCommandExecute(event);
+            assertFalse(event.getResult().isAllowed(), "Expected denied for: " + denied);
+        }
+    }
+
+    @Test
+    void onCommandExecute_PendingTotpSetupWithoutSession_DeniesVerify() throws Exception {
+        Player player = createTestPlayer("SetupUser", false, "127.0.0.1");
+        activateConnection(player);
+        PendingTotpStore pendingStore = new PendingTotpStore(Duration.ofSeconds(60), null);
+        setPluginField("pendingTotpStore", pendingStore);
+        pendingStore.put(PendingTotpState.forSetup(player.getUniqueId(), "JBSWY3DPEHPK3PXP", "127.0.0.1"));
+
+        CommandExecuteEvent event = new CommandExecuteEvent(player, "2fa verify 123456");
+        authListener.onCommandExecute(event);
+        assertFalse(event.getResult().isAllowed());
+    }
+
+    @Test
+    void onCommandExecute_AuthorizedWithoutActiveSession_DeniesNonAuthCommands() throws Exception {
+        Player player = createTestPlayer("ExpiredSession", false, "127.0.0.1");
+        activateConnection(player);
+        when(authCache.isPlayerAuthorized(player.getUniqueId(), "127.0.0.1")).thenReturn(true);
+        when(authCache.hasActiveSession(player.getUniqueId(), "ExpiredSession", "127.0.0.1")).thenReturn(false);
+
+        CommandExecuteEvent denied = new CommandExecuteEvent(player, "unregister Admin");
+        authListener.onCommandExecute(denied);
+        assertFalse(denied.getResult().isAllowed());
+
+        CommandExecuteEvent loginAllowed = new CommandExecuteEvent(player, "login password");
+        authListener.onCommandExecute(loginAllowed);
+        assertTrue(loginAllowed.getResult().isAllowed());
+    }
+
+    @Test
+    void onCommandExecute_FullyAuthorizedOrOnlineModeOrConsole_AllowsCommands() throws Exception {
+        Player offlineAuth = createTestPlayer("LoggedIn", false, "127.0.0.1");
+        activateConnection(offlineAuth);
+        when(authCache.isPlayerAuthorized(offlineAuth.getUniqueId(), "127.0.0.1")).thenReturn(true);
+        when(authCache.hasActiveSession(offlineAuth.getUniqueId(), "LoggedIn", "127.0.0.1")).thenReturn(true);
+        CommandExecuteEvent offlineEvent = new CommandExecuteEvent(offlineAuth, "velocity plugins");
+        authListener.onCommandExecute(offlineEvent);
+        assertTrue(offlineEvent.getResult().isAllowed());
+
+        Player onlinePlayer = createTestPlayer("PremiumUser", true, "127.0.0.2");
+        activateConnection(onlinePlayer);
+        CommandExecuteEvent onlineEvent = new CommandExecuteEvent(onlinePlayer, "velocity plugins");
+        authListener.onCommandExecute(onlineEvent);
+        assertTrue(onlineEvent.getResult().isAllowed());
+
+        com.velocitypowered.api.command.CommandSource console =
+                mock(com.velocitypowered.api.command.CommandSource.class);
+        CommandExecuteEvent consoleEvent = new CommandExecuteEvent(console, "unregister Someone");
+        authListener.onCommandExecute(consoleEvent);
+        assertTrue(consoleEvent.getResult().isAllowed());
+    }
+
+    @Test
+    void onCommandExecute_UninitializedOrRetiredConnection_DeniesEvenLogin() throws Exception {
+        Player player = createTestPlayer("Retired", false, "127.0.0.1");
+        CommandExecuteEvent retiredEvent = new CommandExecuteEvent(player, "login secret");
+        authListener.onCommandExecute(retiredEvent);
+        assertFalse(retiredEvent.getResult().isAllowed());
+
+        activateConnection(player);
+        setPluginInitialized(false);
+        CommandExecuteEvent uninitEvent = new CommandExecuteEvent(player, "login secret");
+        authListener.onCommandExecute(uninitEvent);
+        assertFalse(uninitEvent.getResult().isAllowed());
+    }
+
+    private static Player createTestPlayer(String username, boolean onlineMode, String address) {
+        Player player = activePlayer(UUID.randomUUID(), username, address);
+        when(player.isOnlineMode()).thenReturn(onlineMode);
+        return player;
     }
 
     private void setPluginField(String fieldName, Object value) throws Exception {

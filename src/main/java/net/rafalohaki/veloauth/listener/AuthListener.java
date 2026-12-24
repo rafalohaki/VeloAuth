@@ -2,6 +2,7 @@ package net.rafalohaki.veloauth.listener;
 
 import com.velocitypowered.api.event.EventTask;
 import com.velocitypowered.api.event.Subscribe;
+import com.velocitypowered.api.event.command.CommandExecuteEvent;
 import com.velocitypowered.api.event.connection.DisconnectEvent;
 import com.velocitypowered.api.event.connection.LoginEvent;
 import com.velocitypowered.api.event.connection.PostLoginEvent;
@@ -17,6 +18,8 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.rafalohaki.veloauth.VeloAuth;
 import net.rafalohaki.veloauth.auth.ConflictModeService;
+import net.rafalohaki.veloauth.auth.totp.PendingTotpState;
+import net.rafalohaki.veloauth.auth.totp.PendingTotpStore;
 import net.rafalohaki.veloauth.cache.AuthCache;
 import net.rafalohaki.veloauth.config.Settings;
 import net.rafalohaki.veloauth.connection.ConnectionManager;
@@ -41,6 +44,7 @@ import java.net.InetAddress;
 import java.net.SocketAddress;
 import java.time.Duration;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -61,6 +65,10 @@ public class AuthListener {
     private static final Duration PENDING_LOGIN_TTL = Duration.ofSeconds(30);
     private static final String MSG_CONNECTION_ERROR_DATABASE = "connection.error.database";
     private static final String MSG_CONNECTION_ERROR_GENERIC = "connection.error.generic";
+    private static final Set<String> PRE_AUTH_ALLOWED_COMMANDS =
+            Set.of("login", "log", "l", "register", "reg", "logout");
+    private static final Set<String> TWO_FACTOR_COMMANDS =
+            Set.of("2fa", "totp", "twofa");
 
     // Guards duplicate concurrent PreLogin events; a reconnect may replace an abandoned attempt.
     private final Cache<String, PendingLoginAttempt> pendingLogins = Caffeine.newBuilder()
@@ -590,6 +598,116 @@ public class AuthListener {
         } else {
             postLoginHandler.showConflictResolutionMessage(player);
         }
+    }
+
+    /**
+     * Blocks proxy commands for unauthenticated players before dispatch (including proxy-level
+     * and plugin commands such as {@code /velocity}, {@code /lpv}, {@code /unregister}, and
+     * {@code /vauth}) regardless of LuckPerms permissions. Only authentication commands and
+     * {@code /2fa verify} during a pending login challenge are permitted pre-auth.
+     */
+    @Subscribe(priority = Short.MAX_VALUE)
+    public void onCommandExecute(CommandExecuteEvent event) {
+        if (!(event.getCommandSource() instanceof Player player)) {
+            return;
+        }
+        if (!plugin.isInitialized()) {
+            event.setResult(CommandExecuteEvent.CommandResult.denied());
+            return;
+        }
+        Operation operation = connectionLifecycleRegistry.capture(player);
+        if (operation == null) {
+            event.setResult(CommandExecuteEvent.CommandResult.denied());
+            return;
+        }
+        if (isAllowedToExecuteCommands(player)
+                || isAllowedPreAuthCommand(player, event.getCommand())) {
+            return;
+        }
+        event.setResult(CommandExecuteEvent.CommandResult.denied());
+        connectionLifecycleRegistry.runIfCurrent(operation, () -> {
+            if (logger.isDebugEnabled()) {
+                // Never log raw command text — players can mistype passwords as slash commands.
+                logger.debug(SECURITY_MARKER,
+                        "Blocked unauthenticated command attempt by {}", player.getUsername());
+            }
+            if (player.isActive()) {
+                player.sendMessage(playerMessage(
+                        player, settings, messages, "auth.must_login", NamedTextColor.RED));
+            }
+        });
+    }
+
+    private boolean isAllowedToExecuteCommands(Player player) {
+        if (player.isOnlineMode()) {
+            return true;
+        }
+        Settings.FloodgateSettings floodgateSettings = settings.captureOperationSettings().floodgate();
+        if (RoutingPolicy.shouldBypassAuthServer(player, floodgateSettings)) {
+            return true;
+        }
+        return isOfflineSessionValid(player, PlayerAddressUtils.getPlayerIp(player));
+    }
+
+    private boolean isAllowedPreAuthCommand(Player player, String rawCommand) {
+        if (rawCommand == null) {
+            return false;
+        }
+        String trimmed = rawCommand.stripLeading();
+        if (!trimmed.isEmpty() && trimmed.charAt(0) == '/') {
+            trimmed = trimmed.substring(1).stripLeading();
+        }
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+
+        int firstSpace = findWhitespaceIndex(trimmed, 0);
+        String label = (firstSpace < 0 ? trimmed : trimmed.substring(0, firstSpace))
+                .toLowerCase(Locale.ROOT);
+        if (PRE_AUTH_ALLOWED_COMMANDS.contains(label)) {
+            return true;
+        }
+        return TWO_FACTOR_COMMANDS.contains(label)
+                && isPendingTwoFactorVerify(player, trimmed, firstSpace);
+    }
+
+    private boolean isPendingTwoFactorVerify(Player player, String trimmed, int afterLabel) {
+        if (afterLabel < 0) {
+            return false;
+        }
+        int subStart = skipWhitespace(trimmed, afterLabel);
+        if (subStart >= trimmed.length()) {
+            return false;
+        }
+        int subEnd = findWhitespaceIndex(trimmed, subStart);
+        String subcommand = (subEnd < 0
+                ? trimmed.substring(subStart)
+                : trimmed.substring(subStart, subEnd)).toLowerCase(Locale.ROOT);
+        if (!"verify".equals(subcommand)) {
+            return false;
+        }
+        PendingTotpStore pendingStore = plugin.getPendingTotpStore();
+        return pendingStore != null
+                && pendingStore.get(player.getUniqueId())
+                        .filter(state -> state.kind() == PendingTotpState.Kind.LOGIN)
+                        .isPresent();
+    }
+
+    private static int findWhitespaceIndex(String text, int start) {
+        for (int i = start; i < text.length(); i++) {
+            if (Character.isWhitespace(text.charAt(i))) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int skipWhitespace(String text, int start) {
+        int i = start;
+        while (i < text.length() && Character.isWhitespace(text.charAt(i))) {
+            i++;
+        }
+        return i;
     }
 
     /**

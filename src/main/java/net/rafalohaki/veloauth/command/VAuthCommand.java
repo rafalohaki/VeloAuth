@@ -37,8 +37,13 @@ class VAuthCommand implements SimpleCommand {
     }
 
     @Override
+    public boolean hasPermission(Invocation invocation) {
+        return CommandHelper.isAuthorizedAdmin(invocation, ctx);
+    }
+
+    @Override
     public void execute(Invocation invocation) {
-        CommandHelper.runAsAdmin(invocation, ctx.messages(), this::dispatchSubcommand);
+        CommandHelper.runAsAuthorizedAdmin(invocation, ctx, this::dispatchSubcommand);
     }
 
     private void dispatchSubcommand(CommandSource source, String[] args) {
