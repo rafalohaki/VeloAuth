@@ -122,6 +122,17 @@ public class RegisteredPlayer {
     private String originalNickname;
 
     /**
+     * Per-player premium switch, owned by external tools such as a website.
+     * {@code null} = automatic detection, {@code true} = require Mojang authentication,
+     * {@code false} = require password login.
+     *
+     * <p>VeloAuth sets it only when it creates the row; its UPDATE statements leave it out,
+     * so a cached row can never overwrite a value changed outside the proxy.
+     */
+    @DatabaseField(columnName = "PREMIUM_MODE")
+    private Boolean premiumMode;
+
+    /**
      * Konstruktor bezparametrowy wymagany przez ORMLite.
      */
     public RegisteredPlayer() {
@@ -334,6 +345,43 @@ public class RegisteredPlayer {
     }
 
     /**
+     * Returns the per-player premium switch.
+     *
+     * @return {@code null} for automatic detection, otherwise the forced premium state
+     */
+    public Boolean getPremiumMode() {
+        return premiumMode;
+    }
+
+    /**
+     * Sets the per-player premium switch; persisted only when the row is first inserted.
+     *
+     * @param premiumMode {@code null} for automatic detection
+     */
+    public void setPremiumMode(Boolean premiumMode) {
+        this.premiumMode = premiumMode;
+    }
+
+    /**
+     * Whether premium was switched on for this account.
+     *
+     * @return true when Mojang authentication is required
+     */
+    public boolean isPremiumForced() {
+        return Boolean.TRUE.equals(premiumMode);
+    }
+
+    /**
+     * Whether premium was switched off for this account. Without a password the switch is
+     * ignored: an offline-mode connection would have nothing to prove ownership with.
+     *
+     * @return true when password login is required
+     */
+    public boolean isPremiumDisabled() {
+        return Boolean.FALSE.equals(premiumMode) && hasPassword();
+    }
+
+    /**
      * Zwraca TOTP token gracza.
      *
      * @return TOTP token
@@ -462,10 +510,10 @@ public class RegisteredPlayer {
         return ("RegisteredPlayer{nickname='%s', lowercaseNickname='%s'," +
                 " ip='[REDACTED]', loginIp='[REDACTED]', uuid='%s'," +
                 " regDate=%d, loginDate=%d, hasPasswordHash=%b," +
-                " hasPremiumUuid=%b, preserveUuid=%b, conflictMode=%b}").formatted(
+                " hasPremiumUuid=%b, preserveUuid=%b, conflictMode=%b, premiumMode=%s}").formatted(
                 nickname, lowercaseNickname, redactValue(uuid),
                 regDate, loginDate, hash != null && !hash.isBlank(),
-                premiumUuid != null, preserveUuid, conflictMode);
+                premiumUuid != null, preserveUuid, conflictMode, premiumMode);
     }
 
     private static String normalizeOptionalHash(String hash) {

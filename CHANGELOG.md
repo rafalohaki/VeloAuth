@@ -4,6 +4,14 @@ All notable user-visible changes to VeloAuth are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Per-player premium switch: set `AUTH.PREMIUM_MODE` to `1` (premium), `0` (password login) or
+  `NULL` (automatic, the default) from a website or other tool; it applies from the next login.
+  The column is added automatically on startup. See `docs/configuration.md`.
+- `premium.default-mode` (`auto`, `cracked` or `premium`) sets the premium switch that newly
+  registered players start with.
+
 ## [1.6.5] - 2026-12-24
 
 ### Security

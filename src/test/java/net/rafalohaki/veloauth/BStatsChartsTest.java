@@ -164,7 +164,8 @@ class BStatsChartsTest {
                 checkEnabled,
                 false,
                 bypass,
-                new Settings.PremiumResolverSettings());
+                new Settings.PremiumResolverSettings(),
+                Settings.DefaultPremiumMode.AUTO);
     }
 
     private static void awaitLatch(CountDownLatch latch) {

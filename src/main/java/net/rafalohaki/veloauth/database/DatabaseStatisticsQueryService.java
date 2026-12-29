@@ -16,6 +16,7 @@ final class DatabaseStatisticsQueryService {
     private static final String AUTH_TABLE = "AUTH";
     private static final String HASH_COLUMN = "HASH";
     private static final String PREMIUM_UUID_COLUMN = "PREMIUMUUID";
+    private static final String PREMIUM_MODE_COLUMN = "PREMIUM_MODE";
     private static final String WHERE_CLAUSE = " WHERE ";
 
     private final DatabaseConfig config;
@@ -49,8 +50,10 @@ final class DatabaseStatisticsQueryService {
     }
 
     CompletableFuture<Integer> getTotalPremiumAccounts() {
-        String whereClause = quotedColumn(PREMIUM_UUID_COLUMN) + " IS NOT NULL OR ("
-                + missingPasswordHashClause() + ")";
+        // Mirrors DatabaseManager.isPlayerPremiumRuntime, including the PREMIUM_MODE switch.
+        String premiumMode = quotedColumn(PREMIUM_MODE_COLUMN);
+        String whereClause = premiumMode + " = TRUE OR (" + missingPasswordHashClause() + ") OR ("
+                + premiumMode + " IS NULL AND " + quotedColumn(PREMIUM_UUID_COLUMN) + " IS NOT NULL)";
         return supplyCount(buildCountQuery(whereClause), "Error getting total premium accounts");
     }
 

@@ -169,11 +169,13 @@ final class PremiumProfileReconciler {
 
     /**
      * A password account belongs to whoever knows its password and has no Mojang identity bound
-     * to it; a preserved UUID marks a migrated premium account instead.
+     * to it; a preserved UUID marks a migrated premium account instead. Switching premium on
+     * for the account hands it to the Mojang owner of the nickname.
      */
     static boolean isPasswordAccountWithoutPremiumIdentity(RegisteredPlayer player) {
         return parseUuid(player.getPremiumUuid()) == null
-                && player.hasPassword() && !player.isPreserveUuid();
+                && player.hasPassword() && !player.isPreserveUuid()
+                && !player.isPremiumForced();
     }
 
     /** Stamps the verified identity, recomputes preserve-uuid and saves only when needed. */
@@ -185,10 +187,21 @@ final class PremiumProfileReconciler {
             player.setPremiumUuid(verifiedPremiumUuid.toString());
             requiresSave = true;
         }
-        boolean preserveBackendUuid = (player.isPreserveUuid() || pendingLegacyBinding)
-                && !backendUuid.equals(verifiedPremiumUuid);
+        // A password account switched to premium keeps the UUID its backend data is keyed on.
+        boolean switchedFromPassword = player.isPremiumForced()
+                && storedPremiumUuid == null && player.hasPassword();
+        boolean preserveBackendUuid =
+                (player.isPreserveUuid() || pendingLegacyBinding || switchedFromPassword)
+                        && !backendUuid.equals(verifiedPremiumUuid);
         if (player.isPreserveUuid() != preserveBackendUuid) {
             player.setPreserveUuid(preserveBackendUuid);
+            requiresSave = true;
+        }
+        // The website has settled who owns the nickname, so an earlier conflict mark is stale.
+        if (player.isPremiumForced() && player.getConflictMode()) {
+            player.setConflictMode(false);
+            player.setConflictTimestamp(0L);
+            player.setOriginalNickname(null);
             requiresSave = true;
         }
         if (!persistBindingChanges(player, requiresSave)) {
@@ -198,7 +211,7 @@ final class PremiumProfileReconciler {
         UUID exposedUuid = preserveBackendUuid ? backendUuid : verifiedPremiumUuid;
         if (preserveBackendUuid) {
             logger.warn(PREMIUM_MARKER,
-                    "Preserving legacy LimboAuth backend UUID for {} after Mojang verification; "
+                    "Preserving the historical backend UUID for {} after Mojang verification; "
                             + "AUTH.UUID remains authoritative for backend data",
                     username);
         }

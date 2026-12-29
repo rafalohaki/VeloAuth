@@ -374,6 +374,17 @@ public class DatabaseManager {
     }
 
     /**
+     * Drops the cached row so the next lookup reads the database. Pre-login calls this because
+     * AUTH.PREMIUM_MODE is changed outside the proxy, where no save can refresh the cache.
+     */
+    public void evictCachedPlayer(String nickname) {
+        String normalizedNickname = normalizeNickname(nickname);
+        if (normalizedNickname != null) {
+            playerCache.invalidate(normalizedNickname);
+        }
+    }
+
+    /**
      * Enhanced player lookup with premium detection.
      */
     public CompletableFuture<DbResult<RegisteredPlayer>> findPlayerWithRuntimeDetection(String nickname) {
@@ -1038,6 +1049,14 @@ public class DatabaseManager {
             return false;
         }
 
+        // The per-player switch (AUTH.PREMIUM_MODE) overrides automatic detection.
+        if (player.isPremiumForced()) {
+            return true;
+        }
+        if (player.isPremiumDisabled()) {
+            return false;
+        }
+
         // Primary: premiumUuid is the authoritative premium marker (set only by
         // reconcileVerifiedPremiumProfile after Mojang verification, never by offline auth).
         String premiumUuid = player.getPremiumUuid();
@@ -1046,8 +1065,7 @@ public class DatabaseManager {
         }
 
         // Fallback: LimboAuth compatibility — premium players have null/empty hash.
-        // Keeps isPlayerPremiumRuntime consistent with getTotalPremiumAccounts() SQL:
-        //   PREMIUMUUID IS NOT NULL OR HASH IS NULL OR HASH = ''
+        // Keeps isPlayerPremiumRuntime consistent with getTotalPremiumAccounts() SQL.
         String hash = player.getHash();
         return hash == null || hash.isEmpty();
     }

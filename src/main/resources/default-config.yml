@@ -256,6 +256,16 @@ premium:
   # Security trade-off: bots with valid paid accounts reach backend resources
   # directly. Enable only when that reduced limbo isolation is acceptable.
   bypass-auth-server: false
+  # Premium mode that newly registered players start with (AUTH.PREMIUM_MODE).
+  # Existing accounts are not changed, and you can still switch each player
+  # later in the database.
+  #
+  # auto    (default): column stays NULL, premium is detected automatically.
+  # cracked: column is 0, players log in with a password. New Mojang owners must
+  #          /register too, so anyone can claim a premium nickname first.
+  # premium: column is 1, Mojang authentication is required from the next login.
+  #          WARNING: cracked players can register but cannot join again.
+  default-mode: auto
   resolver:
     # Query Mojang. If it is temporarily unavailable, VeloAuth also tries the official
     # Minecraft Services profile lookup. Both endpoints share this request budget.

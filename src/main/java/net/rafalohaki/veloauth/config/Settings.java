@@ -296,6 +296,11 @@ public class Settings {
         return activeSnapshot().premium().isAllowCrackedOnPremiumNicks();
     }
 
+    /** AUTH.PREMIUM_MODE given to newly registered accounts; {@code null} means automatic. */
+    public Boolean getNewPlayerPremiumMode() {
+        return activeSnapshot().premium().getDefaultMode().columnValue();
+    }
+
     public boolean isPremiumBypassAuthServerEnabled() {
         return activeSnapshot().premium().isBypassAuthServer();
     }
@@ -545,6 +550,41 @@ public class Settings {
         public String getSslPassword() { return sslPassword; }
     }
 
+    /** {@code premium.default-mode}: the premium switch new players start with. */
+    public enum DefaultPremiumMode {
+        AUTO("auto", null),
+        PREMIUM("premium", Boolean.TRUE),
+        CRACKED("cracked", Boolean.FALSE);
+
+        private final String configName;
+        private final Boolean columnValue;
+
+        DefaultPremiumMode(String configName, Boolean columnValue) {
+            this.configName = configName;
+            this.columnValue = columnValue;
+        }
+
+        /** Value stored in AUTH.PREMIUM_MODE; {@code null} leaves detection automatic. */
+        public Boolean columnValue() {
+            return columnValue;
+        }
+
+        public String configName() {
+            return configName;
+        }
+
+        /** Parses the config value, rejecting typos instead of silently falling back. */
+        static DefaultPremiumMode fromConfig(String value) {
+            for (DefaultPremiumMode mode : values()) {
+                if (mode.configName.equalsIgnoreCase(value.trim())) {
+                    return mode;
+                }
+            }
+            throw new IllegalArgumentException(
+                    "premium.default-mode must be one of auto, premium, cracked (got '" + value + "')");
+        }
+    }
+
     /**
      * Premium account detection configuration.
      */
@@ -552,21 +592,24 @@ public class Settings {
             boolean checkEnabled,
             boolean allowCrackedOnPremiumNicks,
             boolean bypassAuthServer,
-            PremiumResolverSettings resolver) {
+            PremiumResolverSettings resolver,
+            DefaultPremiumMode defaultMode) {
         public PremiumSettings() {
-            this(true, false, false, new PremiumResolverSettings());
+            this(true, false, false, new PremiumResolverSettings(), DefaultPremiumMode.AUTO);
         }
         public boolean isCheckEnabled() { return checkEnabled; }
         public boolean isAllowCrackedOnPremiumNicks() { return allowCrackedOnPremiumNicks; }
         public boolean isBypassAuthServer() { return bypassAuthServer; }
         public PremiumResolverSettings getResolver() { return resolver; }
+        public DefaultPremiumMode getDefaultMode() { return defaultMode; }
 
         PremiumSettings withHotValuesFrom(PremiumSettings configured) {
             return new PremiumSettings(
                     configured.checkEnabled,
                     configured.allowCrackedOnPremiumNicks,
                     configured.bypassAuthServer,
-                    resolver);
+                    resolver,
+                    configured.defaultMode);
         }
     }
 

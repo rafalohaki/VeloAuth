@@ -46,6 +46,8 @@ final class PremiumStatusResolver {
 
     CompletableFuture<PreLoginHandler.PremiumResolutionResult> resolve(
             String username, InetAddress sourceAddress, boolean signedKey) {
+        // PREMIUM_MODE is edited outside the proxy, so each login reads the row again.
+        databaseManager.evictCachedPlayer(username);
         CompletableFuture<DatabaseManager.DbResult<RegisteredPlayer>> authLookup =
                 databaseManager.findPlayerByNickname(username);
         if (authLookup == null) {
@@ -74,6 +76,15 @@ final class PremiumStatusResolver {
         RegisteredPlayer authPlayer = dbResult.getValue();
         if (authPlayer == null) {
             return resolveFromMemoryOrApi(username, sourceAddress);
+        }
+        if (authPlayer.isPremiumForced() || authPlayer.isPremiumDisabled()) {
+            // The per-player switch is final: no namesake lookup may override or flag it.
+            return resolveAuthoritativeAuthResult(username, authPlayer);
+        }
+        if (Boolean.FALSE.equals(authPlayer.getPremiumMode())) {
+            logger.warn(SECURITY_MARKER,
+                    "Ignoring PREMIUM_MODE=false for {}: the account has no password to log in with",
+                    username);
         }
         if (signedKey && !databaseManager.isPlayerPremiumRuntime(authPlayer)) {
             return resolveNamesakeForSignedKeyClient(username, sourceAddress, authPlayer);
