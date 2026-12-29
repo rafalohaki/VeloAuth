@@ -175,6 +175,7 @@ public final class SettingsValidator {
     static void validatePremium(Settings settings) {
         warnAllowCrackedOnPremiumNicks(settings);
         warnPremiumAuthServerBypass(settings);
+        warnNewPlayerPremiumMode(settings);
 
         Settings.PremiumResolverSettings resolver = settings.getPremiumResolverSettings();
         if (resolver == null) {
@@ -232,6 +233,15 @@ public final class SettingsValidator {
         }
         logger.warn("Config 'premium.allow-cracked-on-premium-nicks=true' — VeloAuth will NOT force Mojang auth for premium nicks without a DB record. Cracked clients can register premium nicknames first; nickname-theft protection is reduced.");
         logger.warn("Config 'premium.allow-cracked-on-premium-nicks=true' — New premium players connecting for the first time will get OFFLINE UUIDs permanently (Velocity PreLogin has no 'try online, fallback offline' mode). Existing premium owners in AUTH keep their established backend UUID identity.");
+    }
+
+    private static void warnNewPlayerPremiumMode(Settings settings) {
+        Settings.DefaultPremiumMode mode = settings.getPremiumSettings().getDefaultMode();
+        if (mode == Settings.DefaultPremiumMode.PREMIUM) {
+            logger.warn("Config 'premium.default-mode=premium' — every newly registered account requires Mojang authentication from its next login. Cracked players will be able to register but NOT to join again.");
+        } else if (mode == Settings.DefaultPremiumMode.CRACKED) {
+            logger.warn("Config 'premium.default-mode=cracked' — new premium players must register like cracked players, and anyone can register a premium nickname first.");
+        }
     }
 
     private static void warnPremiumAuthServerBypass(Settings settings) {

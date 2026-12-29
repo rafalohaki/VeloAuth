@@ -29,6 +29,7 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -1119,6 +1120,27 @@ class SettingsValidationTest {
                 "Rejected reload must preserve the active conflict-mode TTL");
         assertTrue(settings.isAllowCrackedOnPremiumNicks(),
                 "Rejected reload must preserve the active premium routing policy");
+    }
+
+    @Test
+    void defaultPremiumModeShouldLoadEachValueAndRejectTypos() {
+        Path configFile = tempDir.resolve("config.yml");
+
+        writeConfigFile(configFile, "language: en\n");
+        assertTrue(settings.load());
+        assertNull(settings.getNewPlayerPremiumMode(), "Missing key keeps automatic detection");
+
+        writeConfigFile(configFile, "premium:\n  default-mode: cracked\n");
+        assertTrue(settings.load());
+        assertEquals(Boolean.FALSE, settings.getNewPlayerPremiumMode());
+
+        writeConfigFile(configFile, "premium:\n  default-mode: Premium\n");
+        assertTrue(settings.load());
+        assertEquals(Boolean.TRUE, settings.getNewPlayerPremiumMode());
+
+        writeConfigFile(configFile, "premium:\n  default-mode: craked\n");
+        assertFalse(settings.load(), "A typo must not silently change who may log in");
+        assertEquals(Boolean.TRUE, settings.getNewPlayerPremiumMode());
     }
 
     @Test

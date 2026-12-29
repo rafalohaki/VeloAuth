@@ -60,6 +60,54 @@ Set it to `true` only if Mojang-verified Java players should connect directly to
 forced-host/`try` backend target. Cracked players still use auth/limbo, and resolver/cache/name
 matches never grant this bypass.
 
+## Per-player premium switch
+
+A website or admin tool can turn premium on or off for one account by changing
+`AUTH.PREMIUM_MODE` in the configured database. VeloAuth adds the column on startup and only ever
+reads it. The new value applies from the player's next connection; a player who is already online
+is not affected until they reconnect.
+
+| `PREMIUM_MODE` | Behaviour |
+|---|---|
+| `NULL` (default) | Automatic detection, as described above |
+| `1` / `TRUE` | Premium: Mojang verification, no `/login` |
+| `0` / `FALSE` | Cracked: offline mode with `/login` |
+
+```sql
+UPDATE AUTH SET PREMIUM_MODE = 1    WHERE LOWERCASENICKNAME = 'steve'; -- on
+UPDATE AUTH SET PREMIUM_MODE = 0    WHERE LOWERCASENICKNAME = 'steve'; -- off
+UPDATE AUTH SET PREMIUM_MODE = NULL WHERE LOWERCASENICKNAME = 'steve'; -- automatic
+```
+
+- **Only switch premium on for the real owner of the Minecraft account.** The next
+  Mojang-verified login under that nickname takes over the account and its backend data. If the
+  nickname has no Mojang account, or the player uses a cracked client, they cannot connect until
+  the value is changed back.
+- An account switched on keeps its existing `AUTH.UUID`, so backend data stays attached.
+- Use `0`, not `NULL`, to switch off: once a Mojang UUID is bound, automatic detection treats the
+  account as premium.
+- `0` is ignored (with a warning in the log) for an account without a password, which would
+  otherwise have no way to log in.
+- The switch exists only for accounts with an `AUTH` row. Premium players who never registered
+  have none.
+- `premium.check-enabled: false` disables premium for everyone, whatever the column says.
+
+### Default for new players
+
+```yaml
+premium:
+  default-mode: auto # auto | cracked | premium
+```
+
+The value is written when a player registers. Existing rows are not changed, and `/vauth reload`
+applies a new value.
+
+| `default-mode` | New account gets | Notes |
+|---|---|---|
+| `auto` (default) | `NULL` | Behaves as before |
+| `cracked` | `0` | Mojang owners without an account also have to `/register`, which gives them a row you can switch on. Anyone can register a premium nickname first |
+| `premium` | `1` | Mojang authentication from the next login. Cracked players can register but **cannot join again** |
+
 ## VeloAuth Config
 
 Minimal auth server configuration in `plugins/veloauth/config.yml`:

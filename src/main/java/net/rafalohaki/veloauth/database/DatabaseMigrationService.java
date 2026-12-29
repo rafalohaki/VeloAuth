@@ -36,6 +36,7 @@ class DatabaseMigrationService {
     private static final String CREATE_TABLE_IF_NOT_EXISTS = "CREATE TABLE IF NOT EXISTS ";
     private static final String COLUMN_PREMIUM_UUID = "PREMIUMUUID";
     private static final String COLUMN_PRESERVE_UUID = "PRESERVE_UUID";
+    private static final String COLUMN_PREMIUM_MODE = "PREMIUM_MODE";
 
     private final DatabaseConfig config;
 
@@ -197,8 +198,9 @@ class DatabaseMigrationService {
         boolean hasConflictTimestamp = columnExists(connection, AUTH_TABLE, "CONFLICT_TIMESTAMP");
         boolean hasOriginalNickname = columnExists(connection, AUTH_TABLE, "ORIGINAL_NICKNAME");
         boolean hasPreserveUuid = columnExists(connection, AUTH_TABLE, COLUMN_PRESERVE_UUID);
+        boolean hasPremiumMode = columnExists(connection, AUTH_TABLE, COLUMN_PREMIUM_MODE);
         return new ColumnMigrationResult(hasPremiumUuid, hasTotpToken, hasIssuedTime, hasConflictMode,
-                hasConflictTimestamp, hasOriginalNickname, hasPreserveUuid);
+                hasConflictTimestamp, hasOriginalNickname, hasPreserveUuid, hasPremiumMode);
     }
 
     private void addMissingColumns(java.sql.Connection connection, ColumnMigrationResult result, String quote) throws SQLException {
@@ -209,6 +211,7 @@ class DatabaseMigrationService {
         addColumnIfMissing(connection, quote, result.hasConflictTimestamp, "CONFLICT_TIMESTAMP", "BIGINT DEFAULT 0");
         addColumnIfMissing(connection, quote, result.hasOriginalNickname, "ORIGINAL_NICKNAME", "VARCHAR(16)");
         addColumnIfMissing(connection, quote, result.hasPreserveUuid, COLUMN_PRESERVE_UUID, "BOOLEAN DEFAULT FALSE");
+        addColumnIfMissing(connection, quote, result.hasPremiumMode, COLUMN_PREMIUM_MODE, "BOOLEAN DEFAULT NULL");
     }
 
     private void addColumnIfMissing(java.sql.Connection connection, String quote, boolean alreadyPresent,
@@ -402,12 +405,13 @@ class DatabaseMigrationService {
 
     private record ColumnMigrationResult(boolean hasPremiumUuid, boolean hasTotpToken, boolean hasIssuedTime,
                                          boolean hasConflictMode, boolean hasConflictTimestamp,
-                                         boolean hasOriginalNickname, boolean hasPreserveUuid) {
+                                         boolean hasOriginalNickname, boolean hasPreserveUuid,
+                                         boolean hasPremiumMode) {
 
         boolean hasMissingColumns() {
             return !hasPremiumUuid || !hasTotpToken || !hasIssuedTime
                     || !hasConflictMode || !hasConflictTimestamp || !hasOriginalNickname
-                    || !hasPreserveUuid;
+                    || !hasPreserveUuid || !hasPremiumMode;
         }
     }
 

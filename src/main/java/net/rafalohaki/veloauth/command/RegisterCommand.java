@@ -184,6 +184,7 @@ class RegisterCommand extends AbstractPasswordCommand {
                 authContext.username(), hashedPassword,
                 PlayerAddressUtils.getPlayerIp(authContext.player()),
                 authContext.player().getUniqueId().toString());
+        newPlayer.setPremiumMode(ctx.settings().getNewPlayerPremiumMode());
         if (!persistNewPlayer(authContext, newPlayer, commitPermit)) {
             return;
         }

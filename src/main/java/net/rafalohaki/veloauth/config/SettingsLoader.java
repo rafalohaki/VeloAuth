@@ -235,11 +235,14 @@ final class SettingsLoader {
                     premium, "allow-cracked-on-premium-nicks", target.isAllowCrackedOnPremiumNicks());
             boolean bypass = YamlParserUtils.getBoolean(
                     premium, "bypass-auth-server", target.isBypassAuthServer());
+            Settings.DefaultPremiumMode defaultMode = Settings.DefaultPremiumMode.fromConfig(
+                    YamlParserUtils.getString(premium, "default-mode", target.getDefaultMode().configName()));
             warnAboutLegacyPremiumKeys(premium, logger);
             Settings.PremiumResolverSettings resolver = SectionBinder.read(
                     Settings.PremiumResolverSettings.class, target.getResolver(),
                     premium, "resolver", "premium.resolver");
-            state.premium = new Settings.PremiumSettings(checkEnabled, allowCracked, bypass, resolver);
+            state.premium = new Settings.PremiumSettings(
+                    checkEnabled, allowCracked, bypass, resolver, defaultMode);
         }
 
         if (config.containsKey("premium-resolver")) {

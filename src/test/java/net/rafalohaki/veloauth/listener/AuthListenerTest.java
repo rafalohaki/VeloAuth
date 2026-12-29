@@ -117,6 +117,7 @@ class AuthListenerTest {
     private VeloAuth plugin;
     private Messages messages;
     private AuthListener authListener;
+    private Settings.DefaultPremiumMode newPlayerDefaultMode = Settings.DefaultPremiumMode.AUTO;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -139,7 +140,8 @@ class AuthListenerTest {
                         settings.isPremiumCheckEnabled(),
                         settings.isAllowCrackedOnPremiumNicks(),
                         settings.isPremiumBypassAuthServerEnabled(),
-                        new Settings.PremiumResolverSettings()),
+                        new Settings.PremiumResolverSettings(),
+                        newPlayerDefaultMode),
                 new Settings.FloodgateSettings(
                         settings.isFloodgateIntegrationEnabled(),
                         settings.getFloodgateUsernamePrefix(),
@@ -1132,6 +1134,21 @@ class AuthListenerTest {
         await(task);
         assertTrue(event.getResult().isForceOfflineMode(),
                 "Flag-enabled bypass must force offline mode so cracked clients can register the nick");
+    }
+
+    @Test
+    void onPreLogin_premiumNickWithoutDbRecord_andCrackedDefault_forcesOfflineMode() {
+        String username = "NewMojangOwner";
+        newPlayerDefaultMode = Settings.DefaultPremiumMode.CRACKED;
+        stubPremiumResolutionWithoutRecord(username, UUID.randomUUID());
+        PreLoginEvent event = new PreLoginEvent(createConnection("192.0.2.34"), username);
+
+        EventTask task = authListener.onPreLogin(event);
+
+        assertNotNull(task);
+        await(task);
+        assertTrue(event.getResult().isForceOfflineMode(),
+                "A new player starts with premium off, so must be able to register");
     }
 
     @Test

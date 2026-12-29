@@ -10,6 +10,7 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -47,6 +48,8 @@ final class JdbcAuthDao {
     private static final String COL_CONFLICT_MODE = "CONFLICT_MODE";
     private static final String COL_CONFLICT_TIMESTAMP = "CONFLICT_TIMESTAMP";
     private static final String COL_ORIGINAL_NICKNAME = "ORIGINAL_NICKNAME";
+    /** Written once on INSERT; absent from every UPDATE so external changes survive. */
+    private static final String COL_PREMIUM_MODE = "PREMIUM_MODE";
 
     // SQL fragment constants
     private static final String WHERE_CLAUSE = " WHERE ";
@@ -82,10 +85,11 @@ final class JdbcAuthDao {
         UNQUOTED(
                 "SELECT NICKNAME, LOWERCASENICKNAME, HASH, IP, LOGINIP, UUID, REGDATE, LOGINDATE, PREMIUMUUID,"
                         + " PRESERVE_UUID, TOTPTOKEN, ISSUEDTIME, CONFLICT_MODE, CONFLICT_TIMESTAMP,"
-                        + " ORIGINAL_NICKNAME FROM AUTH WHERE LOWERCASENICKNAME = ?",
+                        + " ORIGINAL_NICKNAME, PREMIUM_MODE FROM AUTH WHERE LOWERCASENICKNAME = ?",
                 "INSERT INTO AUTH (LOWERCASENICKNAME, NICKNAME, HASH, IP, LOGINIP, UUID, REGDATE, LOGINDATE,"
                         + " PREMIUMUUID, PRESERVE_UUID, TOTPTOKEN, ISSUEDTIME, CONFLICT_MODE, CONFLICT_TIMESTAMP,"
-                        + " ORIGINAL_NICKNAME) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        + " ORIGINAL_NICKNAME, PREMIUM_MODE)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 "UPDATE AUTH SET NICKNAME = ?, HASH = ?, IP = ?, LOGINIP = ?, UUID = ?, REGDATE = ?, LOGINDATE = ?,"
                         + " PREMIUMUUID = ?, PRESERVE_UUID = ?, TOTPTOKEN = ?, ISSUEDTIME = ?, CONFLICT_MODE = ?,"
                         + " CONFLICT_TIMESTAMP = ?, ORIGINAL_NICKNAME = ? WHERE LOWERCASENICKNAME = ?",
@@ -97,12 +101,13 @@ final class JdbcAuthDao {
         QUOTED(
                 "SELECT \"NICKNAME\", \"LOWERCASENICKNAME\", \"HASH\", \"IP\", \"LOGINIP\", \"UUID\", \"REGDATE\","
                         + " \"LOGINDATE\", \"PREMIUMUUID\", \"PRESERVE_UUID\", \"TOTPTOKEN\", \"ISSUEDTIME\","
-                        + " \"CONFLICT_MODE\", \"CONFLICT_TIMESTAMP\", \"ORIGINAL_NICKNAME\" FROM \"AUTH\""
+                        + " \"CONFLICT_MODE\", \"CONFLICT_TIMESTAMP\", \"ORIGINAL_NICKNAME\", \"PREMIUM_MODE\""
+                        + " FROM \"AUTH\""
                         + " WHERE \"LOWERCASENICKNAME\" = ?",
                 "INSERT INTO \"AUTH\" (\"LOWERCASENICKNAME\", \"NICKNAME\", \"HASH\", \"IP\", \"LOGINIP\", \"UUID\","
                         + " \"REGDATE\", \"LOGINDATE\", \"PREMIUMUUID\", \"PRESERVE_UUID\", \"TOTPTOKEN\","
-                        + " \"ISSUEDTIME\", \"CONFLICT_MODE\", \"CONFLICT_TIMESTAMP\", \"ORIGINAL_NICKNAME\")"
-                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        + " \"ISSUEDTIME\", \"CONFLICT_MODE\", \"CONFLICT_TIMESTAMP\", \"ORIGINAL_NICKNAME\","
+                        + " \"PREMIUM_MODE\") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 "UPDATE \"AUTH\" SET \"NICKNAME\" = ?, \"HASH\" = ?, \"IP\" = ?, \"LOGINIP\" = ?, \"UUID\" = ?,"
                         + " \"REGDATE\" = ?, \"LOGINDATE\" = ?, \"PREMIUMUUID\" = ?, \"PRESERVE_UUID\" = ?,"
                         + " \"TOTPTOKEN\" = ?, \"ISSUEDTIME\" = ?, \"CONFLICT_MODE\" = ?, \"CONFLICT_TIMESTAMP\" = ?,"
@@ -455,7 +460,13 @@ final class JdbcAuthDao {
 
     private void bindInsert(PreparedStatement statement, RegisteredPlayer player) throws SQLException {
         statement.setString(1, player.getLowercaseNickname());
-        bindCorePlayerFields(statement, player, 2);
+        int nextIndex = bindCorePlayerFields(statement, player, 2);
+        Boolean premiumMode = player.getPremiumMode();
+        if (premiumMode == null) {
+            statement.setNull(nextIndex, Types.BOOLEAN);
+        } else {
+            statement.setBoolean(nextIndex, premiumMode);
+        }
     }
 
     private void bindUpdate(PreparedStatement statement, RegisteredPlayer player) throws SQLException {
@@ -521,6 +532,8 @@ final class JdbcAuthDao {
         player.setPreserveUuid(resultSet.getBoolean(COL_PRESERVE_UUID));
         player.setTotpToken(resultSet.getString(COL_TOTP_TOKEN));
         player.setIssuedTime(resultSet.getLong(COL_ISSUED_TIME));
+        boolean premiumMode = resultSet.getBoolean(COL_PREMIUM_MODE);
+        player.setPremiumMode(resultSet.wasNull() ? null : premiumMode);
     }
 
     /**
@@ -540,7 +553,7 @@ final class JdbcAuthDao {
                 column(COL_ISSUED_TIME) + ", " + column(COL_PRESERVE_UUID) + ", "
                 + column(COL_LOWERCASE_NICKNAME) + ", " +
                 column(COL_CONFLICT_MODE) + ", " + column(COL_CONFLICT_TIMESTAMP) + ", " + 
-                column(COL_ORIGINAL_NICKNAME) + " " +
+                column(COL_ORIGINAL_NICKNAME) + ", " + column(COL_PREMIUM_MODE) + " " +
                 "FROM " + table(TABLE_AUTH) + WHERE_CLAUSE + column(COL_CONFLICT_MODE) + " = ?"; // NOSONAR - SQL from
                                                                                            // constants
 

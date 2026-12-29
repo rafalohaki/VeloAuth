@@ -115,7 +115,8 @@ final class PremiumLoginDecider {
         if (existingPlayer == null) {
             return false;
         }
-        if (result.premium() && existingPlayer.getPremiumUuid() == null && presentsSignedKey(event)) {
+        if (result.premium() && existingPlayer.getPremiumUuid() == null
+                && !existingPlayer.isPremiumForced() && presentsSignedKey(event)) {
             // A signed-key client on a nick with a password account: the Mojang handshake decides.
             // The password owner keeps the account and is told about the conflict.
             logger.info(SECURITY_MARKER,
@@ -160,6 +161,12 @@ final class PremiumLoginDecider {
             logger.warn(SECURITY_MARKER,
                     "[PREMIUM BYPASS] Forcing offline mode for premium nick {} (no DB record, allow-cracked-on-premium-nicks=true)",
                     username);
+            event.setResult(PreLoginEvent.PreLoginComponentResult.forceOfflineMode());
+            return;
+        }
+        // default-mode=cracked: a new player starts with premium off, so registers first.
+        if (!playerExistsInDb
+                && premiumSettings.getDefaultMode() == Settings.DefaultPremiumMode.CRACKED) {
             event.setResult(PreLoginEvent.PreLoginComponentResult.forceOfflineMode());
             return;
         }

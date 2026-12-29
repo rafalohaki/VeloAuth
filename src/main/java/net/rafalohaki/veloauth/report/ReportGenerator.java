@@ -132,6 +132,8 @@ final class ReportGenerator {
         addVisible(meta, "premium_check", premiumSettings.isCheckEnabled(), "Premium check");
         addVisible(meta, "allow_cracked_on_premium_nicks",
                 premiumSettings.isAllowCrackedOnPremiumNicks(), "Allow cracked on premium nicks");
+        addVisible(meta, "premium_default_mode",
+                premiumSettings.getDefaultMode().configName(), "Default premium mode");
         addVisible(meta, "premium_bypass_auth_server",
                 premiumSettings.isBypassAuthServer(), "Premium auth-server bypass");
         addVisible(meta, "pending_restart_changes",
