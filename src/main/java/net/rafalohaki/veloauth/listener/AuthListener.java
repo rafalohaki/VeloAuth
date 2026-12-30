@@ -425,10 +425,13 @@ public class AuthListener {
             return Boolean.TRUE.equals(bound);
         }
         // Another plugin may have renamed the player after the Mojang check. The connection is
-        // still the same one, so its address identifies the verified profile.
-        return bindings.keySet().stream()
+        // still the same one, so its address identifies the verified profile. A failed check wins
+        // over a result that an earlier, interrupted login from this address left behind.
+        List<ProfileBinding> sameAddress = bindings.keySet().stream()
                 .filter(candidate -> binding.address().equals(candidate.address()))
-                .anyMatch(candidate -> bindings.remove(candidate, Boolean.TRUE));
+                .toList();
+        return sameAddress.stream().noneMatch(candidate -> Boolean.FALSE.equals(bindings.get(candidate)))
+                && sameAddress.stream().anyMatch(candidate -> bindings.remove(candidate, Boolean.TRUE));
     }
 
     private record ProfileBinding(String username, @javax.annotation.Nullable SocketAddress address) {

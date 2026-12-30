@@ -1291,6 +1291,18 @@ class AuthListenerTest {
         assertFalse(loginAs("FancyNick", address));
     }
 
+    @Test
+    void onLogin_renamedPlayerWithFailedBinding_cannotUseResultOfInterruptedLogin() {
+        UUID interruptedUuid = UUID.randomUUID();
+        InetSocketAddress address = new InetSocketAddress("192.0.2.48", 25565);
+        requestProfile("Interrupted", interruptedUuid, address, DatabaseManager.DbResult.success(
+                DatabaseManager.PremiumProfileBinding.standard(interruptedUuid)));
+        requestProfile("RealName", UUID.randomUUID(), address,
+                DatabaseManager.DbResult.databaseError("database.error"));
+
+        assertFalse(loginAs("FancyNick", address));
+    }
+
     private void requestProfile(String username, UUID premiumUuid, InetSocketAddress address,
                                 DatabaseManager.DbResult<DatabaseManager.PremiumProfileBinding> result) {
         InboundConnection connection = mock(InboundConnection.class);
