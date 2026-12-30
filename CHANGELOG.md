@@ -13,6 +13,8 @@ All notable user-visible changes to VeloAuth are documented in this file.
 
 ### Security
 
+- Remove more secrets from the public `/vauth report`: commented-out passwords, passwords continued
+  on the next lines, and driver options such as `trustStorePassword`.
 - Block proxy chat for unauthenticated players (`PlayerChatEvent`) so mistyped passwords without a
   leading slash cannot leak, and hide non-authentication commands from client tab-completion
   (`PlayerAvailableCommandsEvent`) until authorization completes. Minecraft 1.19.1 and 1.19.2
@@ -37,6 +39,18 @@ All notable user-visible changes to VeloAuth are documented in this file.
 
 ### Fixed
 
+- Keep players logged in while they stay on a game server. Previously an AFK or silent player lost
+  chat and commands after `cache.ttl-minutes` or `cache.session-timeout-minutes` (60 minutes by
+  default) and had to reconnect. Disconnecting still ends the session.
+- Keep the player logged in after their own `/changepassword`; other sessions of the account are
+  still disconnected.
+- `/vauth cache-reset` no longer blocks chat and commands of connected players, and it also clears
+  cached database rows. `/vauth cache-reset <player>` disconnects an online password player so
+  they can log in again.
+- Allow `/unregister` to delete an account whose stored UUID is missing or damaged.
+- Never serve a password or 2FA change that the database did not store, or an older row read while
+  the account was being updated. Changes made on another proxy or directly in the database are now
+  visible within one minute.
 - Fix `MVStoreException` (`The write format 2 is smaller than the supported format 3`) and schema
   incompatibilities when migrating local H2 databases from LimboAuth v1/v2 or older H2 versions:
   automatically detects legacy MVStore format 1/2 files and uppercase `PUBLIC.AUTH` schemas,
@@ -53,7 +67,7 @@ All notable user-visible changes to VeloAuth are documented in this file.
   `int` to `long` to prevent overflow truncation, and warn about negative values.
 - Quote regex replacements in `ReportRedactor` so `$` and `\` in Windows paths, BCrypt hashes, or
   MOTD text never crash `/vauth report`, and cap tail reads in `LogReader` with `readNBytes`.
-- Handle `null` database UUID rows gracefully in `/unregister` and `/vauth cache-reset`, normalize
+- Handle `null` database UUID rows gracefully in `/vauth cache-reset`, normalize
   `/vauth` subcommands with `Locale.ROOT`, unwrap `CompletionException` in `CommandHelper` async
   timeout/overload handling, and validate passwords against the captured policy snapshot.
 - Complete single-flight futures in `ExternalLookupGate` on `Error` so follower threads cannot hang,

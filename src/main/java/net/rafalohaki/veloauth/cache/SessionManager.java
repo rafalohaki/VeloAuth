@@ -10,6 +10,7 @@ import org.slf4j.MarkerFactory;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 /**
  * Active player sessions with anti-hijacking protection. Caffeine's per-key
@@ -113,6 +114,10 @@ class SessionManager {
     int size() {
         activeSessions.cleanUp();
         return (int) Math.min(Integer.MAX_VALUE, activeSessions.estimatedSize());
+    }
+
+    void removeIf(Predicate<UUID> filter) {
+        activeSessions.asMap().keySet().removeIf(filter);
     }
 
     void clear() {

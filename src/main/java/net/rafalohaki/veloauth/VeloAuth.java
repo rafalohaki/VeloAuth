@@ -15,6 +15,7 @@ import net.rafalohaki.veloauth.cache.AuthCache;
 import net.rafalohaki.veloauth.command.CommandHandler;
 import net.rafalohaki.veloauth.config.Settings;
 import net.rafalohaki.veloauth.connection.AuthTimeoutScheduler;
+import net.rafalohaki.veloauth.connection.SessionKeepAlive;
 import net.rafalohaki.veloauth.connection.ConnectionManager;
 import net.rafalohaki.veloauth.database.DatabaseManager;
 import net.rafalohaki.veloauth.i18n.Messages;
@@ -78,6 +79,7 @@ public class VeloAuth {
     ConnectionManager connectionManager;
     AuthServerProvider authServerProvider;
     AuthTimeoutScheduler authTimeoutScheduler;
+    SessionKeepAlive sessionKeepAlive;
     /**
      * Volatile: read by EarlyLoginBlocker from the initialization future's dependent stage.
      * The future's happens-before already covers the phase-8 assignment, but the field is
@@ -220,6 +222,9 @@ public class VeloAuth {
         initializeMetricsSafely();
         logStartupInfo(initializationDuration);
         startUpdateCheckerIfEnabled();
+        if (sessionKeepAlive != null) {
+            sessionKeepAlive.start(settings.getCacheTtlMinutes(), settings.getSessionTimeoutMinutes());
+        }
         scheduleEmbeddedProtocolUpdate();
     }
 

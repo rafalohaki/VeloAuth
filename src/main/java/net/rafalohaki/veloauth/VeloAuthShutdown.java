@@ -100,6 +100,10 @@ final class VeloAuthShutdown {
     }
 
     private static void shutdownConnections(VeloAuth plugin) {
+        if (plugin.sessionKeepAlive != null) {
+            plugin.sessionKeepAlive.shutdown();
+            plugin.logger.debug("SessionKeepAlive shut down");
+        }
         if (plugin.authTimeoutScheduler != null) {
             plugin.authTimeoutScheduler.shutdown();
             plugin.logger.debug("AuthTimeoutScheduler shut down");

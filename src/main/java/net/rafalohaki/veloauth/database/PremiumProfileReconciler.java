@@ -1,6 +1,5 @@
 package net.rafalohaki.veloauth.database;
 
-import com.github.benmanes.caffeine.cache.Cache;
 import com.j256.ormlite.dao.Dao;
 import net.rafalohaki.veloauth.i18n.Messages;
 import net.rafalohaki.veloauth.model.RegisteredPlayer;
@@ -35,6 +34,12 @@ final class PremiumProfileReconciler {
         DatabaseManager.DbResult<Boolean> save(RegisteredPlayer player, boolean invalidateAuthorization);
     }
 
+    /** Replaces the cached row after a committed nickname change. */
+    @FunctionalInterface
+    interface RenamePublisher {
+        void renamed(String oldLowercaseNickname, RegisteredPlayer player);
+    }
+
     /** Late-bound DAO handles: the manager replaces its DAOs after the connection opens and in tests. */
     record DaoAccess(Supplier<JdbcAuthDao> auth,
                      Supplier<Dao<RegisteredPlayer, String>> players,
@@ -46,7 +51,7 @@ final class PremiumProfileReconciler {
     }
 
     private final DaoAccess daos;
-    private final Cache<String, RegisteredPlayer> playerCache;
+    private final RenamePublisher renamePublisher;
     private final TransactionRunner transactions;
     private final PlayerSaver playerSaver;
     private final Predicate<RegisteredPlayer> premiumDetector;
@@ -55,13 +60,13 @@ final class PremiumProfileReconciler {
     private final DatabaseFailureLogger failureLogger;
 
     PremiumProfileReconciler(DaoAccess daos,
-                             Cache<String, RegisteredPlayer> playerCache,
+                             RenamePublisher renamePublisher,
                              TransactionRunner transactions,
                              PlayerSaver playerSaver,
                              Predicate<RegisteredPlayer> premiumDetector,
                              Reporting reporting) {
         this.daos = daos;
-        this.playerCache = playerCache;
+        this.renamePublisher = renamePublisher;
         this.transactions = transactions;
         this.playerSaver = playerSaver;
         this.premiumDetector = premiumDetector;
@@ -123,8 +128,7 @@ final class PremiumProfileReconciler {
             });
             // Cache mutations happen only after a successful commit so we never reflect
             // partial state from a rolled-back transaction.
-            playerCache.invalidate(oldLowercaseNickname);
-            playerCache.put(normalizedNickname, byUuid);
+            renamePublisher.renamed(oldLowercaseNickname, byUuid);
             DatabaseManager.logRuntimeDetection(
                     originalNickname, premiumDetector.test(byUuid), byUuid.getHash());
             return DatabaseManager.DbResult.success(byUuid);

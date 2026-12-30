@@ -96,7 +96,7 @@ The [Setup](docs/setup.md) guide covers the complete installation, updates, upgr
 |---------|------------|-------------|
 | `/unregister <nickname>` | `veloauth.admin` | Remove player account (resolves conflicts) |
 | `/vauth reload` | `veloauth.admin` | Reload configuration |
-| `/vauth cache-reset [player]` | `veloauth.admin` | Clear authorization cache |
+| `/vauth cache-reset [player]` | `veloauth.admin` | Clear cached data without logging out connected players; with a player name, log that player out (they must log in again) |
 | `/vauth stats` | `veloauth.admin` | Show plugin statistics |
 | `/vauth conflicts` | `veloauth.admin` | List nickname conflicts |
 | `/vauth 2fa-remove <nickname>` | `veloauth.admin` | Recovery: wipe a player's 2FA token (see [docs/two-factor.md](docs/two-factor.md)) |

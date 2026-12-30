@@ -61,6 +61,49 @@ class DatabaseManagerTest {
     }
 
     @Test
+    void findPlayer_ChangedButUnsavedRow_DoesNotLeakIntoLaterLookups() throws Exception {
+        JdbcAuthDao jdbcAuthDao = mock(JdbcAuthDao.class);
+        injectJdbcAuthDao(jdbcAuthDao);
+        when(jdbcAuthDao.findPlayerByLowercaseNickname("shared")).thenReturn(cacheRow("stored"));
+
+        RegisteredPlayer first = manager.findPlayerByNickname("Shared").join().getValue();
+        first.setHash("never-saved");
+        RegisteredPlayer second = manager.findPlayerByNickname("Shared").join().getValue();
+        second.setHash("never-saved-either");
+
+        assertEquals("stored", manager.findPlayerByNickname("Shared").join().getValue().getHash());
+    }
+
+    @Test
+    void findPlayer_UpdateFinishesDuringLookup_OlderRowIsNotCached() throws Exception {
+        JdbcAuthDao jdbcAuthDao = mock(JdbcAuthDao.class);
+        injectJdbcAuthDao(jdbcAuthDao);
+        CountDownLatch queried = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(jdbcAuthDao.findPlayerByLowercaseNickname("shared"))
+                .thenAnswer(ignored -> {
+                    queried.countDown();
+                    assertTrue(release.await(5, TimeUnit.SECONDS));
+                    return cacheRow("old");
+                })
+                .thenAnswer(ignored -> cacheRow("new"));
+        when(jdbcAuthDao.updatePasswordHash(any(RegisteredPlayer.class))).thenReturn(true);
+
+        var slowLookup = manager.findPlayerByNickname("Shared");
+        assertTrue(queried.await(5, TimeUnit.SECONDS));
+        assertTrue(manager.updatePasswordHash(cacheRow("new")).get(5, TimeUnit.SECONDS).getValue());
+        release.countDown();
+        slowLookup.get(5, TimeUnit.SECONDS);
+
+        assertEquals("new", manager.findPlayerByNickname("Shared").join().getValue().getHash(),
+                "A lookup that started before the password change must not cache the old hash");
+    }
+
+    private static RegisteredPlayer cacheRow(String hash) {
+        return new RegisteredPlayer("Shared", hash, "192.0.2.1", UUID.randomUUID().toString());
+    }
+
+    @Test
     void countQueries_shouldTreatEmptyHashPlayersAsPremiumAcrossRuntimeAndStatistics() throws Exception {
         assertTrue(manager.initialize().join(), "Database should initialize");
 

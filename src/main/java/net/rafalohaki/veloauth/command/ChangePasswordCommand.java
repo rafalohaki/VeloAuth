@@ -9,6 +9,7 @@ import net.rafalohaki.veloauth.audit.AuditEventType;
 import net.rafalohaki.veloauth.audit.AuditLogService;
 import net.rafalohaki.veloauth.config.Settings;
 import net.rafalohaki.veloauth.lifecycle.ConnectionLifecycleRegistry;
+import net.rafalohaki.veloauth.model.CachedAuthUser;
 import net.rafalohaki.veloauth.util.SecurityUtils;
 import org.slf4j.Marker;
 import org.slf4j.MarkerFactory;
@@ -79,11 +80,14 @@ class ChangePasswordCommand extends AbstractPasswordCommand {
                 return;
             }
 
+            // Captured first: the password update itself drops the cached authorization.
+            CachedAuthUser authorization =
+                    ctx.authCache().findAuthorizedPlayer(operation.playerId()).orElse(null);
             if (!updatePassword(authCtx, newPassword, passwordSettings)) {
                 return;
             }
 
-            finalizePasswordChange(authCtx);
+            finalizePasswordChange(authCtx, authorization);
         } finally {
             ctx.releaseCommandLock(operation.playerId(), operation);
         }
@@ -166,7 +170,8 @@ class ChangePasswordCommand extends AbstractPasswordCommand {
         }
     }
 
-    private void finalizePasswordChange(AuthenticationContext authCtx) {
+    private void finalizePasswordChange(
+            AuthenticationContext authCtx, @javax.annotation.Nullable CachedAuthUser authorization) {
         java.util.UUID playerId = authCtx.connectionOperation().playerId();
         String playerIp = authCtx.playerAddress() == null
                 ? "unknown"
@@ -177,6 +182,7 @@ class ChangePasswordCommand extends AbstractPasswordCommand {
         // retired while the database commit was in flight.
         ctx.authCache().endSession(playerId);
         ctx.authCache().removeAuthorizedPlayer(playerId);
+        restoreOriginAuthorization(authCtx, authorization, playerIp);
         savePasswordChangeAudit(authCtx.username(), playerIp);
 
         // A committed password change revokes duplicate sessions even if its origin disconnected.
@@ -200,6 +206,21 @@ class ChangePasswordCommand extends AbstractPasswordCommand {
         if (!premiumResult.isDatabaseError() && Boolean.TRUE.equals(premiumResult.getValue())) {
             ctx.authCache().removePremiumPlayer(authCtx.username());
         }
+    }
+
+    /**
+     * The player who proved the old password stays logged in. Without this the backend connection
+     * loses chat and commands, and {@code /login} works only on the auth server.
+     */
+    private void restoreOriginAuthorization(
+            AuthenticationContext authCtx, @javax.annotation.Nullable CachedAuthUser authorization,
+            String playerIp) {
+        if (authorization == null) {
+            return;
+        }
+        ctx.runIfConnectionCurrent(authCtx.connectionOperation(), () -> ctx.authCache().authorize(
+                authCtx.connectionOperation().playerId(), authorization,
+                authCtx.username(), playerIp));
     }
 
     private void savePasswordChangeAudit(String username, String playerIp) {

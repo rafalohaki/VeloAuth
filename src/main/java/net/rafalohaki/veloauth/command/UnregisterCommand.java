@@ -68,10 +68,7 @@ class UnregisterCommand implements SimpleCommand {
                 return;
             }
 
-            UUID playerUuid = parsePlayerUuid(registeredPlayer, nickname, source);
-            if (playerUuid == null) {
-                return;
-            }
+            UUID playerUuid = parsePlayerUuid(registeredPlayer, nickname);
 
             var deleteResult = ctx.databaseManager().deletePlayer(nickname).join();
 
@@ -93,8 +90,10 @@ class UnregisterCommand implements SimpleCommand {
         }
     }
 
-    private void completeAdminUnregistration(CommandSource source, String nickname, UUID playerUuid) {
-        clearPlayerAuthState(playerUuid);
+    private void completeAdminUnregistration(CommandSource source, String nickname, @javax.annotation.Nullable UUID playerUuid) {
+        if (playerUuid != null) {
+            clearPlayerAuthState(playerUuid);
+        }
         ctx.authCache().removePremiumPlayer(nickname);
 
         disconnectOnlinePlayer(nickname, playerUuid);
@@ -114,7 +113,7 @@ class UnregisterCommand implements SimpleCommand {
         }
     }
 
-    private void disconnectOnlinePlayer(String nickname, UUID deletedUuid) {
+    private void disconnectOnlinePlayer(String nickname, @javax.annotation.Nullable UUID deletedUuid) {
         ctx.plugin().getServer().getPlayer(nickname).ifPresent(player -> {
             UUID onlineUuid = player.getUniqueId();
             if (onlineUuid != null && !onlineUuid.equals(deletedUuid)) {
@@ -141,12 +140,13 @@ class UnregisterCommand implements SimpleCommand {
         return DatabaseErrorHandler.handleError(result, source, nickname, operation, ctx.logger(), ctx.messages());
     }
 
-    private UUID parsePlayerUuid(RegisteredPlayer registeredPlayer, String nickname, CommandSource source) {
+    /** The account is deleted by nickname, so a damaged UUID must not make it impossible to remove. */
+    @javax.annotation.Nullable
+    private UUID parsePlayerUuid(RegisteredPlayer registeredPlayer, String nickname) {
         UUID playerUuid = UuidUtils.parseUuidSafely(registeredPlayer.getUuid());
         if (playerUuid == null) {
-            ctx.logger().warn("Invalid UUID for player {}: {}", nickname, registeredPlayer.getUuid());
-            PlayerMessages.sendIfNotEmpty(source, ctx.messages().component("admin.uuid_invalid", NamedTextColor.RED));
-            return null;
+            ctx.logger().warn("Deleting account {} with an invalid stored UUID: {}",
+                    nickname, registeredPlayer.getUuid());
         }
         return playerUuid;
     }

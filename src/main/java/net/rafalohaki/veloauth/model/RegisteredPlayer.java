@@ -442,6 +442,29 @@ public class RegisteredPlayer {
         return UuidUtils.parseUuidSafely(uuid);
     }
 
+    /**
+     * Returns an independent copy. Fields are copied without setter validation, so a legacy row
+     * with an invalid UUID can still be copied.
+     */
+    public RegisteredPlayer copy() {
+        RegisteredPlayer copy = new RegisteredPlayer();
+        copy.nickname = nickname;
+        copy.lowercaseNickname = lowercaseNickname;
+        copy.hash = hash;
+        copy.ip = ip;
+        copy.regDate = regDate;
+        copy.uuid = uuid;
+        copy.loginIp = loginIp;
+        copy.loginDate = loginDate;
+        copy.premiumUuid = premiumUuid;
+        copy.preserveUuid = preserveUuid;
+        copy.totpToken = totpToken;
+        copy.issuedTime = issuedTime;
+        copy.conflictMode = conflictMode;
+        copy.conflictTimestamp = conflictTimestamp;
+        copy.originalNickname = originalNickname;
+        return copy;
+    }
 
     @Override
     public boolean equals(Object obj) {

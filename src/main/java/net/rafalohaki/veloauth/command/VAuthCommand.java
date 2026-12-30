@@ -201,7 +201,9 @@ class VAuthCommand implements SimpleCommand {
             String nickname = args[1];
             ctx.runAsyncCommand(source, () -> processSinglePlayerCacheReset(source, nickname), ERROR_DATABASE_QUERY);
         } else {
-            ctx.authCache().clearAll();
+            ctx.authCache().clearKeepingConnected(
+                    uuid -> ctx.plugin().getServer().getPlayer(uuid).isPresent());
+            ctx.databaseManager().clearCache();
             PlayerMessages.sendIfNotEmpty(source, ctx.messages().component("admin.cache_reset.success", NamedTextColor.GREEN));
         }
     }
@@ -353,8 +355,20 @@ class VAuthCommand implements SimpleCommand {
         if (pendingStore != null) {
             pendingStore.invalidate(playerUuid);
         }
+        disconnectAfterCacheReset(playerUuid);
         PlayerMessages.sendIfNotEmpty(source, ctx.messages().component(
                 "admin.cache_reset.player", NamedTextColor.GREEN, nickname));
+    }
+
+    /**
+     * Without a login the player has no chat or commands, and {@code /login} works only on the
+     * auth server, so they have to reconnect. Premium players are verified by Mojang instead.
+     */
+    private void disconnectAfterCacheReset(UUID playerUuid) {
+        ctx.plugin().getServer().getPlayer(playerUuid)
+                .filter(player -> !player.isOnlineMode())
+                .ifPresent(player -> player.disconnect(ctx.playerComponent(
+                        player, "general.kick.message", NamedTextColor.YELLOW)));
     }
 
     private void processStatsCommand(CommandSource source) {

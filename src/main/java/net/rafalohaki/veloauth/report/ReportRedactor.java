@@ -1,5 +1,6 @@
 package net.rafalohaki.veloauth.report;
 
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -29,18 +30,23 @@ final class ReportRedactor {
     private static final String REDACTED = "<redacted>";
 
     /**
-     * Secret-bearing key names, normalized (lowercase, '-'/'_' stripped). Matching the
-     * alternation inline in each regex made the union super-linear (Sonar S8786) and pushed
-     * its complexity past the S5843 threshold, so keys are now captured generically and
-     * filtered here — same key set, linear regexes.
+     * Secret-bearing key endings, matched after normalization (lowercase, '-'/'_' and trailing
+     * digits stripped). Endings also cover driver-specific names such as
+     * {@code trustStorePassword} or {@code password2}. Matching the alternation inline in each
+     * regex made the union super-linear (Sonar S8786) and pushed its complexity past the S5843
+     * threshold, so keys are captured generically and filtered here.
      */
-    private static final Set<String> SECRET_KEYS = Set.of(
-            "password", "passwd", "sslpassword", "webhookurl", "forwardingsecret",
-            "apikey", "accesstoken", "clientsecret", "token", "secret");
+    private static final List<String> SECRET_KEY_ENDINGS = List.of(
+            "password", "passwd", "pwd", "passphrase", "webhookurl", "apikey", "token", "secret");
 
     private static boolean isSecretKey(String key) {
-        return SECRET_KEYS.contains(
-                key.toLowerCase(Locale.ROOT).replace("-", "").replace("_", ""));
+        String normalized = key.toLowerCase(Locale.ROOT).replace("-", "").replace("_", "");
+        int end = normalized.length();
+        while (end > 0 && Character.isDigit(normalized.charAt(end - 1))) {
+            end--;
+        }
+        String name = normalized.substring(0, end);
+        return SECRET_KEY_ENDINGS.stream().anyMatch(name::endsWith);
     }
 
     /**
@@ -59,10 +65,11 @@ final class ReportRedactor {
      * even normalised to a closed quote) — it never leaks.
      * <p>
      * The key itself may be quoted ({@code "password": "xxx"}), which is valid YAML and used
-     * by some operators; the optional quote groups preserve that spelling.
+     * by some operators; the optional quote groups preserve that spelling. Commented-out
+     * settings are matched too: an old password behind a {@code #} is still a password.
      */
     private static final Pattern YAML_KEY_VALUE = Pattern.compile(
-            "(?m)^[ \\t]*([\"']?)([A-Za-z0-9._-]+)([\"']?)([ \\t]*[:=][ \\t]*)([\"']?).*$"
+            "(?m)^([ \\t#]*(?:-[ \\t]+)?[\"']?)([A-Za-z0-9._-]+)([\"']?)([ \\t]*[:=][ \\t]*)([\"']?).*$"
     );
 
     /**
@@ -126,12 +133,33 @@ final class ReportRedactor {
         if (input == null || input.isEmpty()) {
             return input;
         }
-        String redacted = YAML_KEY_VALUE.matcher(input).replaceAll(m ->
+        String redacted = YAML_KEY_VALUE.matcher(dropSecretContinuationLines(input)).replaceAll(m ->
                 Matcher.quoteReplacement(isSecretKey(m.group(2))
                         ? m.group(1) + m.group(2) + m.group(3) + m.group(4)
                                 + m.group(5) + REDACTED + m.group(5)
                         : m.group()));
         return redactFlowMappingSecrets(redacted);
+    }
+
+    /** Removes a secret that YAML continues on deeper-indented lines, such as {@code password: |}. */
+    private static String dropSecretContinuationLines(String input) {
+        StringBuilder kept = new StringBuilder(input.length());
+        int secretIndent = -1;
+        for (String line : input.split("(?<=\n)", -1)) {
+            int indent = skipHorizontalSpace(line, 0);
+            if (secretIndent >= 0 && (line.isBlank() || indent > secretIndent)) {
+                if (line.isBlank()) {
+                    kept.append(line);
+                }
+                continue;
+            }
+            Matcher matcher = YAML_KEY_VALUE.matcher(line);
+            boolean continues = !line.startsWith("#", indent)
+                    && matcher.lookingAt() && isSecretKey(matcher.group(2));
+            secretIndent = continues ? indent : -1;
+            kept.append(line);
+        }
+        return kept.toString();
     }
 
     private static String redactFlowMappingSecrets(String input) {

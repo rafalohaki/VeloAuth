@@ -327,6 +327,50 @@ class CommandFlowFixesTest {
     }
 
     @Test
+    void cacheReset_SingleOnlinePasswordPlayer_IsDisconnectedToLogInAgain() {
+        when(commandSource.hasPermission("veloauth.admin")).thenReturn(true);
+        authorizePlayerInCache(playerUuid, TEST_PLAYER_NAME, TEST_IP);
+        when(proxyServer.getPlayer(TEST_PLAYER_NAME)).thenReturn(java.util.Optional.of(player));
+        when(proxyServer.getPlayer(playerUuid)).thenReturn(java.util.Optional.of(player));
+
+        new VAuthCommand(inlineContext).execute(invocation(commandSource, "cache-reset", TEST_PLAYER_NAME));
+
+        assertFalse(authCache.isPlayerAuthorized(playerUuid, TEST_IP));
+        verify(player).disconnect(org.mockito.ArgumentMatchers.any(Component.class));
+    }
+
+    @Test
+    void cacheReset_SingleOnlinePremiumPlayer_StaysConnected() {
+        when(commandSource.hasPermission("veloauth.admin")).thenReturn(true);
+        when(player.isOnlineMode()).thenReturn(true);
+        authorizePlayerInCache(playerUuid, TEST_PLAYER_NAME, TEST_IP);
+        when(proxyServer.getPlayer(TEST_PLAYER_NAME)).thenReturn(java.util.Optional.of(player));
+        when(proxyServer.getPlayer(playerUuid)).thenReturn(java.util.Optional.of(player));
+
+        new VAuthCommand(inlineContext).execute(invocation(commandSource, "cache-reset", TEST_PLAYER_NAME));
+
+        verify(player, never()).disconnect(org.mockito.ArgumentMatchers.any(Component.class));
+    }
+
+    @Test
+    void cacheReset_Global_KeepsConnectedLoginsAndClearsTheRest() {
+        when(commandSource.hasPermission("veloauth.admin")).thenReturn(true);
+        UUID leftover = UUID.randomUUID();
+        authorizePlayerInCache(playerUuid, TEST_PLAYER_NAME, TEST_IP);
+        authorizePlayerInCache(leftover, "Leftover", TEST_IP);
+        authCache.addPremiumPlayer("CachedPremium", UUID.randomUUID());
+        when(proxyServer.getPlayer(playerUuid)).thenReturn(java.util.Optional.of(player));
+
+        new VAuthCommand(inlineContext).execute(invocation(commandSource, "cache-reset"));
+
+        assertTrue(authCache.isPlayerAuthorized(playerUuid, TEST_IP));
+        assertTrue(authCache.hasActiveSession(playerUuid, TEST_PLAYER_NAME, TEST_IP));
+        assertFalse(authCache.isPlayerAuthorized(leftover, TEST_IP));
+        assertFalse(authCache.hasActiveSession(leftover, "Leftover", TEST_IP));
+        assertTrue(authCache.findPremiumStatus("CachedPremium").isEmpty());
+    }
+
+    @Test
     void testChangePasswordCommand_WrongOldPasswordAfterDisconnect_StillCountsAgainstLimits() throws Exception {
         RegisteredPlayer registeredPlayer = stubExistingPlayer("correctOld");
         authCache.addAuthorizedPlayer(playerUuid, CachedAuthUser.fromRegisteredPlayer(registeredPlayer, false));
@@ -441,8 +485,9 @@ class CommandFlowFixesTest {
         ArgumentCaptor<Component> messagesCaptor = ArgumentCaptor.forClass(Component.class);
         verify(player, atLeastOnce()).sendMessage(messagesCaptor.capture());
         assertTrue(capturedTexts(messagesCaptor).contains(messages.get("auth.changepassword.success")));
-        assertFalse(authCache.hasActiveSession(playerUuid, TEST_PLAYER_NAME, TEST_IP));
-        assertFalse(authCache.isPlayerAuthorized(playerUuid, TEST_IP));
+        assertTrue(authCache.hasActiveSession(playerUuid, TEST_PLAYER_NAME, TEST_IP),
+                "The player who proved the old password must keep chat and commands");
+        assertTrue(authCache.isPlayerAuthorized(playerUuid, TEST_IP));
         var operation = inlineContext.captureConnectionOperation(player);
         assertNotNull(operation);
         assertTrue(inlineContext.tryAcquireCommandLock(playerUuid, operation));
@@ -1120,10 +1165,12 @@ class CommandFlowFixesTest {
         new VAuthCommand(inlineContext).execute(invocation(commandSource, "cache-reset", "CorruptNick"));
 
         ArgumentCaptor<Component> captor = ArgumentCaptor.forClass(Component.class);
-        verify(commandSource, atLeastOnce()).sendMessage(captor.capture());
+        verify(commandSource, timeout(2_000).atLeast(2)).sendMessage(captor.capture());
         assertTrue(capturedTexts(captor).stream().anyMatch(text ->
                         text.contains(messages.get("admin.uuid_invalid"))),
                 "Null UUID in DB row must report admin.uuid_invalid instead of throwing NPE");
+        assertTrue(capturedTexts(captor).contains(messages.get("admin.account_deleted", "CorruptNick")),
+                "A damaged UUID must not make the account impossible to delete");
     }
 
     @Test

@@ -26,6 +26,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
@@ -77,9 +78,15 @@ public class DatabaseManager {
     /** Bounded read-through cache for AUTH rows — caps memory on servers with large
      *  player tables (a plain map grew one entry per unique nickname, forever). */
     private static final int PLAYER_CACHE_MAX_SIZE = 10_000;
-    private static final Duration PLAYER_CACHE_ACCESS_TTL = Duration.ofMinutes(15);
+    /** Counted from the write, not from the last read: a row changed on another proxy or directly
+     *  in the database becomes visible within this time even when the nickname is looked up often. */
+    private static final Duration PLAYER_CACHE_WRITE_TTL = Duration.ofMinutes(1);
 
+    /** Holds private copies only. Callers change the rows they receive before the database accepts
+     *  the change, so a shared instance would expose values that were never stored. */
     private final Cache<String, RegisteredPlayer> playerCache;
+    /** Moves on every invalidation; a lookup that started earlier must not cache its older row. */
+    private final AtomicLong playerCacheEpoch = new AtomicLong();
     /** Idempotency guard for {@link #initialize()} — prevents two concurrent init paths from
      *  both running {@code performDatabaseInitialization()}. */
     private final AtomicBoolean initializing = new AtomicBoolean(false);
@@ -130,7 +137,7 @@ public class DatabaseManager {
 
         this.config = config;
         this.messages = messages;
-        this.playerCache = VeloAuthCaches.accessTtl(PLAYER_CACHE_MAX_SIZE, PLAYER_CACHE_ACCESS_TTL);
+        this.playerCache = VeloAuthCaches.writeTtl(PLAYER_CACHE_MAX_SIZE, PLAYER_CACHE_WRITE_TTL);
         this.connected = false;
         this.dbExecutor = VirtualThreadExecutorProvider.getVirtualExecutor();
         this.jdbcAuthDao = new JdbcAuthDao(config);
@@ -147,7 +154,7 @@ public class DatabaseManager {
         this.premiumReconciler = new PremiumProfileReconciler(
                 new PremiumProfileReconciler.DaoAccess(
                         () -> jdbcAuthDao, () -> playerDao, () -> premiumUuidDao),
-                playerCache,
+                this::replaceRenamedPlayer,
                 this::runInOrmTransaction,
                 this::executePremiumBindingUpdate,
                 this::isPlayerPremiumRuntime,
@@ -522,13 +529,14 @@ public class DatabaseManager {
     }
 
     private DbResult<RegisteredPlayer> queryAndCachePlayer(String normalizedNickname, String originalNickname, boolean runtimeDetection) {
+        long epoch = playerCacheEpoch.get();
         try {
             RegisteredPlayer player = jdbcAuthDao.findPlayerByLowercaseNickname(normalizedNickname);
             if (player == null) {
                 logPlayerNotFound(normalizedNickname);
                 return DbResult.success(null);
             }
-            cacheAndLogLookup(normalizedNickname, originalNickname, runtimeDetection, player);
+            cacheAndLogLookup(normalizedNickname, originalNickname, runtimeDetection, player, epoch);
             return DbResult.success(player);
         } catch (SQLException e) {
             return handleDatabaseError(normalizedNickname, e);
@@ -536,7 +544,7 @@ public class DatabaseManager {
     }
 
     private void cacheAndLogLookup(String normalizedNickname, String originalNickname,
-                                    boolean runtimeDetection, RegisteredPlayer player) {
+                                    boolean runtimeDetection, RegisteredPlayer player, long epoch) {
         if (!player.getLowercaseNickname().equals(normalizedNickname)) {
             if (logger.isWarnEnabled()) {
                 logger.warn(CACHE_MARKER, "Database inconsistency for {} - expected {}, found {}",
@@ -544,7 +552,7 @@ public class DatabaseManager {
             }
             return;
         }
-        playerCache.put(normalizedNickname, player);
+        cacheIfUnchangedSince(epoch, normalizedNickname, player);
         if (runtimeDetection) {
             logRuntimeDetection(originalNickname, isPlayerPremiumRuntime(player), player.getHash());
         } else if (logger.isDebugEnabled()) {
@@ -552,12 +560,34 @@ public class DatabaseManager {
         }
     }
 
+    /** The epoch check runs under the entry lock, which a concurrent invalidation also needs. */
+    private void cacheIfUnchangedSince(long epoch, String normalizedNickname, RegisteredPlayer player) {
+        playerCache.asMap().compute(normalizedNickname, (key, current) ->
+                playerCacheEpoch.get() == epoch ? player.copy() : current);
+    }
+
+    private void invalidateCachedPlayer(String lowercaseNickname) {
+        playerCacheEpoch.incrementAndGet();
+        playerCache.invalidate(lowercaseNickname);
+    }
+
+    private void replaceRenamedPlayer(String oldLowercaseNickname, RegisteredPlayer player) {
+        invalidateCachedPlayer(oldLowercaseNickname);
+        cacheWrittenPlayer(player);
+    }
+
+    /** A row this instance has just written is newer than anything a running lookup has read. */
+    private void cacheWrittenPlayer(RegisteredPlayer player) {
+        playerCacheEpoch.incrementAndGet();
+        playerCache.put(player.getLowercaseNickname(), player.copy());
+    }
+
     private boolean isCacheCorrupted(RegisteredPlayer cached, String normalizedNickname) {
         return !cached.getLowercaseNickname().equals(normalizedNickname);
     }
 
     private void handleCacheCorruption(String normalizedNickname) {
-        playerCache.invalidate(normalizedNickname);
+        invalidateCachedPlayer(normalizedNickname);
         if (logger.isWarnEnabled()) {
             logger.warn(CACHE_MARKER, "Cache corruption detected for {} - removing invalid entry", normalizedNickname);
         }
@@ -702,12 +732,14 @@ public class DatabaseManager {
             boolean updated = write.execute(player);
             // Always invalidate playerCache: when updated is true the cached row is stale,
             // and when updated is false the row was concurrently deleted behind the cache.
-            playerCache.invalidate(player.getLowercaseNickname());
+            invalidateCachedPlayer(player.getLowercaseNickname());
             if (updated && invalidateAuthorization) {
                 notifyAuthCacheOfUpdate(player);
             }
             return DbResult.success(updated);
         } catch (SQLException e) {
+            // The outcome is unknown after a failed write, so the next lookup asks the database.
+            invalidateCachedPlayer(player.getLowercaseNickname());
             logDatabaseOperationFailure(operation, player.getNickname(), e);
             return genericDatabaseErrorResult();
         }
@@ -768,7 +800,7 @@ public class DatabaseManager {
         try {
             boolean success = jdbcAuthDao.upsertPlayer(player);
             if (success) {
-                playerCache.put(player.getLowercaseNickname(), player);
+                cacheWrittenPlayer(player);
                 logger.debug(DB_MARKER, "Saved player (upsert): {}", player.getNickname());
 
                 if (invalidateAuthorization) {
@@ -777,6 +809,7 @@ public class DatabaseManager {
             }
             return DbResult.success(success);
         } catch (SQLException e) {
+            invalidateCachedPlayer(player.getLowercaseNickname());
             logDatabaseOperationFailure("player save", player.getNickname(), e);
             return genericDatabaseErrorResult();
         }
@@ -793,10 +826,12 @@ public class DatabaseManager {
         try {
             boolean updated = write.execute(player);
             if (!updated) {
-                playerCache.invalidate(player.getLowercaseNickname());
+                invalidateCachedPlayer(player.getLowercaseNickname());
             }
             return DbResult.success(updated);
         } catch (SQLException e) {
+            // The outcome is unknown after a failed write, so the next lookup asks the database.
+            invalidateCachedPlayer(player.getLowercaseNickname());
             logDatabaseOperationFailure(operation, player.getNickname(), e);
             return genericDatabaseErrorResult();
         }
@@ -829,7 +864,7 @@ public class DatabaseManager {
         if (outcome != RegistrationResult.CREATED) {
             return;
         }
-        playerCache.put(player.getLowercaseNickname(), player);
+        cacheWrittenPlayer(player);
         if (logger.isDebugEnabled()) {
             logger.debug(DB_MARKER, "Registered new player: {}", player.getNickname());
         }
@@ -929,7 +964,7 @@ public class DatabaseManager {
     private DbResult<Boolean> executePlayerDelete(String lowercaseNickname) {
         try {
             boolean deleted = jdbcAuthDao.deletePlayer(lowercaseNickname);
-            playerCache.invalidate(lowercaseNickname);
+            invalidateCachedPlayer(lowercaseNickname);
 
             if (deleted) {
                 if (logger.isDebugEnabled()) {
@@ -943,6 +978,7 @@ public class DatabaseManager {
             }
             return DbResult.success(false);
         } catch (SQLException e) {
+            invalidateCachedPlayer(lowercaseNickname);
             logDatabaseOperationFailure("player delete", lowercaseNickname, e);
             return genericDatabaseErrorResult();
         }
@@ -995,6 +1031,7 @@ public class DatabaseManager {
     // ===== Cache Operations =====
 
     public void clearCache() {
+        playerCacheEpoch.incrementAndGet();
         playerCache.invalidateAll();
         if (logger.isDebugEnabled()) {
             logger.debug(CACHE_MARKER, "Cache graczy wyczyszczony");
@@ -1018,7 +1055,7 @@ public class DatabaseManager {
         }
         
         logCacheHit(normalizedNickname);
-        return DbResult.success(cached);
+        return DbResult.success(cached.copy());
     }
 
     // ===== Accessors =====

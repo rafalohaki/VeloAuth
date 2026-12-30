@@ -176,6 +176,20 @@ public class AuthCache {
         }
     }
 
+    /**
+     * Clears everything except the logins of connected players. Dropping those would block their
+     * chat and commands on a game server, where they cannot log in again.
+     */
+    public void clearKeepingConnected(java.util.function.Predicate<UUID> connected) {
+        authorizedPlayerCache.removeIf(connected.negate());
+        sessionManager.removeIf(connected.negate());
+        premiumStatusCache.clear();
+        bruteForceTracker.clear();
+        if (logger.isDebugEnabled()) {
+            logger.debug(messages.get("cache.all_cleared"));
+        }
+    }
+
     public void cleanupExpiredEntries() {
         maintenance.cleanupExpiredEntries();
     }

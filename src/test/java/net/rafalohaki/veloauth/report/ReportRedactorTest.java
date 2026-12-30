@@ -361,17 +361,16 @@ class ReportRedactorTest {
     }
 
     @Test
-    void redact_passwordInComment_notRedacted() {
-        // Comments starting with # should not be redacted — they are documentation, not values.
-        // The regex anchors on ^\s*<key> which won't match a # prefix.
+    void redact_passwordInComment_isRedactedLikeTheLiveOne() {
+        // The report is public and an old password behind a # may still be in use elsewhere, so
+        // losing an example value from a comment is the safer outcome.
         String input = "# password: example-doc-password\n  password: \"realSecret\"\n";
 
         String result = ReportRedactor.redact(input);
 
         // The real password line is redacted
         assertTrue(result.contains("password: \"<redacted>\""), () -> "Real password not redacted: " + result);
-        // The comment is preserved as-is (it's documentation, not a live secret)
-        assertTrue(result.contains("# password: example-doc-password"), () -> "Comment was modified: " + result);
+        assertTrue(result.contains("# password: <redacted>"), () -> "Commented password leaked: " + result);
     }
 
     @Test
@@ -400,5 +399,42 @@ class ReportRedactorTest {
         assertTrue(redactedLog.contains("hash=$2y$10$abcdef"), () -> "Log hash corrupted: " + redactedLog);
         assertTrue(redactedLog.contains("path=C:\\Users\\admin\\veloauth"), () -> "Log path corrupted: " + redactedLog);
         assertTrue(redactedLog.contains("token=<redacted>"), () -> "Log token not redacted: " + redactedLog);
+    }
+
+    @Test
+    void redact_CommentedOutCredentials_AreRemoved() {
+        String redacted = ReportRedactor.redact("database:\n  # password: \"old-pass\"\n  #password: other-pass\n");
+
+        assertFalse(redacted.contains("old-pass"), redacted);
+        assertFalse(redacted.contains("other-pass"), redacted);
+        assertTrue(redacted.contains("  # password: \"<redacted>\""), redacted);
+    }
+
+    @Test
+    void redact_JdbcStorePasswords_AreRemoved() {
+        String redacted = ReportRedactor.redact(
+                "  connection-parameters: \"?trustStorePassword=s3cr3t-a&clientCertificateKeyStorePassword=s3cr3t-b"
+                        + "&password2=s3cr3t-c&useSSL=true\"\n");
+
+        assertFalse(redacted.contains("s3cr3t"), redacted);
+        assertTrue(redacted.contains("useSSL=true"), redacted);
+    }
+
+    @Test
+    void redact_SecretContinuedOnIndentedLines_IsRemoved() {
+        String redacted = ReportRedactor.redact(
+                "database:\n  password: |\n    block-pass\n\n    second-pass\n  user: \"velo\"\n"
+                        + "  ssl-password:\n    next-line-pass\nport: 25565\n");
+
+        assertFalse(redacted.contains("-pass\n"), redacted);
+        assertTrue(redacted.contains("  user: \"velo\"\n"), redacted);
+        assertTrue(redacted.contains("port: 25565"), redacted);
+    }
+
+    @Test
+    void redact_PasswordPolicySettings_StayReadable() {
+        String config = "security:\n  min-password-length: 8\n  max-password-length: 72\n";
+
+        assertEquals(config, ReportRedactor.redact(config));
     }
 }

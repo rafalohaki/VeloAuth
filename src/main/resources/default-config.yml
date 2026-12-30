@@ -74,7 +74,8 @@ cache:
   max-size: 10000
   # Cleanup scheduler interval in minutes
   cleanup-interval-minutes: 5
-  # Session inactivity timeout in minutes
+  # Session inactivity timeout in minutes. Being connected to a game server counts as activity,
+  # so AFK players are not logged out; disconnecting always ends the session.
   session-timeout-minutes: 60
   # Premium status cache TTL in hours
   premium-ttl-hours: 24
