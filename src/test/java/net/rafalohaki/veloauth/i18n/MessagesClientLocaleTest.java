@@ -52,6 +52,16 @@ class MessagesClientLocaleTest {
     }
 
     @Test
+    void resolvePlayerLanguage_mapsSlovenianClientToBundledFile() {
+        Messages messages = new Messages();
+        messages.setLanguage("en");
+
+        assertEquals("si", messages.resolvePlayerLanguage(Locale.forLanguageTag("sl-SI")),
+                "Minecraft reports Slovenian as sl_si, the bundled file is messages_si");
+        assertEquals("sk", messages.resolvePlayerLanguage(Locale.forLanguageTag("sk-SK")));
+    }
+
+    @Test
     void resolvePlayerLanguage_unsupportedOrNullFallsBackToConfiguredDefault() {
         Messages messages = new Messages();
         messages.setLanguage("pl");

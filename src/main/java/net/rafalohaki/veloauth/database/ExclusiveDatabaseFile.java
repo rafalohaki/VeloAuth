@@ -5,10 +5,13 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.sql.SQLException;
 
 /**
@@ -26,13 +29,28 @@ final class ExclusiveDatabaseFile implements AutoCloseable {
 
     private final Path file;
     private final FileChannel channel;
+    private final FileState expectedState;
 
-    private ExclusiveDatabaseFile(Path file, FileChannel channel) {
-        this.file = file;
-        this.channel = channel;
+    /** Shows whether another proxy replaced or changed the file; reading it opens no file handle. */
+    record FileState(long size, FileTime modified) {
+        static FileState of(Path file) throws IOException {
+            BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class);
+            return new FileState(attributes.size(), attributes.lastModifiedTime());
+        }
     }
 
-    static ExclusiveDatabaseFile lock(Path file) throws SQLException {
+    private ExclusiveDatabaseFile(Path file, FileChannel channel, FileState expectedState) {
+        this.file = file;
+        this.channel = channel;
+        this.expectedState = expectedState;
+    }
+
+    /**
+     * Locks the file, or fails when it is in use or no longer in the state the caller inspected.
+     *
+     * @param inspected state read before the caller decided that the file needs an upgrade
+     */
+    static ExclusiveDatabaseFile lock(Path file, FileState inspected) throws SQLException {
         String fileName = file.getFileName().toString();
         if (fileName.endsWith(MV_DB_SUFFIX)) {
             Path lockFile = file.resolveSibling(
@@ -47,7 +65,9 @@ final class ExclusiveDatabaseFile implements AutoCloseable {
             channel = FileChannel.open(file, StandardOpenOption.READ, StandardOpenOption.WRITE);
             FileLock lock = channel.tryLock();
             if (lock != null) {
-                return new ExclusiveDatabaseFile(file, channel);
+                ExclusiveDatabaseFile locked = new ExclusiveDatabaseFile(file, channel, inspected);
+                locked.requireUnchanged();
+                return locked;
             }
         } catch (OverlappingFileLockException e) {
             closeQuietly(channel);
@@ -85,22 +105,30 @@ final class ExclusiveDatabaseFile implements AutoCloseable {
      *
      * <p>The backup is complete before a single atomic rename puts the replacement in place, so
      * the database path always points at either the original or the upgraded file, even if the
-     * process is killed at any point.
+     * process is killed at any point. A file that another proxy upgraded first is left alone.
      */
     Path replaceWith(Path replacement, String backupSuffix) throws IOException {
         try (FileChannel upgraded = FileChannel.open(replacement, StandardOpenOption.WRITE)) {
             upgraded.force(true);
         }
-        // Windows cannot replace a file that is still open and locked.
-        close();
         Path backup = createBackup(backupSuffix);
         try {
+            // Windows cannot replace a file that is still open and locked.
+            close();
+            requireUnchanged();
             moveReplacing(replacement, file);
         } catch (IOException | RuntimeException e) {
             deleteQuietly(backup, e);
             throw e;
         }
         return backup;
+    }
+
+    private void requireUnchanged() throws IOException {
+        if (!expectedState.equals(FileState.of(file))) {
+            throw new IOException("the file was changed by another proxy during the upgrade; "
+                    + "stop the other proxy and start this one again");
+        }
     }
 
     private Path createBackup(String suffix) throws IOException {
@@ -112,11 +140,14 @@ final class ExclusiveDatabaseFile implements AutoCloseable {
             // Not every filesystem supports hard links; fall back to a full copy.
         }
         try {
-            Files.copy(file, backup);
+            copyTo(backup);
             try (FileChannel copied = FileChannel.open(backup, StandardOpenOption.WRITE)) {
                 copied.force(true);
             }
             return backup;
+        } catch (FileAlreadyExistsException e) {
+            // Another proxy just created this backup, so it must not be deleted.
+            throw e;
         } catch (IOException | RuntimeException e) {
             deleteQuietly(backup, e);
             throw e;

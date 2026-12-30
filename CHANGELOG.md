@@ -61,7 +61,22 @@ All notable user-visible changes to VeloAuth are documented in this file.
   file. If both tables contain accounts, VeloAuth keeps the current ones and logs a warning.
 - Refuse to convert an H2 database that another proxy still has open, and replace the file in one
   step so an interrupted upgrade cannot leave the server without its database.
+- Do not overwrite an H2 database that another proxy converted at the same moment.
+- Keep audit log events that are recorded at the moment the proxy shuts down.
 - Keep custom indexes and triggers when relaxing `AUTH.HASH` in SQLite databases.
+- Use the address from `database.connection-url` when the URL has no `user:pass@`. Previously only
+  the database type was taken from such a URL and the proxy connected to `database.hostname`. The
+  login then comes from `database.user` and `database.password`. **Check this URL before upgrading
+  if you left an unused one in the config.**
+- Use port 5432 for a PostgreSQL `connection-url` without a port instead of the MySQL default 3306,
+  log a warning when the URL has an unsupported prefix such as `jdbc:`, and accept IPv6 database
+  addresses.
+- Read unquoted `database.user`, `database.password`, `ssl-password`, `server-name`, `issuer` and
+  `language` values exactly as written. YAML turned a password such as `0123456` or `1e5` into a
+  different number.
+- Show Slovenian messages to players whose Minecraft language is Slovenian (`sl_si`).
+- Read `storage-type` and `language` correctly, and build database addresses correctly, on systems
+  with a Turkish or Arabic locale.
 - Restore JDBC `autoCommit` state in `finally` inside `JdbcAuthDao.insertPlayerIfAbsent`, normalize
   leading `?`/`&` in `database.connection-parameters`, widen `database.max-lifetime-millis` from
   `int` to `long` to prevent overflow truncation, and warn about negative values.

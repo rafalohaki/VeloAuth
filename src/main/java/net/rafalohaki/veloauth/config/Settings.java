@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -134,7 +135,7 @@ public class Settings {
             publication = Publication.initial(activeSnapshot().withLanguage("en"));
             return;
         }
-        String normalized = language.toLowerCase().trim();
+        String normalized = language.toLowerCase(Locale.ROOT).trim();
         publication = Publication.initial(activeSnapshot().withLanguage(normalized));
         logger.debug("Language setting: {} (will fall back to 'en' if file not found)", normalized);
     }

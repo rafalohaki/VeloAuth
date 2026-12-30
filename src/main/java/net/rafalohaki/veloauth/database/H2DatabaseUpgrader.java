@@ -176,22 +176,32 @@ final class H2DatabaseUpgrader {
         if (!Files.isRegularFile(dbFile)) {
             return UpgradeOutcome.NO_UPGRADE_NEEDED;
         }
+        ExclusiveDatabaseFile.FileState inspected = readFileState(dbFile);
         OptionalInt formatOpt = readMvStoreFormat(dbFile);
         if (formatOpt.isEmpty()) {
             return UpgradeOutcome.NO_UPGRADE_NEEDED;
         }
         int format = formatOpt.getAsInt();
         if (format == 1 || format == 2) {
-            return upgradeLegacyMvStoreFormat(dbFile, format, legacyDriverLoader);
+            return upgradeLegacyMvStoreFormat(dbFile, inspected, format, legacyDriverLoader);
         }
         if (format >= CURRENT_MVSTORE_FORMAT) {
-            return upgradeUppercaseFormat3IfNeeded(dbFile);
+            return upgradeUppercaseFormat3IfNeeded(dbFile, inspected);
         }
         return UpgradeOutcome.NO_UPGRADE_NEEDED;
     }
 
+    private static ExclusiveDatabaseFile.FileState readFileState(Path dbFile) throws SQLException {
+        try {
+            return ExclusiveDatabaseFile.FileState.of(dbFile);
+        } catch (IOException e) {
+            throw new SQLException("Cannot read H2 database file " + dbFile + ": " + e.getMessage(), e);
+        }
+    }
+
     private static UpgradeOutcome upgradeLegacyMvStoreFormat(
-            Path dbFile, int format, LegacyDriverLoader legacyDriverLoader) throws SQLException {
+            Path dbFile, ExclusiveDatabaseFile.FileState inspected, int format,
+            LegacyDriverLoader legacyDriverLoader) throws SQLException {
         H2LegacyDriverProvider.LegacyH2Format legacyFormat =
                 H2LegacyDriverProvider.LegacyH2Format.fromFormatVersion(format);
         if (legacyFormat == null) {
@@ -200,7 +210,7 @@ final class H2DatabaseUpgrader {
         logger.info(DB_MARKER,
                 "Detected legacy H2 MVStore format {} database at {}; starting automatic upgrade to format {}",
                 format, dbFile, CURRENT_MVSTORE_FORMAT);
-        try (ExclusiveDatabaseFile source = ExclusiveDatabaseFile.lock(dbFile);
+        try (ExclusiveDatabaseFile source = ExclusiveDatabaseFile.lock(dbFile, inspected);
              H2LegacyDriverProvider.IsolatedDriver isolated = legacyDriverLoader.load(legacyFormat)) {
             Path backup = migrateWithDriver(
                     source, isolated.driver(), ".legacy-format" + format + ".bak", false);
@@ -221,7 +231,8 @@ final class H2DatabaseUpgrader {
      * therefore hold an empty lowercase {@code auth} table next to an uppercase {@code AUTH}
      * table that still has every account, so both views have to be checked.
      */
-    private static UpgradeOutcome upgradeUppercaseFormat3IfNeeded(Path dbFile) throws SQLException {
+    private static UpgradeOutcome upgradeUppercaseFormat3IfNeeded(
+            Path dbFile, ExclusiveDatabaseFile.FileState inspected) throws SQLException {
         OptionalLong lowercaseRows;
         OptionalLong uppercaseRows;
         try {
@@ -247,7 +258,7 @@ final class H2DatabaseUpgrader {
                 "Detected H2 format 3 database with uppercase PUBLIC.AUTH schema at {}; "
                         + "converting to VeloAuth lowercase schema to preserve all accounts",
                 dbFile);
-        try (ExclusiveDatabaseFile source = ExclusiveDatabaseFile.lock(dbFile)) {
+        try (ExclusiveDatabaseFile source = ExclusiveDatabaseFile.lock(dbFile, inspected)) {
             Path backup = migrateWithDriver(
                     source, org.h2.Driver.load(), ".legacy-uppercase.bak", lowercaseRows.isPresent());
             logger.info(DB_MARKER,

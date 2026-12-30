@@ -138,7 +138,7 @@ run_topology() {
     tar -xzf "${CACHE_DIR}/pico_limbo.tar.gz" -C "${dir}"
     printf 'bind = "127.0.0.1:%s"\n\n[forwarding]\nmethod = "NONE"\n' "${limbo_port}" \
       > "${dir}/server.toml"
-    (cd "${dir}" && ./pico_limbo --skip-banner > pico.log 2>&1) &
+    (cd "${dir}" && exec ./pico_limbo --skip-banner > pico.log 2>&1) &
     PIDS+=($!)
     wait_for_port "${limbo_port}" || { cat "${dir}/pico.log" >&2; fail "PicoLimbo did not start"; }
     write_veloauth_config "${dir}" external
@@ -149,7 +149,7 @@ run_topology() {
   write_velocity_toml "${dir}" "${proxy_port}" "${limbo_port}"
   cp "${PLUGIN_JAR}" "${dir}/plugins/"
 
-  (cd "${dir}" && java -Xmx512M -jar "${CACHE_DIR}/velocity.jar" > velocity.log 2>&1) &
+  (cd "${dir}" && exec java -Xmx512M -jar "${CACHE_DIR}/velocity.jar" > velocity.log 2>&1) &
   PIDS+=($!)
 
   # Connect the very first bot as soon as the port accepts TCP - VeloAuth may

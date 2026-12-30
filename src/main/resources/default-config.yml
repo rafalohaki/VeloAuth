@@ -41,6 +41,7 @@ database:
   max-lifetime-millis: 1800000
   # Optional: Full database connection URL
   # If set, will be used instead of individual parameters
+  # Without user:pass@ in the URL, the user and password above are used.
   # Examples:
   #   postgresql://user:pass@host:5432/database
   #   mysql://user:pass@host:3306/database

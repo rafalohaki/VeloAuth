@@ -13,6 +13,7 @@ import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -437,16 +438,39 @@ class H2DatabaseUpgraderTest {
         Path dbFile = Files.writeString(tempDir.resolve("swap.mv.db"), "original");
         Path replacement = Files.writeString(tempDir.resolve("replacement"), "upgraded");
 
-        try (ExclusiveDatabaseFile source = ExclusiveDatabaseFile.lock(dbFile)) {
+        try (ExclusiveDatabaseFile source = lockCurrent(dbFile)) {
             assertThrows(IOException.class, () -> source.replaceWith(tempDir.resolve("missing"), ".bak"));
             assertEquals("original", Files.readString(dbFile));
             assertFalse(Files.exists(tempDir.resolve("swap.mv.db.bak")));
         }
-        try (ExclusiveDatabaseFile source = ExclusiveDatabaseFile.lock(dbFile)) {
+        try (ExclusiveDatabaseFile source = lockCurrent(dbFile)) {
             Path backup = source.replaceWith(replacement, ".bak");
             assertEquals("original", Files.readString(backup));
             assertEquals("upgraded", Files.readString(dbFile));
         }
+    }
+
+    @Test
+    void replaceWith_leavesFileUpgradedByAnotherProxyAlone() throws Exception {
+        Path dbFile = Files.writeString(tempDir.resolve("race.mv.db"), "original");
+        Path replacement = Files.writeString(tempDir.resolve("replacement"), "upgraded by this proxy");
+        Path otherUpgrade = Files.writeString(tempDir.resolve("other"), "upgraded by the other proxy");
+        ExclusiveDatabaseFile.FileState inspected = ExclusiveDatabaseFile.FileState.of(dbFile);
+
+        try (ExclusiveDatabaseFile source = ExclusiveDatabaseFile.lock(dbFile, inspected)) {
+            Files.move(otherUpgrade, dbFile, StandardCopyOption.ATOMIC_MOVE);
+            assertThrows(IOException.class, () -> source.replaceWith(replacement, ".bak"));
+        }
+
+        assertEquals("upgraded by the other proxy", Files.readString(dbFile));
+        assertFalse(Files.exists(tempDir.resolve("race.mv.db.bak")));
+        assertThrows(SQLException.class, () -> ExclusiveDatabaseFile.lock(dbFile, inspected),
+                "A decision based on the old file must not be applied to the new one");
+        lockCurrent(dbFile).close();
+    }
+
+    private static ExclusiveDatabaseFile lockCurrent(Path dbFile) throws Exception {
+        return ExclusiveDatabaseFile.lock(dbFile, ExclusiveDatabaseFile.FileState.of(dbFile));
     }
 
     @Test

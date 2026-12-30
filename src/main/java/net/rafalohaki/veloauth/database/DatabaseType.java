@@ -1,5 +1,7 @@
 package net.rafalohaki.veloauth.database;
 
+import java.util.Locale;
+
 /**
  * Enumeration of supported database types with their properties.
  * Thread-safe immutable enum.
@@ -37,7 +39,7 @@ public enum DatabaseType {
             return null;
         }
         try {
-            return valueOf(name.toUpperCase());
+            return valueOf(name.toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException _) {
             return null;
         }

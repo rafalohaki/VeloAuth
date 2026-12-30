@@ -37,12 +37,12 @@ public class AuditLogService {
     private final int queueCapacity;
     private final BlockingQueue<AuditLogEntry> queue;
     private final ReentrantLock lifecycleLock = new ReentrantLock();
-    private final AtomicBoolean writerStarted = new AtomicBoolean();
     private final AtomicBoolean shutdownRequested = new AtomicBoolean();
     private final AtomicLong droppedEvents = new AtomicLong();
     private final AtomicLong lastDropWarningNanos =
             new AtomicLong(System.nanoTime() - DROP_WARNING_INTERVAL_NANOS);
-    private volatile Thread writerThread;
+    /** Guarded by {@link #lifecycleLock}. */
+    private Thread writerThread;
 
     public AuditLogService(AuditLogDao dao, boolean enabled) {
         this(dao, enabled, MAX_QUEUE_CAPACITY);
@@ -67,7 +67,7 @@ public class AuditLogService {
      * warning when the bounded queue is full so callers and the DB pool are never starved.
      */
     public void save(AuditEventType eventType, String playerLowercase, String ip, String details) {
-        if (!isEnabled() || eventType == null || !ensureWriterStarted()) {
+        if (!isEnabled() || eventType == null) {
             return;
         }
         AuditLogEntry entry = new AuditLogEntry(
@@ -77,9 +77,28 @@ public class AuditLogService {
                 System.currentTimeMillis(),
                 truncate(details)
         );
-        if (!queue.offer(entry)) {
+        if (!enqueue(entry)) {
             long dropped = droppedEvents.incrementAndGet();
             logDropIfDue(dropped, eventType);
+        }
+    }
+
+    /**
+     * Adds the entry under the same lock as {@link #shutdown()}, so the writer still sees every
+     * accepted entry before it stops. Events after shutdown are ignored.
+     *
+     * @return {@code false} when the queue is full
+     */
+    private boolean enqueue(AuditLogEntry entry) {
+        lifecycleLock.lock();
+        try {
+            if (shutdownRequested.get()) {
+                return true;
+            }
+            startWriterIfNeeded();
+            return queue.offer(entry);
+        } finally {
+            lifecycleLock.unlock();
         }
     }
 
@@ -127,31 +146,12 @@ public class AuditLogService {
         return dao.deleteOlderThan(cutoff);
     }
 
-    private boolean ensureWriterStarted() {
-        if (shutdownRequested.get()) {
-            return false;
-        }
-        if (writerStarted.get()) {
-            return true;
-        }
-        lifecycleLock.lock();
-        try {
-            if (shutdownRequested.get()) {
-                return false;
-            }
-            if (writerStarted.get()) {
-                return true;
-            }
-            Thread thread = Thread.ofPlatform()
+    private void startWriterIfNeeded() {
+        if (writerThread == null) {
+            writerThread = Thread.ofPlatform()
                     .daemon(true)
                     .name("veloauth-audit-writer")
-                    .unstarted(this::drainLoop);
-            writerThread = thread;
-            writerStarted.set(true);
-            thread.start();
-            return true;
-        } finally {
-            lifecycleLock.unlock();
+                    .start(this::drainLoop);
         }
     }
 

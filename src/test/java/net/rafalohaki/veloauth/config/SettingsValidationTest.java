@@ -1051,6 +1051,132 @@ class SettingsValidationTest {
     }
 
     @Test
+    void connectionUrlWithoutCredentialsShouldKeepSeparateLogin() {
+        // Regression: a URL without "user:pass@" changed only the storage type, so the proxy
+        // connected to localhost instead of the address in the URL.
+        String config = """
+                database:
+                  storage-type: H2
+                  user: separate-user
+                  password: "separate-secret"
+                  connection-url: "postgresql://db.example.com:5433/accounts"
+                """;
+
+        writeConfigFile(tempDir.resolve("config.yml"), config);
+
+        assertTrue(settings.load(), "Should load connection-url without credentials");
+        assertEquals("POSTGRESQL", settings.getDatabaseStorageType());
+        assertEquals("db.example.com", settings.getDatabaseHostname());
+        assertEquals(5433, settings.getDatabasePort());
+        assertEquals("accounts", settings.getDatabaseName());
+        assertEquals("separate-user", settings.getDatabaseUser());
+        assertEquals("separate-secret", settings.getDatabasePassword());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "postgresql://user:pass@db.example.com/veloauth, 3306, 5432",
+            "postgresql://user:pass@db.example.com/veloauth, 6543, 6543",
+            "postgresql://user:pass@db.example.com:3306/veloauth, 5432, 3306",
+            "mysql://user:pass@db.example.com/veloauth, 3306, 3306",
+            "mariadb://user:pass@db.example.com/veloauth, 3307, 3307"
+    })
+    void connectionUrlWithoutPortShouldUseTheDatabaseDefaultPort(
+            String url, int configuredPort, int expectedPort) {
+        String config = """
+                database:
+                  port: %d
+                  connection-url: "%s"
+                """.formatted(configuredPort, url);
+
+        writeConfigFile(tempDir.resolve("config.yml"), config);
+
+        assertTrue(settings.load(), "Should load connection-url without a port");
+        assertEquals(expectedPort, settings.getDatabasePort());
+    }
+
+    @Test
+    void connectionUrlWithoutHostShouldKeepSeparateHostname() {
+        String config = """
+                database:
+                  hostname: db.internal
+                  connection-url: "mysql:///accounts"
+                """;
+
+        writeConfigFile(tempDir.resolve("config.yml"), config);
+
+        assertTrue(settings.load(), "Should load connection-url without a host");
+        assertEquals("db.internal", settings.getDatabaseHostname());
+        assertEquals("accounts", settings.getDatabaseName());
+    }
+
+    @Test
+    void unsupportedConnectionUrlShouldKeepSeparateSettings() {
+        String config = """
+                database:
+                  storage-type: MYSQL
+                  hostname: db.internal
+                  connection-url: "jdbc:mysql://other.example.com:3306/veloauth"
+                """;
+
+        writeConfigFile(tempDir.resolve("config.yml"), config);
+
+        assertTrue(settings.load(), "An unsupported URL prefix must not stop the proxy");
+        assertEquals("MYSQL", settings.getDatabaseStorageType());
+        assertEquals("db.internal", settings.getDatabaseHostname());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"123456", "0123456", "007", "1_000", "1e5", "0x1F", "12:30:45", "1.50", "+5", "yes", "true", "2026-12-30"})
+    void unquotedDatabasePasswordShouldBeReadExactlyAsWritten(String password) {
+        writeConfigFile(tempDir.resolve("config.yml"), "database:\n  password: " + password + "\n");
+
+        assertTrue(settings.load(), "Should load an unquoted password");
+        assertEquals(password, settings.getDatabasePassword());
+    }
+
+    @Test
+    void unquotedTextSettingsShouldIgnoreCommentsAndOtherSections() {
+        String config = """
+                # password: 111
+                language: no
+                other:
+                  password: 0222
+                database:
+                  # password: 333
+                  user: 007   # login
+                  "password":   0123#45_6
+                  database: 0100
+                  postgresql:
+                    password: 0444
+                    ssl-password: 0x1F # key
+                  connection-pool-size: 010
+                auth-server:
+                  server-name: 01
+                """;
+        writeConfigFile(tempDir.resolve("config.yml"), config);
+
+        assertTrue(settings.load());
+        assertEquals("no", settings.getLanguage());
+        assertEquals("007", settings.getDatabaseUser());
+        assertEquals("0123#45_6", settings.getDatabasePassword());
+        assertEquals("64", settings.getDatabaseName(),
+                "The name selects the local database file, so upgrades must keep reading it as before");
+        assertEquals("0x1F", settings.getPostgreSQLSettings().getSslPassword());
+        assertEquals("01", settings.getAuthServerName());
+        assertEquals(8, settings.getDatabaseConnectionPoolSize(), "Number settings keep YAML semantics");
+    }
+
+    @Test
+    void inlineSectionShouldKeepYamlValue() {
+        writeConfigFile(tempDir.resolve("config.yml"), "database: {password: 0123456, user: \"007\"}\n");
+
+        assertTrue(settings.load(), "Inline sections cannot be read line by line and must still load");
+        assertEquals("007", settings.getDatabaseUser());
+        assertEquals("42798", settings.getDatabasePassword());
+    }
+
+    @Test
     void completeSettingsGenerationShouldBePublishedThroughOneVolatileReference()
             throws ReflectiveOperationException {
         Field publication = Settings.class.getDeclaredField("publication");

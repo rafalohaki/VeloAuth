@@ -18,6 +18,9 @@ import java.util.function.Function;
  */
 final class LanguageGeneration {
 
+    // Clients report Slovenian by its ISO code, while the bundled file is named "si".
+    private static final String SLOVENIAN_CLIENT_CODE = "sl";
+
     private final String language;
     @javax.annotation.Nullable
     private final ResourceBundle bundle;
@@ -74,6 +77,9 @@ final class LanguageGeneration {
         }
         if (!lang.isEmpty() && isSupportedLanguage(lang)) {
             return lang;
+        }
+        if (SLOVENIAN_CLIENT_CODE.equals(lang)) {
+            return BuiltInLanguages.slovenianCode();
         }
         // Language-family fallback: a client reporting e.g. pt_PT should land on pt_br
         // rather than the default when Portuguese has exactly one bundled variant.

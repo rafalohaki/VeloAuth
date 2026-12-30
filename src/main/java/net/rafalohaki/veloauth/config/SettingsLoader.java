@@ -9,6 +9,7 @@ import org.spongepowered.configurate.yaml.YamlConfigurationLoader;
 import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -34,6 +35,15 @@ final class SettingsLoader {
     private static final String UPDATE_KEYS_TEXT = String.join(", ", UPDATE_KEYS);
     private static final Set<String> STRICT_BOOLEAN_KEYS = Set.of(
             "global-fallback", "strict-forced-hosts", CONFIG_KEY_CHECK_ENABLED);
+    // database.database is left out on purpose: it names the local H2/SQLite file, so reading it
+    // differently than older versions would open a new, empty database after an upgrade.
+    private static final List<List<String>> TEXT_SETTINGS = List.of(
+            List.of("language"),
+            List.of("database", "user"),
+            List.of("database", "password"),
+            List.of("database", "postgresql", "ssl-password"),
+            List.of(CONFIG_KEY_AUTH_SERVER, "server-name"),
+            List.of("two-factor", "issuer"));
 
     private SettingsLoader() {}
 
@@ -48,6 +58,7 @@ final class SettingsLoader {
                 .load();
         Object root = toJavaValue(document, "Config root");
         Map<String, Object> config = SectionBinder.requireMap(root, "Config root");
+        restoreUnquotedText(config, configFile);
 
         Builder state = new Builder(Settings.Snapshot.defaults());
         state.database = SectionBinder.read(config, state.database);
@@ -68,6 +79,42 @@ final class SettingsLoader {
         loadLanguageSettings(config, state);
         processDatabaseSettings(state, logger);
         return state.build();
+    }
+
+    /**
+     * YAML reads an unquoted {@code 0123456}, {@code 1e5} or {@code yes} as a number or boolean,
+     * which would silently change a password. Text settings use the characters from the file.
+     */
+    private static void restoreUnquotedText(Map<String, Object> config, Path configFile)
+            throws IOException {
+        List<String> lines = null;
+        for (List<String> path : TEXT_SETTINGS) {
+            Map<String, Object> section = parentSection(config, path);
+            Object value = section.get(path.getLast());
+            if (value == null || value instanceof String
+                    || value instanceof Map || value instanceof List) {
+                continue;
+            }
+            if (lines == null) {
+                lines = Files.readAllLines(configFile, StandardCharsets.UTF_8);
+            }
+            String text = YamlStructureGuard.plainText(lines, path);
+            if (text != null && !text.isEmpty()) {
+                section.put(path.getLast(), text);
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> parentSection(Map<String, Object> config, List<String> path) {
+        Map<String, Object> section = config;
+        for (String name : path.subList(0, path.size() - 1)) {
+            if (!(section.get(name) instanceof Map<?, ?> nested)) {
+                return Map.of();
+            }
+            section = (Map<String, Object>) nested;
+        }
+        return section;
     }
 
     static void logReadFailure(Path configFile, Logger logger, IOException failure) {
@@ -280,20 +327,37 @@ final class SettingsLoader {
             String url = base.connectionUrl().trim();
             DatabaseType dbType = DatabaseType.fromUrl(url);
             if (dbType == null) {
+                logger.warn("Ignoring database.connection-url: it must start with postgresql://, mysql:// or mariadb://. "
+                        + "Using database.storage-type, hostname, port, database, user and password instead");
                 return base;
             }
 
             draft.storageType = dbType.getName();
             String remaining = url.substring(url.indexOf("://") + 3);
             parseConnectionCredentials(draft, remaining, logger);
+            applyDefaultPort(draft, dbType);
+            Settings.DatabaseConfig parsed = draft.toConfig();
             logger.info("Parsed connection URL: {}@{}:{}/{}",
-                    draft.user, draft.hostname, draft.port, draft.databaseName);
+                    parsed.user(), parsed.hostname(), parsed.port(), parsed.databaseName());
         } catch (StringIndexOutOfBoundsException e) {
             logger.error("Invalid database connection URL format; value omitted for security", e);
         } catch (IllegalArgumentException e) {
             logger.error("Invalid database connection URL parameters; value omitted for security", e);
         }
         return draft.toConfig();
+    }
+
+    /**
+     * The shipped config sets {@code port: 3306}. A URL without a port must not send another
+     * database type to that MySQL default; a deliberately changed port is kept.
+     */
+    private static void applyDefaultPort(DatabaseDraft draft, DatabaseType dbType) {
+        if (draft.port == null) {
+            int configuredPort = draft.base.port();
+            draft.port = configuredPort == DatabaseType.MYSQL.getDefaultPort()
+                    ? dbType.getDefaultPort()
+                    : configuredPort;
+        }
     }
 
     private static void parseConnectionCredentials(
@@ -305,10 +369,10 @@ final class SettingsLoader {
         // whose password also contained an '@', silently falling back to the default user.
         // lastIndexOf is safe: the host component never contains '@'.
         int atIdx = remaining.lastIndexOf('@');
-        if (atIdx < 0) {
-            return;
+        if (atIdx >= 0) {
+            parseAuthPart(draft, remaining.substring(0, atIdx));
         }
-        parseAuthPart(draft, remaining.substring(0, atIdx));
+        // Without userinfo the login stays in database.user/password; the address still applies.
         parseHostPart(draft, remaining.substring(atIdx + 1), logger);
     }
 
@@ -413,7 +477,7 @@ final class SettingsLoader {
         Settings.DatabaseConfig toConfig() {
             return new Settings.DatabaseConfig(
                     storageType == null ? base.storageType() : storageType,
-                    hostname == null ? base.hostname() : hostname,
+                    hostname == null || hostname.isBlank() ? base.hostname() : hostname,
                     port == null ? base.port() : port,
                     databaseName == null ? base.databaseName() : databaseName,
                     user == null ? base.user() : user,
