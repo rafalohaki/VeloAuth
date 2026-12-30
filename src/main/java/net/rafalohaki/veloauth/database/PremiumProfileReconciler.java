@@ -7,7 +7,6 @@ import org.slf4j.Logger;
 import org.slf4j.Marker;
 import org.slf4j.MarkerFactory;
 
-import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -23,6 +22,8 @@ final class PremiumProfileReconciler {
     private static final Marker DB_MARKER = MarkerFactory.getMarker("DATABASE");
     private static final Marker PREMIUM_MARKER = MarkerFactory.getMarker("PREMIUM");
     private static final String DATABASE_ERROR = "database.error";
+    /** Version of the name-based UUIDs that offline-mode servers derive from the nickname. */
+    private static final int OFFLINE_UUID_VERSION = 3;
 
     @FunctionalInterface
     interface TransactionRunner {
@@ -160,26 +161,34 @@ final class PremiumProfileReconciler {
         UUID storedPremiumUuid = parseUuid(player.getPremiumUuid());
         boolean pendingLegacyBinding = isPendingLegacyPremiumBinding(
                 player, backendUuid, storedPremiumUuid);
-        if (isIdentityMismatch(backendUuid, storedPremiumUuid, verifiedPremiumUuid, pendingLegacyBinding)) {
+        if (storedPremiumUuid != null && !storedPremiumUuid.equals(verifiedPremiumUuid)
+                && !pendingLegacyBinding) {
             logger.error(PREMIUM_MARKER,
-                    "Verified Mojang UUID mismatch for AUTH row {}: stored identity differs from handshake",
-                    username);
+                    "Verified Mojang UUID mismatch for AUTH row {}: the account is bound to {}, the player is {}. "
+                            + "If the nickname changed owners, delete the old account with /unregister",
+                    username, storedPremiumUuid, verifiedPremiumUuid);
             return genericDatabaseErrorResult();
+        }
+        if (isUnboundForeignMojangRow(backendUuid, storedPremiumUuid, verifiedPremiumUuid)) {
+            // Probably a recycled nickname. The player must not receive the stored UUID, but has
+            // proven their own identity, so they join with it and the old row stays untouched.
+            logger.warn(PREMIUM_MARKER,
+                    "AUTH row {} stores backend UUID {} without a verified owner; "
+                            + "the Mojang-verified player joins with their own UUID {}",
+                    username, backendUuid, verifiedPremiumUuid);
+            synchronizePremiumUuidCacheBestEffort(username, verifiedPremiumUuid);
+            return DatabaseManager.DbResult.success(
+                    DatabaseManager.PremiumProfileBinding.standard(verifiedPremiumUuid));
         }
         return persistVerifiedBinding(player, username, verifiedPremiumUuid,
                 backendUuid, storedPremiumUuid, pendingLegacyBinding);
     }
 
-    private static boolean isIdentityMismatch(
-            UUID backendUuid, UUID storedPremiumUuid, UUID verifiedPremiumUuid,
-            boolean pendingLegacyBinding) {
-        if (pendingLegacyBinding) {
-            return false;
-        }
-        if (storedPremiumUuid != null) {
-            return !storedPremiumUuid.equals(verifiedPremiumUuid);
-        }
-        return !backendUuid.equals(verifiedPremiumUuid);
+    private static boolean isUnboundForeignMojangRow(
+            UUID backendUuid, UUID storedPremiumUuid, UUID verifiedPremiumUuid) {
+        return storedPremiumUuid == null
+                && backendUuid.version() != OFFLINE_UUID_VERSION
+                && !backendUuid.equals(verifiedPremiumUuid);
     }
 
     /**
@@ -201,7 +210,6 @@ final class PremiumProfileReconciler {
             requiresSave = true;
         }
         boolean preserveBackendUuid = (player.isPreserveUuid() || pendingLegacyBinding)
-                && backendUuid.version() == 3
                 && !backendUuid.equals(verifiedPremiumUuid);
         if (player.isPreserveUuid() != preserveBackendUuid) {
             player.setPreserveUuid(preserveBackendUuid);
@@ -236,17 +244,14 @@ final class PremiumProfileReconciler {
         return !saveResult.isDatabaseError() && Boolean.TRUE.equals(saveResult.getValue());
     }
 
-    private boolean isPendingLegacyPremiumBinding(RegisteredPlayer player, UUID backendUuid,
-                                                  UUID storedPremiumUuid) {
+    private static boolean isPendingLegacyPremiumBinding(RegisteredPlayer player, UUID backendUuid,
+                                                         UUID storedPremiumUuid) {
         if (player.getHash() != null && !player.getHash().isBlank()) {
             return false;
         }
-        // Only deterministic OfflinePlayer:<nick> (v3) rows qualify as pending legacy LimboAuth
-        // bindings. Standard Mojang v4 UUIDs must never bypass storedPremiumUuid mismatch checks,
-        // even if PRESERVE_UUID was previously set, to prevent nickname-recycle takeover.
-        UUID expectedOfflineUuid = UUID.nameUUIDFromBytes(
-                ("OfflinePlayer:" + player.getNickname()).getBytes(StandardCharsets.UTF_8));
-        return backendUuid.equals(expectedOfflineUuid)
+        // Only offline (v3) UUIDs qualify. A stored Mojang (v4) UUID may belong to a previous owner
+        // of the nickname and must never be handed to another verified player.
+        return backendUuid.version() == OFFLINE_UUID_VERSION
                 && (storedPremiumUuid == null || storedPremiumUuid.equals(backendUuid));
     }
 

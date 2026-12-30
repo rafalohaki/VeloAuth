@@ -9,6 +9,9 @@ import net.rafalohaki.veloauth.model.RegisteredPlayer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -596,34 +599,75 @@ class DatabaseManagerTest {
         assertEquals(originalMojangUuid.toString(), stored.getValue().getPremiumUuid());
     }
 
-    @Test
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "")
     @SuppressWarnings("PMD.UnitTestContainsTooManyAsserts")
-    void reconcileVerifiedPremiumProfile_v4MojangUuidWithNullPremiumUuidRejectsDifferentIdentityAndBindsOwner()
+    void reconcileVerifiedPremiumProfile_unboundV4RowLetsNewNicknameOwnerInWithTheirOwnUuid(String premiumUuid)
             throws Exception {
         assertTrue(manager.initialize().join(), "Database should initialize");
 
         UUID originalMojangUuid = UUID.randomUUID();
         UUID recycledNicknameUuid = UUID.randomUUID();
-        insertRawPlayer("LegacyNullV4", null, null, originalMojangUuid);
+        insertRawPlayer("LegacyNullV4", null, premiumUuid, originalMojangUuid);
         setPreserveUuid("LegacyNullV4", true);
 
-        var takeover = manager.reconcileVerifiedPremiumProfile("LegacyNullV4", recycledNicknameUuid).join();
+        var newOwner = manager.reconcileVerifiedPremiumProfile("LegacyNullV4", recycledNicknameUuid).join();
 
-        assertTrue(takeover.isDatabaseError(),
-                "A v4 AUTH row with null PREMIUMUUID must fail closed for a different Mojang identity");
-        assertNull(rawColumn("LegacyNullV4", "PREMIUMUUID"),
-                "Rejected identity must not stamp PREMIUMUUID");
+        assertFalse(newOwner.isDatabaseError(), "A verified player must not be locked out by an old row");
+        assertEquals(recycledNicknameUuid, newOwner.getValue().backendUuid(),
+                "The previous owner's backend UUID must never be handed over");
+        assertEquals(premiumUuid, rawColumn("LegacyNullV4", "PREMIUMUUID"), "The old row must stay untouched");
 
         var ownerResult = manager.reconcileVerifiedPremiumProfile("LegacyNullV4", originalMojangUuid).join();
 
         assertFalse(ownerResult.isDatabaseError(), "Original v4 owner must still reconcile cleanly");
-        assertNotNull(ownerResult.getValue());
         assertEquals(originalMojangUuid, ownerResult.getValue().backendUuid());
         assertFalse(ownerResult.getValue().legacyUuidPreserved());
         var stored = manager.findPlayerByNickname("LegacyNullV4").join().getValue();
         assertNotNull(stored);
         assertEquals(originalMojangUuid.toString(), stored.getPremiumUuid());
         assertFalse(stored.isPreserveUuid(), "Original v4 owner should clear stale PRESERVE_UUID");
+    }
+
+    /** VeloAuth 1.6.2-1.6.5 bound such rows, so these players have their data under that UUID. */
+    @Test
+    void upgradeKeepsBackendUuidOfPlayersBoundByAnOlderVersion() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        UUID backendUuid = UUID.randomUUID();
+        UUID mojangUuid = UUID.randomUUID();
+        insertRawPlayer("BoundPlayer", null, mojangUuid.toString(), backendUuid);
+        setPreserveUuid("BoundPlayer", true);
+        manager.shutdown();
+
+        manager = new DatabaseManager(manager.getConfig(), new Messages());
+        assertTrue(manager.initialize().join(), "Upgraded version should initialize");
+
+        for (int login = 1; login <= 2; login++) {
+            var binding = manager.reconcileVerifiedPremiumProfile("BoundPlayer", mojangUuid).join();
+            assertFalse(binding.isDatabaseError());
+            assertEquals(backendUuid, binding.getValue().backendUuid(),
+                    "An update must not give the player another UUID, login " + login);
+        }
+        assertTrue(manager.reconcileVerifiedPremiumProfile("BoundPlayer", UUID.randomUUID()).join().isDatabaseError(),
+                "Nobody else may use the bound account");
+    }
+
+    @Test
+    void upgradeKeepsOfflineUuidThatDoesNotMatchTheStoredNickname() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        UUID offlineUuid = UUID.nameUUIDFromBytes(
+                "OfflinePlayer:casechanged".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        insertRawPlayer("CaseChanged", null, null, offlineUuid);
+        manager.shutdown();
+
+        manager = new DatabaseManager(manager.getConfig(), new Messages());
+        assertTrue(manager.initialize().join(), "Upgraded version should initialize");
+
+        var binding = manager.reconcileVerifiedPremiumProfile("CaseChanged", UUID.randomUUID()).join();
+        assertFalse(binding.isDatabaseError(), "The player must not be locked out after the update");
+        assertEquals(offlineUuid, binding.getValue().backendUuid());
+        assertTrue(binding.getValue().legacyUuidPreserved());
     }
 
     @Test

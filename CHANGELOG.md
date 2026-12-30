@@ -20,9 +20,8 @@ All notable user-visible changes to VeloAuth are documented in this file.
   (`PlayerAvailableCommandsEvent`) until authorization completes. Minecraft 1.19.1 and 1.19.2
   clients that sign chat are disconnected with the login message, because Velocity cannot block
   signed messages.
-- Switch the `GameProfileRequestEvent` to `LoginEvent` premium profile binding hand-off to a
-  fail-closed allowlist (`verifiedProfileBindings`) so unexpected reconciliation failures always
-  deny login.
+- Deny login whenever the premium profile check at login did not finish, for example after an
+  unexpected error. Players renamed by another proxy plugin during login are still recognized.
 - Enforce strict ASCII `0`–`9` digits in TOTP verification (`TotpService`), serialize `/2fa`
   subcommands per player with connection command locks (`TwoFactorCommand`), and reject `null` IP
   addresses in `SessionManager`.
@@ -68,10 +67,11 @@ All notable user-visible changes to VeloAuth are documented in this file.
 - Do not overwrite an H2 database that another proxy converted at the same moment.
 - Keep audit log events that are recorded at the moment the proxy shuts down.
 - Keep custom indexes and triggers when relaxing `AUTH.HASH` in SQLite databases.
-- Use the address from `database.connection-url` when the URL has no `user:pass@`. Previously only
-  the database type was taken from such a URL and the proxy connected to `database.hostname`. The
-  login then comes from `database.user` and `database.password`. **Check this URL before upgrading
-  if you left an unused one in the config.**
+- Log a warning when `database.connection-url` has no `user:pass@`. As before, only the database type
+  is taken from such a URL and the proxy connects to the address from the separate settings.
+- A Mojang-verified player whose account row holds an unrelated UUID that was never linked to a
+  premium profile now joins with their own Mojang UUID. The log shows both UUIDs. Players who already
+  joined as premium on an older version keep the UUID they had.
 - Use port 5432 for a PostgreSQL `connection-url` without a port instead of the MySQL default 3306,
   log a warning when the URL has an unsupported prefix such as `jdbc:`, and accept IPv6 database
   addresses.

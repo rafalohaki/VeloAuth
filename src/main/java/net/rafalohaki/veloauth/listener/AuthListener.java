@@ -51,6 +51,7 @@ import java.net.SocketAddress;
 import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -83,8 +84,11 @@ public class AuthListener {
             .expireAfterWrite(PENDING_LOGIN_TTL)
             .build();
 
-    /** Fail-closed allowlist hand-off from GameProfileRequestEvent to LoginEvent. */
-    private final Cache<String, Boolean> verifiedProfileBindings = Caffeine.newBuilder()
+    /**
+     * Hand-off from GameProfileRequestEvent to LoginEvent: {@code false} until the Mojang profile is
+     * bound. A login without a {@code true} entry is denied.
+     */
+    private final Cache<ProfileBinding, Boolean> profileBindings = Caffeine.newBuilder()
             .maximumSize(10_000)
             .expireAfterWrite(PENDING_LOGIN_TTL)
             .build();
@@ -347,8 +351,8 @@ public class AuthListener {
             return null;
         }
 
-        String bindingKey = profileBindingKey(event.getUsername(), event.getConnection());
-        verifiedProfileBindings.invalidate(bindingKey);
+        ProfileBinding binding = profileBinding(event.getUsername(), event.getConnection());
+        profileBindings.put(binding, Boolean.FALSE);
         UUID verifiedPremiumUuid = event.getOriginalProfile().getId();
         if (verifiedPremiumUuid == null) {
             logger.error(PREMIUM_MARKER,
@@ -357,7 +361,7 @@ public class AuthListener {
             return null;
         }
         if (isBedrockProfile(verifiedPremiumUuid, floodgateSettings)) {
-            verifiedProfileBindings.put(bindingKey, Boolean.TRUE);
+            profileBindings.put(binding, Boolean.TRUE);
             return null;
         }
 
@@ -365,13 +369,13 @@ public class AuthListener {
                 event.getUsername(), floodgateSettings)
                 .thenCompose(floodgatePlayer -> {
                     if (Boolean.TRUE.equals(floodgatePlayer)) {
-                        verifiedProfileBindings.put(bindingKey, Boolean.TRUE);
+                        profileBindings.put(binding, Boolean.TRUE);
                         return CompletableFuture.completedFuture(null);
                     }
-                    return reconcileVerifiedProfile(event, verifiedPremiumUuid, bindingKey);
+                    return reconcileVerifiedProfile(event, verifiedPremiumUuid, binding);
                 })
                 .exceptionally(throwable -> {
-                    verifiedProfileBindings.invalidate(bindingKey);
+                    profileBindings.put(binding, Boolean.FALSE);
                     logger.error(PREMIUM_MARKER,
                             "Unexpected error reconciling Mojang-verified profile for {} - login will be denied",
                             event.getUsername(), throwable);
@@ -381,12 +385,11 @@ public class AuthListener {
     }
 
     private CompletableFuture<Void> reconcileVerifiedProfile(
-            GameProfileRequestEvent event, UUID verifiedPremiumUuid, String bindingKey) {
+            GameProfileRequestEvent event, UUID verifiedPremiumUuid, ProfileBinding profileBinding) {
         return databaseManager.reconcileVerifiedPremiumProfile(event.getUsername(), verifiedPremiumUuid)
                 .handle((dbResult, throwable) -> {
                     if (throwable != null || dbResult == null || dbResult.isDatabaseError()
                             || dbResult.getValue() == null) {
-                        verifiedProfileBindings.invalidate(bindingKey);
                         logger.error(PREMIUM_MARKER,
                                 "Unable to bind Mojang-verified profile for {} - login will be denied",
                                 event.getUsername(), throwable);
@@ -396,7 +399,7 @@ public class AuthListener {
                     DatabaseManager.PremiumProfileBinding binding = dbResult.getValue();
                     authCache.addPremiumPlayer(event.getUsername(), binding.verifiedPremiumUuid());
                     event.setGameProfile(event.getOriginalProfile().withId(binding.backendUuid()));
-                    verifiedProfileBindings.put(bindingKey, Boolean.TRUE);
+                    profileBindings.put(profileBinding, Boolean.TRUE);
                     return null;
                 });
     }
@@ -408,12 +411,28 @@ public class AuthListener {
                 && FloodgateDetector.isBedrockPlayer(profileUuid);
     }
 
-    private String profileBindingKey(String username, InboundConnection connection) {
+    private static ProfileBinding profileBinding(String username, InboundConnection connection) {
         SocketAddress remoteAddress = connection != null ? connection.getRemoteAddress() : null;
-        return username.toLowerCase(Locale.ROOT) + '|' + remoteAddress;
+        return new ProfileBinding(username.toLowerCase(Locale.ROOT), remoteAddress);
     }
 
+    /** Whether this connection's Mojang profile was bound; the result can be used only once. */
+    private boolean consumeProfileBinding(Player player) {
+        Map<ProfileBinding, Boolean> bindings = profileBindings.asMap();
+        ProfileBinding binding = profileBinding(player.getUsername(), player);
+        Boolean bound = bindings.remove(binding);
+        if (bound != null || binding.address() == null) {
+            return Boolean.TRUE.equals(bound);
+        }
+        // Another plugin may have renamed the player after the Mojang check. The connection is
+        // still the same one, so its address identifies the verified profile.
+        return bindings.keySet().stream()
+                .filter(candidate -> binding.address().equals(candidate.address()))
+                .anyMatch(candidate -> bindings.remove(candidate, Boolean.TRUE));
+    }
 
+    private record ProfileBinding(String username, @javax.annotation.Nullable SocketAddress address) {
+    }
 
     @Subscribe(priority = Short.MAX_VALUE)
     public void onLogin(LoginEvent event) {
@@ -431,10 +450,9 @@ public class AuthListener {
             return;
         }
 
-        String profileBindingKey = profileBindingKey(playerName, player);
         Settings.PremiumSettings premiumSettings = settings.captureOperationSettings().premium();
         if (premiumSettings.isCheckEnabled() && player.isOnlineMode()
-                && verifiedProfileBindings.asMap().remove(profileBindingKey) == null) {
+                && !consumeProfileBinding(player)) {
             logger.warn(SECURITY_MARKER,
                     "Denying {} because the Mojang profile could not be safely bound to AUTH.UUID",
                     playerName);
@@ -468,7 +486,7 @@ public class AuthListener {
         Player player = event.getPlayer();
         UUID playerUuid = player.getUniqueId();
 
-        verifiedProfileBindings.invalidate(profileBindingKey(player.getUsername(), player));
+        profileBindings.invalidate(profileBinding(player.getUsername(), player));
 
         boolean allowUnownedCleanup = allowsUnownedDisconnectCleanup(event, player);
         if (!connectionLifecycleRegistry.retire(

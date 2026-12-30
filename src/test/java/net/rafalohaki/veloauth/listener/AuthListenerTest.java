@@ -1270,6 +1270,44 @@ class AuthListenerTest {
     }
 
     @Test
+    void onLogin_verifiedPlayerRenamedByAnotherPlugin_isAllowedOnce() {
+        UUID premiumUuid = UUID.randomUUID();
+        InetSocketAddress address = new InetSocketAddress("192.0.2.46", 25565);
+        requestProfile("RealName", premiumUuid, address, DatabaseManager.DbResult.success(
+                DatabaseManager.PremiumProfileBinding.standard(premiumUuid)));
+
+        assertTrue(loginAs("FancyNick", address), "1.6.5 accepted players renamed by another plugin");
+        assertFalse(loginAs("FancyNick", address), "A binding must not be reusable");
+    }
+
+    @Test
+    void onLogin_renamedPlayerWithFailedBinding_isDenied() {
+        InetSocketAddress address = new InetSocketAddress("192.0.2.47", 25565);
+        requestProfile("RealName", UUID.randomUUID(), address,
+                DatabaseManager.DbResult.databaseError("database.error"));
+
+        assertFalse(loginAs("FancyNick", address));
+    }
+
+    private void requestProfile(String username, UUID premiumUuid, InetSocketAddress address,
+                                DatabaseManager.DbResult<DatabaseManager.PremiumProfileBinding> result) {
+        InboundConnection connection = mock(InboundConnection.class);
+        when(connection.getRemoteAddress()).thenReturn(address);
+        when(databaseManager.reconcileVerifiedPremiumProfile(username, premiumUuid))
+                .thenReturn(CompletableFuture.completedFuture(result));
+        await(authListener.onGameProfileRequest(new GameProfileRequestEvent(
+                connection, new GameProfile(premiumUuid, username, List.of()), true)));
+    }
+
+    private boolean loginAs(String username, InetSocketAddress address) {
+        Player player = createTestPlayer(username, true, address.getAddress().getHostAddress());
+        when(player.getRemoteAddress()).thenReturn(address);
+        LoginEvent event = new LoginEvent(player, "test-server-id");
+        authListener.onLogin(event);
+        return event.getResult().isAllowed();
+    }
+
+    @Test
     void onLogin_onlineModeWithoutAllowlistEntry_deniedFailClosed() {
         String username = "EvictedBinding";
         Player player = createTestPlayer(username, true, "192.0.2.44");

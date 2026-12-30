@@ -232,8 +232,8 @@ public class DatabaseManager {
         DatabaseMigrationService.MigrationResult migrationResult = migrationService.createTablesAndMigrate(connectionSource,
                 messages.get("database.manager.creating_tables"),
                 messages.get("database.manager.tables_created"));
-        logger.info(DB_MARKER, "VA-1501 legacy UUID preservation candidates={}, marked={}",
-                migrationResult.legacyUuidCandidates(), migrationResult.legacyUuidRowsMarked());
+        logger.info(DB_MARKER, "VA-1501 legacy UUID preservation marked={}",
+                migrationResult.legacyUuidRowsMarked());
         recordRequiredSchemaVersion(1, "baseline v1.2.0 schema");
         recordRequiredSchemaVersion(2, "VA-1501 legacy UUID preservation backfill");
         markAsConnected();

@@ -21,10 +21,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.AdditionalAnswers.delegatesTo;
-import static org.mockito.ArgumentMatchers.startsWith;
-import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.mock;
 
 class DatabaseMigrationServiceTest {
 
@@ -282,19 +278,24 @@ class DatabaseMigrationServiceTest {
             addMarker.executeUpdate();
         }
         insertAuth("stalev4", null, mojangV4Uuid, null, null, 11L, 22L);
+        insertAuth("boundv4", null, UUID.fromString("33333333-3333-4333-8333-333333333333"),
+                UUID.fromString("44444444-4444-4444-8444-444444444444"), null, 77L, 88L);
         insertAuth("renamedlegacy", null, renamedV3Uuid, renamedMojangUuid, null, 33L, 44L);
         insertAuth("pendinglegacy", null, pendingV3Uuid, pendingV3Uuid, null, 55L, 66L);
         try (Connection connection = DriverManager.getConnection(config.getJdbcUrl());
              PreparedStatement flagRows = connection.prepareStatement(
-                     "UPDATE AUTH SET PRESERVE_UUID = TRUE WHERE LOWERCASENICKNAME IN (?, ?)")) {
+                     "UPDATE AUTH SET PRESERVE_UUID = TRUE WHERE LOWERCASENICKNAME IN (?, ?, ?)")) {
             flagRows.setString(1, "stalev4");
             flagRows.setString(2, "renamedlegacy");
+            flagRows.setString(3, "boundv4");
             flagRows.executeUpdate();
         }
 
         assertTrue(manager.initialize().join());
         assertFalse(selectAuth("stalev4").preserveUuid(),
-                "Upgrading must clear stale PRESERVE_UUID=true from non-v3 Mojang rows");
+                "Upgrading must clear stale PRESERVE_UUID=true from unbound Mojang rows");
+        assertTrue(selectAuth("boundv4").preserveUuid(),
+                "A player bound by an older version must keep the backend UUID they play with");
         assertTrue(selectAuth("renamedlegacy").preserveUuid(),
                 "Already-bound v3 LimboAuth rows must keep PRESERVE_UUID=true even after nick changes");
         assertTrue(selectAuth("pendinglegacy").preserveUuid(),
@@ -306,36 +307,6 @@ class DatabaseMigrationServiceTest {
         assertTrue(manager.initialize().join());
         assertEquals(afterFirstInit, selectAllAuth(),
                 "Repeated initialization after cleanup must be a row-for-row no-op");
-    }
-
-    @Test
-    void markLegacyRows_skipsAccountRegisteredAgainByAnotherProxyDuringTheUpgrade() throws Exception {
-        assertTrue(manager.initialize().join());
-        UUID replacedUuid = UUID.nameUUIDFromBytes(
-                "OfflinePlayer:replaced".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        UUID untouchedUuid = UUID.nameUUIDFromBytes(
-                "OfflinePlayer:untouched".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        insertAuth("replaced", null, replacedUuid, null, null, 11L, 22L);
-        insertAuth("untouched", null, untouchedUuid, null, null, 33L, 44L);
-
-        try (Connection connection = DriverManager.getConnection(config.getJdbcUrl())) {
-            Connection interleaved = mock(Connection.class, delegatesTo(connection));
-            doAnswer(call -> {
-                // The other proxy stores a new password account between the SELECT and the UPDATE.
-                try (Connection otherProxy = DriverManager.getConnection(config.getJdbcUrl());
-                     PreparedStatement register = otherProxy.prepareStatement(
-                             "UPDATE AUTH SET HASH = 'new-password-hash' WHERE LOWERCASENICKNAME = 'replaced'")) {
-                    register.executeUpdate();
-                }
-                return connection.prepareStatement(call.getArgument(0));
-            }).when(interleaved).prepareStatement(startsWith("UPDATE"));
-
-            new DatabaseMigrationService(config).markLegacyPremiumRowsForUuidPreservation(interleaved, "`");
-        }
-
-        assertFalse(selectAuth("replaced").preserveUuid(),
-                "A new password account must not be treated as an imported premium account");
-        assertTrue(selectAuth("untouched").preserveUuid(), "Other legacy accounts must still be marked");
     }
 
     @Test

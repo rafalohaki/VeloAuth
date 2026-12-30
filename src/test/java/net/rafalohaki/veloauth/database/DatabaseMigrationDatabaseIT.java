@@ -108,7 +108,6 @@ class DatabaseMigrationDatabaseIT {
         DatabaseMigrationService migrationService = new DatabaseMigrationService(config);
         DatabaseMigrationService.MigrationResult firstMigration = migrationService.createTablesAndMigrate(
                 connectionSource, "Creating dialect migration tables", "Dialect migration tables created");
-        assertEquals(1, firstMigration.legacyUuidCandidates(), "Exactly one row is lineage-safe");
         assertEquals(1, firstMigration.legacyUuidRowsMarked(), "Exactly one row should be marked");
 
         List<AuthRow> afterFirstMigration = selectAllAuth();
@@ -136,7 +135,6 @@ class DatabaseMigrationDatabaseIT {
 
         DatabaseMigrationService.MigrationResult repeatedMigration = migrationService.createTablesAndMigrate(
                 connectionSource, "Repeating dialect migration", "Dialect migration repeated");
-        assertEquals(0, repeatedMigration.legacyUuidCandidates(), "No candidate should remain after backfill");
         assertEquals(0, repeatedMigration.legacyUuidRowsMarked(), "Repeated migration must mark no rows");
         assertEquals(afterFirstMigration, selectAllAuth(),
                 "A second migration must be a row-for-row no-op");
