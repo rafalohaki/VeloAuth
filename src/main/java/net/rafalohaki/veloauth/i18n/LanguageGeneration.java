@@ -64,18 +64,18 @@ final class LanguageGeneration {
 
     /** Maps a client locale to a supported language, then the configured default (issues #50/#52). */
     String resolvePlayerLanguage(@javax.annotation.Nullable Locale clientLocale) {
-        if (clientLocale == null) {
+        if (clientLocale == null || clientLocale.getLanguage().isEmpty()) {
             return language;
         }
         String lang = clientLocale.getLanguage().toLowerCase(Locale.ROOT);
         String country = clientLocale.getCountry().toLowerCase(Locale.ROOT);
-        if (!lang.isEmpty() && !country.isEmpty()) {
+        if (!country.isEmpty()) {
             String full = lang + "_" + country;
             if (isSupportedLanguage(full)) {
                 return full;
             }
         }
-        if (!lang.isEmpty() && isSupportedLanguage(lang)) {
+        if (isSupportedLanguage(lang)) {
             return lang;
         }
         if (SLOVENIAN_CLIENT_CODE.equals(lang)) {

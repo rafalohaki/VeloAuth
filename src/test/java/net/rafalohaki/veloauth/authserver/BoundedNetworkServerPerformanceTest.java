@@ -1,5 +1,6 @@
 package net.rafalohaki.veloauth.authserver;
 
+import net.rafalohaki.veloauth.testsupport.PrivateMembers;
 import com.sun.management.ThreadMXBean;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -62,8 +63,8 @@ class BoundedNetworkServerPerformanceTest {
     private static ChannelHandler newFrameDecoder() throws Exception {
         Class<?> codecClass = Class.forName(
                 "net.rafalohaki.veloauth.authserver.BoundedNetworkServer$BoundedPacketSizerCodec");
-        Constructor<?> constructor = codecClass.getDeclaredConstructor(PacketHeader.class, int.class);
-        constructor.setAccessible(true);
+        Constructor<?> constructor = PrivateMembers.open(
+                codecClass.getDeclaredConstructor(PacketHeader.class, int.class));
         return (ChannelHandler) constructor.newInstance(
                 new DefaultPacketHeader(), EmbeddedLimboServer.MAX_FRAME_BYTES);
     }

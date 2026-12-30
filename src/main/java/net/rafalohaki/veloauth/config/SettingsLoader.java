@@ -21,6 +21,8 @@ import java.util.Set;
 final class SettingsLoader {
 
     private static final String CONFIG_KEY_AUTH_SERVER = "auth-server";
+    private static final String CONFIG_KEY_DATABASE = "database";
+    private static final String CONFIG_KEY_SERVER_NAME = "server-name";
     private static final String CONFIG_KEY_PICOLIMBO = "picolimbo";
     private static final String CONFIG_KEY_TIMEOUT_SECONDS = "timeout-seconds";
     private static final String CONFIG_KEY_SECURITY = "security";
@@ -39,10 +41,10 @@ final class SettingsLoader {
     // differently than older versions would open a new, empty database after an upgrade.
     private static final List<List<String>> TEXT_SETTINGS = List.of(
             List.of("language"),
-            List.of("database", "user"),
-            List.of("database", "password"),
-            List.of("database", "postgresql", "ssl-password"),
-            List.of(CONFIG_KEY_AUTH_SERVER, "server-name"),
+            List.of(CONFIG_KEY_DATABASE, "user"),
+            List.of(CONFIG_KEY_DATABASE, "password"),
+            List.of(CONFIG_KEY_DATABASE, "postgresql", "ssl-password"),
+            List.of(CONFIG_KEY_AUTH_SERVER, CONFIG_KEY_SERVER_NAME),
             List.of("two-factor", "issuer"));
 
     private SettingsLoader() {}
@@ -194,7 +196,7 @@ final class SettingsLoader {
                 config, CONFIG_KEY_PICOLIMBO, CONFIG_KEY_PICOLIMBO);
         if (authServerConfigured) {
             mode = explicitStringOrDefault(authServer, "mode", mode);
-            String name = YamlParserUtils.getString(authServer, "server-name", current.serverName());
+            String name = YamlParserUtils.getString(authServer, CONFIG_KEY_SERVER_NAME, current.serverName());
             int timeout = YamlParserUtils.getInt(
                     authServer, CONFIG_KEY_TIMEOUT_SECONDS, current.timeoutSeconds());
             embedded = SectionBinder.read(Settings.EmbeddedAuthServerSettings.class, embedded,
@@ -207,7 +209,7 @@ final class SettingsLoader {
                 mode, current.serverName(), current.timeoutSeconds(), embedded);
         if (picoLimboConfigured) {
             logger.warn("Config section 'picolimbo:' is deprecated — rename to 'auth-server:' in config.yml");
-            String name = YamlParserUtils.getString(picolimbo, "server-name", current.serverName());
+            String name = YamlParserUtils.getString(picolimbo, CONFIG_KEY_SERVER_NAME, current.serverName());
             int timeout = YamlParserUtils.getInt(
                     picolimbo, CONFIG_KEY_TIMEOUT_SECONDS, current.timeoutSeconds());
             state.authServer = new Settings.AuthServerConfig(mode, name, timeout, embedded);

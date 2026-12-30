@@ -254,7 +254,7 @@ class ReleaseIdentityTest {
     @Test
     void verifier_TestOverridesWithoutTestMode_FailsBeforeUsingThem() throws Exception {
         Fixture fixture = createFixture(VERSION);
-        ProcessBuilder processBuilder = new ProcessBuilder(VERIFIER.toString(), EXPECTED_TAG);
+        ProcessBuilder processBuilder = new ProcessBuilder(VERIFIER.toString(), EXPECTED_TAG); // nosemgrep - runs our own script
         processBuilder.redirectErrorStream(true);
         processBuilder.environment().put("VELOAUTH_RELEASE_IDENTITY_PROJECT_DIR", fixture.root().toString());
 
@@ -337,7 +337,7 @@ class ReleaseIdentityTest {
 
     private VerificationResult runVerifier(Fixture fixture, String expectedTag) throws Exception {
         assertTrue(Files.isExecutable(VERIFIER), "Release identity verifier must exist and be executable");
-        ProcessBuilder processBuilder = new ProcessBuilder(VERIFIER.toString(), expectedTag);
+        ProcessBuilder processBuilder = new ProcessBuilder(VERIFIER.toString(), expectedTag); // nosemgrep - runs our own script
         processBuilder.redirectErrorStream(true);
         processBuilder.environment().put("VELOAUTH_RELEASE_IDENTITY_TEST_MODE", "true");
         processBuilder.environment().put("VELOAUTH_RELEASE_IDENTITY_PROJECT_DIR", fixture.root().toString());

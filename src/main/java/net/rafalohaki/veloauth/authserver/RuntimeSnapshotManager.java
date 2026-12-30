@@ -1,5 +1,6 @@
 package net.rafalohaki.veloauth.authserver;
 
+import net.rafalohaki.veloauth.util.BoundedIo;
 import org.slf4j.Logger;
 
 import java.io.ByteArrayInputStream;
@@ -229,7 +230,7 @@ final class RuntimeSnapshotManager {
 
     private static byte[] readManifestBytes(Path manifest) throws IOException {
         try (var input = Files.newInputStream(manifest)) {
-            return RuntimeIo.readBounded(
+            return BoundedIo.readBounded(
                     input,
                     MAXIMUM_MANIFEST_BYTES,
                     "runtime manifest has an invalid size");
@@ -280,8 +281,8 @@ final class RuntimeSnapshotManager {
         try {
             Files.writeString(temporary, content, StandardCharsets.US_ASCII,
                     StandardOpenOption.TRUNCATE_EXISTING);
-            RuntimeIo.applyOwnerOnlyPermissions(temporary);
-            RuntimeIo.publishAtomically(temporary, target);
+            BoundedIo.applyOwnerOnlyPermissions(temporary);
+            BoundedIo.publishAtomically(temporary, target);
         } finally {
             Files.deleteIfExists(temporary);
         }

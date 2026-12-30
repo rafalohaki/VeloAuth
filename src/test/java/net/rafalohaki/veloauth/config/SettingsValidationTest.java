@@ -2,6 +2,7 @@ package net.rafalohaki.veloauth.config;
 
 import net.rafalohaki.veloauth.command.ValidationUtils;
 import net.rafalohaki.veloauth.i18n.Messages;
+import net.rafalohaki.veloauth.testsupport.PrivateMembers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -53,110 +54,32 @@ class SettingsValidationTest {
         settings = new Settings(tempDir);
     }
 
-    @Test
-    void shouldRejectConfigWithAllResolversDisabled() {
-        // Given: Config with all resolvers disabled
-        String invalidConfig = """
-                premium:
-                  check-enabled: true
-                  resolver:
-                    mojang-enabled: false
-                    ashcon-enabled: false
-                    wpme-enabled: false
-                    request-timeout-ms: 2000
-                    hit-ttl-minutes: 10
-                    miss-ttl-minutes: 3
-                """;
-
-        Path configFile = tempDir.resolve("config.yml");
-
-        // When: Loading config with all resolvers disabled
-        writeConfigFile(configFile, invalidConfig);
-
-        // Then: Should reject gracefully (validation exceptions are caught and surfaced via return false
-        // so /vauth reload and startup paths don't crash on operator typos)
-        assertFalse(settings.load(), "Should reject config with all resolvers disabled");
-    }
-
-    @ParameterizedTest(name = "shouldAcceptConfigWith mojang={0}, ashcon={1}, wpme={2}")
+    /** load() reports a bad value by returning false, so a typo never crashes startup or /vauth reload. */
+    @ParameterizedTest(name = "{0}")
     @CsvSource({
-        "true,  false, false",  // Mojang only
-        "false, true,  false",  // Ashcon only
-        "false, false, true",   // WPME only
-        "true,  true,  true"    // All enabled
+        "Mojang only,            true,  false, false, 2000, 10, true",
+        "Ashcon only,            false, true,  false, 2000, 10, true",
+        "WPME only,              false, false, true,  2000, 10, true",
+        "all resolvers,          true,  true,  true,  2000, 10, true",
+        "all resolvers disabled, false, false, false, 2000, 10, false",
+        "negative timeout,       true,  true,  false, -100, 10, false",
+        "negative TTL,           true,  true,  false, 2000, -5, false"
     })
-    void shouldAcceptConfigWithAtLeastOneResolverEnabled(boolean mojang, boolean ashcon, boolean wpme) {
-        // Given: Config with at least one resolver enabled
-        String validConfig = String.format("""
+    void load_validatesPremiumResolverSettings(
+            String name, boolean mojang, boolean ashcon, boolean wpme, int timeoutMs, int ttlMinutes, boolean valid) {
+        writeConfigFile(tempDir.resolve("config.yml"), String.format("""
                 premium:
                   check-enabled: true
                   resolver:
                     mojang-enabled: %s
                     ashcon-enabled: %s
                     wpme-enabled: %s
-                    request-timeout-ms: 2000
-                    hit-ttl-minutes: 10
+                    request-timeout-ms: %d
+                    hit-ttl-minutes: %d
                     miss-ttl-minutes: 3
-                """, mojang, ashcon, wpme);
+                """, mojang, ashcon, wpme, timeoutMs, ttlMinutes));
 
-        Path configFile = tempDir.resolve("config.yml");
-
-        // When: Loading config
-        writeConfigFile(configFile, validConfig);
-
-        // Then: Should load successfully
-        assertDoesNotThrow(
-            () -> settings.load(),
-            "Should accept config with at least one resolver enabled"
-        );
-    }
-
-    @Test
-    void shouldRejectConfigWithNegativeTimeout() {
-        // Given: Config with negative timeout
-        String invalidConfig = """
-                premium:
-                  check-enabled: true
-                  resolver:
-                    mojang-enabled: true
-                    ashcon-enabled: true
-                    wpme-enabled: false
-                    request-timeout-ms: -100
-                    hit-ttl-minutes: 10
-                    miss-ttl-minutes: 3
-                """;
-
-        Path configFile = tempDir.resolve("config.yml");
-
-        // When: Loading config with invalid timeout
-        writeConfigFile(configFile, invalidConfig);
-
-        // Then: validation errors are caught inside load() and surfaced via return false
-        assertFalse(settings.load(), "Should reject config with negative timeout");
-    }
-
-    @Test
-    void shouldRejectConfigWithNegativeTTL() {
-        // Given: Config with negative TTL
-        String invalidConfig = """
-                premium:
-                  check-enabled: true
-                  resolver:
-                    mojang-enabled: true
-                    ashcon-enabled: true
-                    wpme-enabled: false
-                    request-timeout-ms: 2000
-                    hit-ttl-minutes: -5
-                    miss-ttl-minutes: 3
-                """;
-
-        Path configFile = tempDir.resolve("config.yml");
-
-        // When: Loading config with invalid TTL
-        writeConfigFile(configFile, invalidConfig);
-
-        // Then: validation errors are caught inside load() and surfaced via return false
-        assertFalse(settings.load(), "Should reject config with negative TTL");
+        assertEquals(valid, settings.load(), name);
     }
 
     @Test
@@ -923,7 +846,7 @@ class SettingsValidationTest {
         String config = """
                 database:
                   storage-type: POSTGRESQL
-                  connection-url: "postgresql://user:pass@db.example.com:5432/veloauth?sslmode=disable"
+                  connection-url: 'postgresql://user:pass@db.example.com:5432/veloauth?sslmode=disable'
                   connection-parameters: "?prepareThreshold=0"
                 """;
 
@@ -950,7 +873,7 @@ class SettingsValidationTest {
         String config = """
                 database:
                   storage-type: POSTGRESQL
-                  connection-url: "postgresql://user:p@ss:word@db.example.com:5432/veloauth"
+                  connection-url: 'postgresql://user:p@ss:word@db.example.com:5432/veloauth'
                 """;
 
         Path configFile = tempDir.resolve("config.yml");
@@ -969,7 +892,7 @@ class SettingsValidationTest {
         String config = """
                 database:
                   storage-type: POSTGRESQL
-                  connection-url: "postgresql://user:p+ss@db.example.com:5432/veloauth"
+                  connection-url: 'postgresql://user:p+ss@db.example.com:5432/veloauth'
                 """;
 
         Path configFile = tempDir.resolve("config.yml");
@@ -985,7 +908,7 @@ class SettingsValidationTest {
         String config = """
                 database:
                   storage-type: POSTGRESQL
-                  connection-url: "postgresql://user:p%2Bss@db.example.com:5432/veloauth"
+                  connection-url: 'postgresql://user:p%2Bss@db.example.com:5432/veloauth'
                 """;
 
         Path configFile = tempDir.resolve("config.yml");
@@ -1003,7 +926,7 @@ class SettingsValidationTest {
         String config = """
                 database:
                   storage-type: POSTGRESQL
-                  connection-url: "postgresql://user:pa%ss@db.example.com:5432/veloauth"
+                  connection-url: 'postgresql://user:pa%ss@db.example.com:5432/veloauth'
                 """;
 
         Path configFile = tempDir.resolve("config.yml");
@@ -1020,7 +943,7 @@ class SettingsValidationTest {
         String config = """
                 database:
                   storage-type: POSTGRESQL
-                  connection-url: "postgresql://solo@db.example.com:5432/veloauth"
+                  connection-url: 'postgresql://solo@db.example.com:5432/veloauth'
                 """;
 
         Path configFile = tempDir.resolve("config.yml");
@@ -1037,7 +960,7 @@ class SettingsValidationTest {
         String config = """
                 database:
                   storage-type: POSTGRESQL
-                  connection-url: "postgresql://user:pass@[::1]:5432/veloauth"
+                  connection-url: 'postgresql://user:pass@[::1]:5432/veloauth'
                 """;
 
         Path configFile = tempDir.resolve("config.yml");
@@ -1062,7 +985,7 @@ class SettingsValidationTest {
                   database: production
                   user: separate-user
                   password: separate-secret
-                  connection-url: "postgresql://db.example.com:5433/accounts"
+                  connection-url: 'postgresql://db.example.com:5433/accounts'
                 """;
 
         writeConfigFile(tempDir.resolve("config.yml"), config);
@@ -1103,7 +1026,7 @@ class SettingsValidationTest {
         String config = """
                 database:
                   hostname: db.internal
-                  connection-url: "mysql://user:pass@/accounts"
+                  connection-url: 'mysql://user:pass@/accounts'
                 """;
 
         writeConfigFile(tempDir.resolve("config.yml"), config);
@@ -1119,7 +1042,7 @@ class SettingsValidationTest {
                 database:
                   storage-type: MYSQL
                   hostname: db.internal
-                  connection-url: "jdbc:mysql://other.example.com:3306/veloauth"
+                  connection-url: 'jdbc:mysql://other.example.com:3306/veloauth'
                 """;
 
         writeConfigFile(tempDir.resolve("config.yml"), config);
@@ -1774,9 +1697,7 @@ class SettingsValidationTest {
 
     private static Object publicationReference(Settings source) {
         try {
-            Field field = Settings.class.getDeclaredField("publication");
-            field.setAccessible(true);
-            return field.get(source);
+            return PrivateMembers.read(Settings.class, source, "publication");
         } catch (ReflectiveOperationException e) {
             throw new AssertionError("Could not inspect Settings publication", e);
         }

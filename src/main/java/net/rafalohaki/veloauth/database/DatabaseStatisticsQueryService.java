@@ -106,7 +106,7 @@ final class DatabaseStatisticsQueryService {
         DatabaseConnection dbConnection = connectionSource.getReadWriteConnection(null);
         try {
             java.sql.Connection connection = dbConnection.getUnderlyingConnection();
-            try (java.sql.PreparedStatement stmt = connection.prepareStatement(sql);
+            try (java.sql.PreparedStatement stmt = connection.prepareStatement(sql); // nosemgrep - constants only
                  java.sql.ResultSet rs = stmt.executeQuery()) {
                 if (rs.next()) {
                     return rs.getInt(1);

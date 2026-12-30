@@ -1,13 +1,14 @@
 package net.rafalohaki.veloauth.database;
 
+import net.rafalohaki.veloauth.database.LimboAuthTestTable.Account;
 import net.rafalohaki.veloauth.i18n.Messages;
 import net.rafalohaki.veloauth.model.RegisteredPlayer;
+import net.rafalohaki.veloauth.testsupport.PrivateMembers;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -53,53 +54,13 @@ class LimboAuthMigrationCompatibilityTest {
             assertTrue(manager.initialize().join(),
                     storageType + ": LimboAuth database must initialize and relax AUTH.HASH NOT NULL");
 
-            // Statistics must NOT miscount cracked accounts with PREMIUMUUID='' as premium
-            assertEquals(4, manager.getTotalRegisteredAccounts().join(), storageType + " total");
-            assertEquals(3, manager.getTotalPremiumAccounts().join(), storageType + " premium");
-            assertEquals(1, manager.getTotalNonPremiumAccounts().join(), storageType + " non-premium");
-
-            // Cracked account: blank PREMIUMUUID and TOTPTOKEN normalized to null, not premium
-            RegisteredPlayer cracked = manager.findPlayerByNickname("CrackedUser").join().getValue();
-            assertNotNull(cracked);
-            assertEquals(BCRYPT_HASH, cracked.getHash());
-            assertNull(cracked.getPremiumUuid());
-            assertNull(cracked.getTotpToken());
-            assertFalse(cracked.isPreserveUuid());
-            assertFalse(manager.isPlayerPremiumRuntime(cracked));
-
-            // LimboAuth /premium account with PREMIUMUUID='' and offline v3 UUID -> PRESERVE_UUID=true
-            RegisteredPlayer legacyPrem = manager.findPlayerByNickname("LegacyPrem").join().getValue();
-            assertNotNull(legacyPrem);
-            assertNull(legacyPrem.getHash());
-            assertNull(legacyPrem.getPremiumUuid());
-            assertNull(legacyPrem.getTotpToken());
-            assertTrue(legacyPrem.isPreserveUuid(),
-                    storageType + ": LimboAuth /premium row with PREMIUMUUID='' must receive PRESERVE_UUID=true");
-            assertTrue(manager.isPlayerPremiumRuntime(legacyPrem));
-
-            // LimboAuth /premium account with PREMIUMUUID=UUID (v3) -> PRESERVE_UUID=true
-            RegisteredPlayer legacySame = manager.findPlayerByNickname("LegacySame").join().getValue();
-            assertNotNull(legacySame);
-            assertEquals("JBSWY3DPEHPK3PXP", legacySame.getTotpToken());
-            assertTrue(legacySame.isPreserveUuid());
-
-            // Premium account with Mojang v4 UUID -> PRESERVE_UUID must stay false
-            RegisteredPlayer modernPrem = manager.findPlayerByNickname("ModernPrem").join().getValue();
-            assertNotNull(modernPrem);
+            assertAccountCounts(manager, 4, 3);
+            assertCrackedAccountStaysCracked(manager);
+            assertOfflineUuidsArePreserved(manager);
+            RegisteredPlayer modernPrem = findPlayer(manager, "ModernPrem");
             assertEquals(modernPremV4Uuid, modernPrem.getPremiumUuid());
-            assertFalse(modernPrem.isPreserveUuid());
-
-            // Writing NULL HASH for both updating an existing row and inserting a new premium row
-            // must succeed now that AUTH.HASH NOT NULL has been relaxed.
-            legacyPrem.setLoginIp("192.0.2.55");
-            assertTrue(manager.savePlayer(legacyPrem).join().isSuccess(),
-                    storageType + ": updating migrated premium player with HASH=null must succeed");
-
-            UUID freshUuid = UUID.randomUUID();
-            RegisteredPlayer freshPrem = new RegisteredPlayer("FreshPrem", null, "192.0.2.77", freshUuid.toString());
-            freshPrem.setPremiumUuid(freshUuid.toString());
-            assertTrue(manager.savePlayer(freshPrem).join().isSuccess(),
-                    storageType + ": inserting new premium player with HASH=null must succeed");
+            assertFalse(modernPrem.isPreserveUuid(), "A Mojang v4 UUID must never be preserved");
+            assertAccountsWithoutPasswordCanBeSaved(manager);
         } finally {
             manager.shutdown();
         }
@@ -108,12 +69,58 @@ class LimboAuthMigrationCompatibilityTest {
         DatabaseManager restarted = new DatabaseManager(config, new Messages());
         try {
             assertTrue(restarted.initialize().join(), storageType + ": second init must succeed");
-            assertEquals(5, restarted.getTotalRegisteredAccounts().join());
-            assertEquals(4, restarted.getTotalPremiumAccounts().join());
-            assertEquals(1, restarted.getTotalNonPremiumAccounts().join());
+            assertAccountCounts(restarted, 5, 4);
         } finally {
             restarted.shutdown();
         }
+    }
+
+    /** Cracked accounts with PREMIUMUUID='' must not be counted as premium. */
+    private static void assertAccountCounts(DatabaseManager manager, int total, int premium) {
+        assertEquals(total, manager.getTotalRegisteredAccounts().join(), "total");
+        assertEquals(premium, manager.getTotalPremiumAccounts().join(), "premium");
+        assertEquals(total - premium, manager.getTotalNonPremiumAccounts().join(), "non-premium");
+    }
+
+    private static void assertCrackedAccountStaysCracked(DatabaseManager manager) {
+        RegisteredPlayer cracked = findPlayer(manager, "CrackedUser");
+        assertEquals(BCRYPT_HASH, cracked.getHash());
+        assertNull(cracked.getPremiumUuid());
+        assertNull(cracked.getTotpToken());
+        assertFalse(cracked.isPreserveUuid());
+        assertFalse(manager.isPlayerPremiumRuntime(cracked));
+    }
+
+    /** LimboAuth /premium rows with an offline (v3) UUID, without and with the same PREMIUMUUID. */
+    private static void assertOfflineUuidsArePreserved(DatabaseManager manager) {
+        RegisteredPlayer legacyPrem = findPlayer(manager, "LegacyPrem");
+        assertNull(legacyPrem.getHash());
+        assertNull(legacyPrem.getPremiumUuid());
+        assertNull(legacyPrem.getTotpToken());
+        assertTrue(legacyPrem.isPreserveUuid(), "A /premium row with PREMIUMUUID='' must receive PRESERVE_UUID=true");
+        assertTrue(manager.isPlayerPremiumRuntime(legacyPrem));
+
+        RegisteredPlayer legacySame = findPlayer(manager, "LegacySame");
+        assertEquals("JBSWY3DPEHPK3PXP", legacySame.getTotpToken());
+        assertTrue(legacySame.isPreserveUuid());
+    }
+
+    /** Both the update and the insert need AUTH.HASH without NOT NULL. */
+    private static void assertAccountsWithoutPasswordCanBeSaved(DatabaseManager manager) {
+        RegisteredPlayer migrated = findPlayer(manager, "LegacyPrem");
+        migrated.setLoginIp("192.0.2.55");
+        assertTrue(manager.savePlayer(migrated).join().isSuccess(), "Updating a player with HASH=null must succeed");
+
+        String freshUuid = UUID.randomUUID().toString();
+        RegisteredPlayer fresh = new RegisteredPlayer("FreshPrem", null, "192.0.2.77", freshUuid);
+        fresh.setPremiumUuid(freshUuid);
+        assertTrue(manager.savePlayer(fresh).join().isSuccess(), "Inserting a player with HASH=null must succeed");
+    }
+
+    private static RegisteredPlayer findPlayer(DatabaseManager manager, String nickname) {
+        RegisteredPlayer player = manager.findPlayerByNickname(nickname).join().getValue();
+        assertNotNull(player, nickname);
+        return player;
     }
 
     @Test
@@ -123,15 +130,15 @@ class LimboAuthMigrationCompatibilityTest {
         assertNull(player.getTotpToken(), "Blank TOTP tokens must normalize to null");
 
         // Simulate ORMLite direct field reflection populating empty strings from a raw LimboAuth row
-        setPrivateField(player, "hash", BCRYPT_HASH);
-        setPrivateField(player, "premiumUuid", "   ");
+        PrivateMembers.write(RegisteredPlayer.class, player, "hash", BCRYPT_HASH);
+        PrivateMembers.write(RegisteredPlayer.class, player, "premiumUuid", "   ");
 
         DatabaseConfig config = DatabaseConfig.forLocalDatabase("H2", "runtime_blank_test", tempDir);
         DatabaseManager manager = new DatabaseManager(config, new Messages());
         try {
             assertFalse(manager.isPlayerPremiumRuntime(player),
                     "Blank premiumUuid with a password hash must not be misclassified as premium");
-            setPrivateField(player, "hash", "   ");
+            PrivateMembers.write(RegisteredPlayer.class, player, "hash", "   ");
             assertTrue(manager.isPlayerPremiumRuntime(player),
                     "Blank hash must be treated equivalently to null hash");
         } finally {
@@ -142,41 +149,17 @@ class LimboAuthMigrationCompatibilityTest {
     private static void seedLimboAuthDatabase(
             DatabaseConfig config, String legacyPremUuid, String legacyPremSameUuid, String modernPremV4Uuid)
             throws SQLException {
-        try (Connection conn = DriverManager.getConnection(config.getJdbcUrl());
-             Statement stmt = conn.createStatement()) {
-            stmt.execute("""
-                    CREATE TABLE `AUTH` (
-                        `NICKNAME` VARCHAR(255) NOT NULL,
-                        `LOWERCASENICKNAME` VARCHAR(255) NOT NULL PRIMARY KEY,
-                        `HASH` VARCHAR(255) NOT NULL,
-                        `IP` VARCHAR(255),
-                        `TOTPTOKEN` VARCHAR(255),
-                        `REGDATE` BIGINT,
-                        `UUID` VARCHAR(255),
-                        `PREMIUMUUID` VARCHAR(255),
-                        `LOGINIP` VARCHAR(255),
-                        `LOGINDATE` BIGINT,
-                        `ISSUEDTIME` BIGINT
-                    )
-                    """);
-            stmt.execute("INSERT INTO `AUTH` VALUES ('CrackedUser', 'crackeduser', '" + BCRYPT_HASH
-                    + "', '192.0.2.1', '', 1700000000000, '" + CRACKED_UUID
-                    + "', '', '192.0.2.1', 1700000001000, 1700000000000)");
-            stmt.execute("INSERT INTO `AUTH` VALUES ('LegacyPrem', 'legacyprem', '', '192.0.2.2', '', "
-                    + "1700000000000, '" + legacyPremUuid + "', '', '192.0.2.2', 1700000001000, 1700000000000)");
-            stmt.execute("INSERT INTO `AUTH` VALUES ('LegacySame', 'legacysame', '', '192.0.2.3', "
-                    + "'JBSWY3DPEHPK3PXP', 1700000000000, '" + legacyPremSameUuid + "', '" + legacyPremSameUuid
-                    + "', '192.0.2.3', 1700000001000, 1700000000000)");
-            stmt.execute("INSERT INTO `AUTH` VALUES ('ModernPrem', 'modernprem', '', '192.0.2.4', '', "
-                    + "1700000000000, '" + modernPremV4Uuid + "', '" + modernPremV4Uuid
-                    + "', '192.0.2.4', 1700000001000, 1700000000000)");
+        try (Connection conn = DriverManager.getConnection(config.getJdbcUrl())) {
+            LimboAuthTestTable.create(conn);
+            LimboAuthTestTable.insert(conn, new Account(
+                    "CrackedUser", BCRYPT_HASH, "192.0.2.1", "", CRACKED_UUID, ""));
+            LimboAuthTestTable.insert(conn, new Account(
+                    "LegacyPrem", "", "192.0.2.2", "", legacyPremUuid, ""));
+            LimboAuthTestTable.insert(conn, new Account(
+                    "LegacySame", "", "192.0.2.3", "JBSWY3DPEHPK3PXP", legacyPremSameUuid, legacyPremSameUuid));
+            LimboAuthTestTable.insert(conn, new Account(
+                    "ModernPrem", "", "192.0.2.4", "", modernPremV4Uuid, modernPremV4Uuid));
         }
-    }
-
-    private static void setPrivateField(Object target, String fieldName, Object value) throws Exception {
-        Field field = target.getClass().getDeclaredField(fieldName);
-        field.setAccessible(true);
-        field.set(target, value);
     }
 
     @Test

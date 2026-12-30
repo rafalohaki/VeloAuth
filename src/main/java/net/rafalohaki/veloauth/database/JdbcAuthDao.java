@@ -14,22 +14,15 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.function.UnaryOperator;
 
 /**
- * JDBC DAO obsługujący gorące ścieżki logowania/rejestracji bez narzutu ORMLite.
- * Thread-safe: bez stanu mutowalnego, każde wywołanie korzysta z własnego Connection.
- * <p>
- * <b>SQL Injection Safety:</b> All database operations in this class use PreparedStatement
- * with parameter binding to prevent SQL injection attacks. No user input is concatenated
- * directly into SQL queries.
- * </p>
+ * JDBC access for the login and registration hot paths, without the ORMLite overhead.
+ * Thread-safe: it keeps no mutable state and every call uses its own connection.
  */
 final class JdbcAuthDao {
 
     private static final Logger logger = LoggerFactory.getLogger(JdbcAuthDao.class);
-
-    // Table name constant
-    private static final String TABLE_AUTH = "AUTH";
 
     // Column name constants - synchronized with RegisteredPlayer ORMLite annotations
     private static final String COL_NICKNAME = "NICKNAME";
@@ -48,8 +41,6 @@ final class JdbcAuthDao {
     private static final String COL_CONFLICT_TIMESTAMP = "CONFLICT_TIMESTAMP";
     private static final String COL_ORIGINAL_NICKNAME = "ORIGINAL_NICKNAME";
 
-    // SQL fragment constants
-    private static final String WHERE_CLAUSE = " WHERE ";
     private static final String UNIQUE_VIOLATION_SQLSTATE = "23505";
     private static final String SERIALIZATION_FAILURE_SQLSTATE = "40001";
     private static final String POSTGRES_DEADLOCK_SQLSTATE = "40P01";
@@ -62,70 +53,37 @@ final class JdbcAuthDao {
     private static final String PLAYER_MUST_NOT_BE_NULL = "player must not be null";
 
     private final DatabaseConfig config;
-    private final boolean postgres;
-
-    private final SqlDialect sql;
+    private final Statements sql;
 
     JdbcAuthDao(DatabaseConfig config) {
         this.config = Objects.requireNonNull(config, "config must not be null");
-        this.postgres = DatabaseType.POSTGRESQL.getName().equalsIgnoreCase(config.getStorageType());
-        
-        this.sql = postgres ? SqlDialect.QUOTED : SqlDialect.UNQUOTED;
+        this.sql = DatabaseType.POSTGRESQL.getName().equalsIgnoreCase(config.getStorageType())
+                ? Statements.QUOTED
+                : Statements.UNQUOTED;
     }
-    
+
     /**
-     * The six fixed statements of this DAO. Every identifier is a compile-time constant and every
-     * value is bound through a {@code ?} placeholder. PostgreSQL receives quoted identifiers, the
-     * other databases bare ones.
-     * <p>
-     * Password, TOTP and premium updates also compare REGDATE. A row read earlier (possibly from
+     * Every statement of this DAO. Values are always bound through a {@code ?} placeholder.
+     * PostgreSQL receives the quoted identifiers as written, the other databases bare ones.
+     *
+     * <p>Password, TOTP and premium updates also compare REGDATE. A row read earlier (possibly from
      * the cache) must not change an account that was deleted and registered again under the same
      * nickname. Rows without a registration date are read as 0, hence the COALESCE.
      */
-    private enum SqlDialect {
-        UNQUOTED(
-                "SELECT NICKNAME, LOWERCASENICKNAME, HASH, IP, LOGINIP, UUID, REGDATE, LOGINDATE, PREMIUMUUID,"
-                        + " PRESERVE_UUID, TOTPTOKEN, ISSUEDTIME, CONFLICT_MODE, CONFLICT_TIMESTAMP,"
-                        + " ORIGINAL_NICKNAME FROM AUTH WHERE LOWERCASENICKNAME = ?",
-                "INSERT INTO AUTH (LOWERCASENICKNAME, NICKNAME, HASH, IP, LOGINIP, UUID, REGDATE, LOGINDATE,"
-                        + " PREMIUMUUID, PRESERVE_UUID, TOTPTOKEN, ISSUEDTIME, CONFLICT_MODE, CONFLICT_TIMESTAMP,"
-                        + " ORIGINAL_NICKNAME) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                "UPDATE AUTH SET NICKNAME = ?, HASH = ?, IP = ?, LOGINIP = ?, UUID = ?, REGDATE = ?, LOGINDATE = ?,"
-                        + " PREMIUMUUID = ?, PRESERVE_UUID = ?, TOTPTOKEN = ?, ISSUEDTIME = ?, CONFLICT_MODE = ?,"
-                        + " CONFLICT_TIMESTAMP = ?, ORIGINAL_NICKNAME = ? WHERE LOWERCASENICKNAME = ?",
-                "DELETE FROM AUTH WHERE LOWERCASENICKNAME = ?",
-                "UPDATE AUTH SET LOGINIP = ?, LOGINDATE = ? WHERE LOWERCASENICKNAME = ?",
-                "UPDATE AUTH SET CONFLICT_MODE = ?, CONFLICT_TIMESTAMP = ?, ORIGINAL_NICKNAME = ?"
-                        + " WHERE LOWERCASENICKNAME = ?",
-                "SELECT COUNT(*) FROM AUTH WHERE IP = ?",
-                "UPDATE AUTH SET HASH = ? WHERE LOWERCASENICKNAME = ? AND COALESCE(REGDATE, 0) = ?",
-                "UPDATE AUTH SET TOTPTOKEN = ? WHERE LOWERCASENICKNAME = ? AND COALESCE(REGDATE, 0) = ?",
-                "UPDATE AUTH SET PREMIUMUUID = ?, PRESERVE_UUID = ? WHERE LOWERCASENICKNAME = ?"
-                        + " AND COALESCE(REGDATE, 0) = ?"),
-        QUOTED(
-                "SELECT \"NICKNAME\", \"LOWERCASENICKNAME\", \"HASH\", \"IP\", \"LOGINIP\", \"UUID\", \"REGDATE\","
-                        + " \"LOGINDATE\", \"PREMIUMUUID\", \"PRESERVE_UUID\", \"TOTPTOKEN\", \"ISSUEDTIME\","
-                        + " \"CONFLICT_MODE\", \"CONFLICT_TIMESTAMP\", \"ORIGINAL_NICKNAME\" FROM \"AUTH\""
-                        + " WHERE \"LOWERCASENICKNAME\" = ?",
-                "INSERT INTO \"AUTH\" (\"LOWERCASENICKNAME\", \"NICKNAME\", \"HASH\", \"IP\", \"LOGINIP\", \"UUID\","
-                        + " \"REGDATE\", \"LOGINDATE\", \"PREMIUMUUID\", \"PRESERVE_UUID\", \"TOTPTOKEN\","
-                        + " \"ISSUEDTIME\", \"CONFLICT_MODE\", \"CONFLICT_TIMESTAMP\", \"ORIGINAL_NICKNAME\")"
-                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                "UPDATE \"AUTH\" SET \"NICKNAME\" = ?, \"HASH\" = ?, \"IP\" = ?, \"LOGINIP\" = ?, \"UUID\" = ?,"
-                        + " \"REGDATE\" = ?, \"LOGINDATE\" = ?, \"PREMIUMUUID\" = ?, \"PRESERVE_UUID\" = ?,"
-                        + " \"TOTPTOKEN\" = ?, \"ISSUEDTIME\" = ?, \"CONFLICT_MODE\" = ?, \"CONFLICT_TIMESTAMP\" = ?,"
-                        + " \"ORIGINAL_NICKNAME\" = ? WHERE \"LOWERCASENICKNAME\" = ?",
-                "DELETE FROM \"AUTH\" WHERE \"LOWERCASENICKNAME\" = ?",
-                "UPDATE \"AUTH\" SET \"LOGINIP\" = ?, \"LOGINDATE\" = ? WHERE \"LOWERCASENICKNAME\" = ?",
-                "UPDATE \"AUTH\" SET \"CONFLICT_MODE\" = ?, \"CONFLICT_TIMESTAMP\" = ?,"
-                        + " \"ORIGINAL_NICKNAME\" = ? WHERE \"LOWERCASENICKNAME\" = ?",
-                "SELECT COUNT(*) FROM \"AUTH\" WHERE \"IP\" = ?",
-                "UPDATE \"AUTH\" SET \"HASH\" = ? WHERE \"LOWERCASENICKNAME\" = ? AND COALESCE(\"REGDATE\", 0) = ?",
-                "UPDATE \"AUTH\" SET \"TOTPTOKEN\" = ? WHERE \"LOWERCASENICKNAME\" = ?"
-                        + " AND COALESCE(\"REGDATE\", 0) = ?",
-                "UPDATE \"AUTH\" SET \"PREMIUMUUID\" = ?, \"PRESERVE_UUID\" = ? WHERE \"LOWERCASENICKNAME\" = ?"
-                        + " AND COALESCE(\"REGDATE\", 0) = ?");
+    private enum Statements {
+        UNQUOTED(false),
+        QUOTED(true);
+
+        private static final String SELECT_PLAYER = """
+                SELECT "NICKNAME", "LOWERCASENICKNAME", "HASH", "IP", "LOGINIP", "UUID", "REGDATE", "LOGINDATE", \
+                "PREMIUMUUID", "PRESERVE_UUID", "TOTPTOKEN", "ISSUEDTIME", "CONFLICT_MODE", "CONFLICT_TIMESTAMP", \
+                "ORIGINAL_NICKNAME" FROM "AUTH" WHERE \
+                """;
+        private static final String OF_PLAYER = " WHERE \"LOWERCASENICKNAME\" = ?";
+        private static final String OF_SAME_REGISTRATION = OF_PLAYER + " AND COALESCE(\"REGDATE\", 0) = ?";
+
         private final String selectPlayer;
+        private final String selectConflicts;
         private final String insertPlayer;
         private final String updatePlayer;
         private final String deletePlayer;
@@ -136,29 +94,41 @@ final class JdbcAuthDao {
         private final String updateTotpToken;
         private final String updatePremiumBinding;
 
-        @SuppressWarnings("java:S107")
-        SqlDialect(
-                String selectPlayer,
-                String insertPlayer,
-                String updatePlayer,
-                String deletePlayer,
-                String updateLoginData,
-                String markNicknameConflict,
-                String countByIp,
-                String updatePasswordHash,
-                String updateTotpToken,
-                String updatePremiumBinding) {
-            this.selectPlayer = selectPlayer;
-            this.insertPlayer = insertPlayer;
-            this.updatePlayer = updatePlayer;
-            this.deletePlayer = deletePlayer;
-            this.updateLoginData = updateLoginData;
-            this.markNicknameConflict = markNicknameConflict;
-            this.countByIp = countByIp;
-            this.updatePasswordHash = updatePasswordHash;
-            this.updateTotpToken = updateTotpToken;
-            this.updatePremiumBinding = updatePremiumBinding;
+        Statements(boolean quoted) {
+            UnaryOperator<String> dialect = statement -> quoted ? statement : statement.replace("\"", "");
+            selectPlayer = dialect.apply(SELECT_PLAYER + "\"LOWERCASENICKNAME\" = ?");
+            selectConflicts = dialect.apply(SELECT_PLAYER + "\"CONFLICT_MODE\" = ?");
+            insertPlayer = dialect.apply("""
+                    INSERT INTO "AUTH" ("LOWERCASENICKNAME", "NICKNAME", "HASH", "IP", "LOGINIP", "UUID", \
+                    "REGDATE", "LOGINDATE", "PREMIUMUUID", "PRESERVE_UUID", "TOTPTOKEN", "ISSUEDTIME", \
+                    "CONFLICT_MODE", "CONFLICT_TIMESTAMP", "ORIGINAL_NICKNAME") \
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""");
+            updatePlayer = dialect.apply("""
+                    UPDATE "AUTH" SET "NICKNAME" = ?, "HASH" = ?, "IP" = ?, "LOGINIP" = ?, "UUID" = ?, \
+                    "REGDATE" = ?, "LOGINDATE" = ?, "PREMIUMUUID" = ?, "PRESERVE_UUID" = ?, "TOTPTOKEN" = ?, \
+                    "ISSUEDTIME" = ?, "CONFLICT_MODE" = ?, "CONFLICT_TIMESTAMP" = ?, "ORIGINAL_NICKNAME" = ?\
+                    """ + OF_PLAYER);
+            deletePlayer = dialect.apply("DELETE FROM \"AUTH\"" + OF_PLAYER);
+            updateLoginData = dialect.apply("""
+                    UPDATE "AUTH" SET "LOGINIP" = ?, "LOGINDATE" = ?""" + OF_PLAYER);
+            markNicknameConflict = dialect.apply("""
+                    UPDATE "AUTH" SET "CONFLICT_MODE" = ?, "CONFLICT_TIMESTAMP" = ?, "ORIGINAL_NICKNAME" = ?"""
+                    + OF_PLAYER);
+            countByIp = dialect.apply("""
+                    SELECT COUNT(*) FROM "AUTH" WHERE "IP" = ?""");
+            updatePasswordHash = dialect.apply("""
+                    UPDATE "AUTH" SET "HASH" = ?""" + OF_SAME_REGISTRATION);
+            updateTotpToken = dialect.apply("""
+                    UPDATE "AUTH" SET "TOTPTOKEN" = ?""" + OF_SAME_REGISTRATION);
+            updatePremiumBinding = dialect.apply("""
+                    UPDATE "AUTH" SET "PREMIUMUUID" = ?, "PRESERVE_UUID" = ?""" + OF_SAME_REGISTRATION);
         }
+    }
+
+    /** Binds the parameters of one statement. */
+    @FunctionalInterface
+    private interface ParameterBinder {
+        void bind(PreparedStatement statement) throws SQLException;
     }
 
     public RegisteredPlayer findPlayerByLowercaseNickname(String lowercaseNickname) throws SQLException {
@@ -320,101 +290,70 @@ final class JdbcAuthDao {
     }
 
     public boolean deletePlayer(String lowercaseNickname) throws SQLException {
-        try (Connection connection = openConnection();
-                PreparedStatement statement = connection.prepareStatement(sql.deletePlayer)) {
-
-            statement.setString(1, lowercaseNickname);
-            return statement.executeUpdate() > 0;
-        }
+        return changeRow(sql.deletePlayer, statement -> statement.setString(1, lowercaseNickname));
     }
 
-    /**
-     * Updates only LOGINIP/LOGINDATE for an existing row.
-     *
-     * @return {@code true} when a row was updated, {@code false} when the account no longer exists
-     */
+    /** Updates only LOGINIP and LOGINDATE, with the result described in {@link #changeRow}. */
     public boolean updateLoginData(RegisteredPlayer player) throws SQLException {
         Objects.requireNonNull(player, PLAYER_MUST_NOT_BE_NULL);
-        try (Connection connection = openConnection();
-                PreparedStatement statement = connection.prepareStatement(sql.updateLoginData)) {
-
+        return changeRow(sql.updateLoginData, statement -> {
             statement.setString(1, player.getLoginIp());
             statement.setLong(2, player.getLoginDate());
             statement.setString(3, player.getLowercaseNickname());
-            return statement.executeUpdate() > 0;
-        }
+        });
     }
 
-    /**
-     * Updates only {@code HASH} on an existing AUTH row. Never inserts: an account deleted
-     * concurrently must stay deleted.
-     *
-     * @return {@code true} when a row was updated, {@code false} when the account no longer exists
-     *         or was replaced by a new registration
-     */
+    /** Updates only HASH, unless the account was replaced by a new registration. */
     public boolean updatePasswordHash(RegisteredPlayer player) throws SQLException {
         Objects.requireNonNull(player, PLAYER_MUST_NOT_BE_NULL);
-        try (Connection connection = openConnection();
-                PreparedStatement statement = connection.prepareStatement(sql.updatePasswordHash)) {
+        return changeRow(sql.updatePasswordHash, statement -> {
             statement.setString(1, player.getHash());
             statement.setString(2, player.getLowercaseNickname());
             statement.setLong(3, player.getRegDate());
-            return statement.executeUpdate() > 0;
-        }
+        });
     }
 
-    /**
-     * Updates only {@code TOTPTOKEN} on an existing AUTH row. Never inserts: an account deleted
-     * concurrently must stay deleted.
-     *
-     * @return {@code true} when a row was updated, {@code false} when the account no longer exists
-     *         or was replaced by a new registration
-     */
+    /** Updates only TOTPTOKEN, unless the account was replaced by a new registration. */
     public boolean updateTotpToken(RegisteredPlayer player) throws SQLException {
         Objects.requireNonNull(player, PLAYER_MUST_NOT_BE_NULL);
-        try (Connection connection = openConnection();
-                PreparedStatement statement = connection.prepareStatement(sql.updateTotpToken)) {
+        return changeRow(sql.updateTotpToken, statement -> {
             statement.setString(1, player.getTotpToken());
             statement.setString(2, player.getLowercaseNickname());
             statement.setLong(3, player.getRegDate());
-            return statement.executeUpdate() > 0;
-        }
+        });
     }
 
-    /**
-     * Updates only {@code PREMIUMUUID} and {@code PRESERVE_UUID} on an existing AUTH row.
-     * Never inserts: an account deleted concurrently must stay deleted.
-     *
-     * @return {@code true} when a row was updated, {@code false} when the account no longer exists
-     *         or was replaced by a new registration
-     */
+    /** Updates only PREMIUMUUID and PRESERVE_UUID, unless the account was replaced by a new registration. */
     public boolean updatePremiumBinding(RegisteredPlayer player) throws SQLException {
         Objects.requireNonNull(player, PLAYER_MUST_NOT_BE_NULL);
-        try (Connection connection = openConnection();
-                PreparedStatement statement = connection.prepareStatement(sql.updatePremiumBinding)) {
+        return changeRow(sql.updatePremiumBinding, statement -> {
             statement.setString(1, player.getPremiumUuid());
             statement.setBoolean(2, player.isPreserveUuid());
             statement.setString(3, player.getLowercaseNickname());
             statement.setLong(4, player.getRegDate());
-            return statement.executeUpdate() > 0;
-        }
+        });
     }
 
-    /**
-     * Updates conflict tracking columns on an existing AUTH row. Never inserts: an account
-     * deleted meanwhile must stay deleted.
-     *
-     * @return {@code true} when a row was updated, {@code false} when the account no longer exists
-     */
+    /** Updates only the conflict tracking columns, with the result described in {@link #changeRow}. */
     public boolean markNicknameConflict(RegisteredPlayer player) throws SQLException {
         Objects.requireNonNull(player, PLAYER_MUST_NOT_BE_NULL);
-        try (Connection connection = openConnection();
-                PreparedStatement statement = connection.prepareStatement(sql.markNicknameConflict)) {
-
+        return changeRow(sql.markNicknameConflict, statement -> {
             statement.setBoolean(1, player.getConflictMode());
             statement.setLong(2, player.getConflictTimestamp());
             statement.setString(3, player.getOriginalNickname());
             statement.setString(4, player.getLowercaseNickname());
+        });
+    }
+
+    /**
+     * Changes one existing AUTH row. Never inserts: an account deleted meanwhile must stay deleted.
+     *
+     * @return {@code true} when a row was changed, {@code false} when no row matched any more
+     */
+    private boolean changeRow(String statementSql, ParameterBinder parameters) throws SQLException {
+        try (Connection connection = openConnection();
+                PreparedStatement statement = connection.prepareStatement(statementSql)) { // nosemgrep - Statements only
+            parameters.bind(statement);
             return statement.executeUpdate() > 0;
         }
     }
@@ -438,24 +377,15 @@ final class JdbcAuthDao {
         }
     }
 
-    /**
-     * Wykonuje prosty health check bazy danych.
-     * Zwraca true jeśli połączenie jest zdrowe.
-     */
+    /** Returns whether the database answers a trivial query. */
     public boolean healthCheck() {
-        try (Connection connection = openConnection()) {
-            // Prosty health check - sprawdzamy czy połączenie jest aktywne
-            // i czy możemy wykonać proste zapytanie
-            try (PreparedStatement statement = connection.prepareStatement("SELECT 1")) {
-                try (ResultSet resultSet = statement.executeQuery()) {
-                    return resultSet.next(); // Zwróci true jeśli zapytanie się powiodło
-                }
-            }
-        } catch (SQLException ignored) {
-            if (logger.isDebugEnabled()) {
-                // Driver messages can echo connection properties or account names.
-                logger.debug("Database health check failed");
-            }
+        try (Connection connection = openConnection();
+                PreparedStatement statement = connection.prepareStatement("SELECT 1");
+                ResultSet resultSet = statement.executeQuery()) {
+            return resultSet.next();
+        } catch (SQLException _) {
+            // Driver messages can echo connection properties or account names.
+            logger.debug("Database health check failed");
             return false;
         }
     }
@@ -614,39 +544,15 @@ final class JdbcAuthDao {
         player.setIssuedTime(resultSet.getLong(COL_ISSUED_TIME));
     }
 
-    /**
-     * 🔥 ADMIN COMMAND: Finds all players in conflict mode.
-     * Uses fallback handling for shared LimboAuth databases without conflict
-     * columns.
-     * 
-     * @return List of players with CONFLICT_MODE = true, or empty list if columns
-     *         don't exist
-     */
-    @SuppressWarnings("java:S2077") // Safe: table() and column() only use hardcoded constants, not user input
+    /** Finds every player in conflict mode, or none when a shared LimboAuth table has no conflict columns. */
     public List<RegisteredPlayer> findAllPlayersInConflictMode() throws SQLException {
-        String conflictQuery = "SELECT " + column(COL_NICKNAME) + ", " + column(COL_HASH) + ", " + 
-                column(COL_IP) + ", " + column(COL_LOGIN_IP) + ", " + column(COL_UUID) + ", " + 
-                column(COL_REG_DATE) + ", " + column(COL_LOGIN_DATE) + ", " +
-                column(COL_PREMIUM_UUID) + ", " + column(COL_TOTP_TOKEN) + ", " + 
-                column(COL_ISSUED_TIME) + ", " + column(COL_PRESERVE_UUID) + ", "
-                + column(COL_LOWERCASE_NICKNAME) + ", " +
-                column(COL_CONFLICT_MODE) + ", " + column(COL_CONFLICT_TIMESTAMP) + ", " + 
-                column(COL_ORIGINAL_NICKNAME) + " " +
-                "FROM " + table(TABLE_AUTH) + WHERE_CLAUSE + column(COL_CONFLICT_MODE) + " = ?"; // NOSONAR - SQL from
-                                                                                           // constants
-
         try (Connection connection = openConnection();
-                PreparedStatement statement = connection.prepareStatement(conflictQuery)) { // NOSONAR - Uses
-                                                                                            // PreparedStatement with
-                                                                                            // parameters
-
+                PreparedStatement statement = connection.prepareStatement(sql.selectConflicts)) {
             statement.setBoolean(1, true);
-
-            try (ResultSet resultSet = statement.executeQuery()) { // NOSONAR - Parameterized query, SQL injection safe
+            try (ResultSet resultSet = statement.executeQuery()) {
                 List<RegisteredPlayer> conflicts = new ArrayList<>();
                 while (resultSet.next()) {
-                    RegisteredPlayer player = mapPlayerWithConflict(resultSet);
-                    conflicts.add(player);
+                    conflicts.add(mapPlayerWithConflict(resultSet));
                 }
                 return conflicts;
             }
@@ -703,18 +609,6 @@ final class JdbcAuthDao {
             return DriverManager.getConnection(config.getJdbcUrl(), user, password);
         }
         return DriverManager.getConnection(config.getJdbcUrl());
-    }
-
-    private String table(String name) {
-        return postgres ? quote(name) : name;
-    }
-
-    private String column(String name) {
-        return postgres ? quote(name) : name;
-    }
-
-    private String quote(String identifier) {
-        return '"' + identifier + '"';
     }
 
     private boolean isDuplicateKeyViolation(SQLException exception) {

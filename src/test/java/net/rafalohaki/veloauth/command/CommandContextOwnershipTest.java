@@ -15,6 +15,7 @@ import net.rafalohaki.veloauth.database.DatabaseManager;
 import net.rafalohaki.veloauth.i18n.Messages;
 import net.rafalohaki.veloauth.lifecycle.ConnectionLifecycleRegistry;
 import net.rafalohaki.veloauth.model.RegisteredPlayer;
+import net.rafalohaki.veloauth.testsupport.PrivateMembers;
 import org.bstats.velocity.Metrics;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -27,7 +28,6 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.slf4j.Logger;
 
-import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -237,9 +237,7 @@ class CommandContextOwnershipTest {
 
     private void setPluginField(String fieldName, Object value) {
         try {
-            Field field = VeloAuth.class.getDeclaredField(fieldName);
-            field.setAccessible(true); // NOPMD - test injects doubles into private plugin fields
-            field.set(plugin, value);
+            PrivateMembers.write(VeloAuth.class, plugin, fieldName, value);
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("Cannot set plugin field " + fieldName, e);
         }

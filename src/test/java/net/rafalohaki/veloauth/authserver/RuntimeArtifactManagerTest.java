@@ -285,7 +285,7 @@ class RuntimeArtifactManagerTest {
                 requestBarrier.countDown();
                 try {
                     releaseResponses.await(2, TimeUnit.SECONDS);
-                } catch (InterruptedException e) {
+                } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
                 }
                 exchange.sendResponseHeaders(200, response.length);

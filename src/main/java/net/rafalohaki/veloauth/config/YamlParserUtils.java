@@ -81,11 +81,6 @@ final class YamlParserUtils {
         return defaultValue;
     }
 
-    static double getDouble(Map<String, Object> map, String key, double defaultValue) {
-        Object value = resolve(map, key, "Double", defaultValue);
-        return value == ABSENT ? defaultValue : parseDouble(value, key, defaultValue);
-    }
-
     static double parseDouble(Object value, String key, double defaultValue) {
         return parseNumber(value, key, defaultValue, "double",
                 Number::doubleValue, Double::parseDouble);

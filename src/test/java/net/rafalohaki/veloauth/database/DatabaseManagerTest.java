@@ -694,7 +694,7 @@ class DatabaseManagerTest {
     }
 
     @Test
-    void targetedUpdates_preserveConcurrentColumnsAndNeverResurrectDeletedAccount() throws Exception {
+    void targetedUpdates_preserveConcurrentColumnsAndNeverResurrectDeletedAccount() {
         assertTrue(manager.initialize().join(), "Database should initialize");
 
         RegisteredPlayer account = new RegisteredPlayer("TargetUser", "hash-v1", "127.0.0.1", UUID.randomUUID().toString());

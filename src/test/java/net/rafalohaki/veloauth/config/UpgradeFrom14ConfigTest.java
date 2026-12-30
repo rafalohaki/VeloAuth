@@ -85,10 +85,10 @@ class UpgradeFrom14ConfigTest {
     void languageFileUpgradeFrom14PreservesCustomEditsAndAddsMissingKeys() throws IOException {
         Path langDir = Files.createDirectories(dataDirectory.resolve("lang"));
         Path polishLang = langDir.resolve("messages_pl.properties");
-        Files.writeString(polishLang,
-                "# Custom operator messages from VeloAuth 1.4\n"
-                        + "auth.login.success=CUSTOM_14_WELCOME\n",
-                StandardCharsets.UTF_8);
+        Files.writeString(polishLang, """
+                # Custom operator messages from VeloAuth 1.4
+                auth.login.success=CUSTOM_14_WELCOME
+                """, StandardCharsets.UTF_8);
 
         Messages messages = new Messages(dataDirectory, "pl");
         assertEquals("CUSTOM_14_WELCOME", messages.get("auth.login.success"),

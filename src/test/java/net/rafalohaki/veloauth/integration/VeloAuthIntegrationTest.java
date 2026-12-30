@@ -13,6 +13,7 @@ import net.rafalohaki.veloauth.database.DatabaseManager;
 import net.rafalohaki.veloauth.database.DatabaseManager.DbResult;
 import net.rafalohaki.veloauth.i18n.Messages;
 import net.rafalohaki.veloauth.model.RegisteredPlayer;
+import net.rafalohaki.veloauth.testsupport.PrivateMembers;
 import org.bstats.velocity.Metrics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -286,12 +287,9 @@ class VeloAuthIntegrationTest {
 
     @Test
     void testFinalizeInitialization_shutdownStarted_shouldNotMarkPluginInitialized() throws Exception {
-        java.lang.reflect.Field shutdownField = VeloAuth.class.getDeclaredField("shutdownStarted");
-        shutdownField.setAccessible(true);
-        shutdownField.set(plugin, true);
+        PrivateMembers.write(VeloAuth.class, plugin, "shutdownStarted", true);
 
-        java.lang.reflect.Method finalizeMethod = VeloAuth.class.getDeclaredMethod("finalizeInitialization", long.class);
-        finalizeMethod.setAccessible(true);
+        java.lang.reflect.Method finalizeMethod = PrivateMembers.method(VeloAuth.class, "finalizeInitialization", long.class);
 
         assertDoesNotThrow(() -> finalizeMethod.invoke(plugin, 25L));
         assertFalse(plugin.isInitialized(), "Initialization must not flip back to ready after shutdown started");
@@ -306,9 +304,7 @@ class VeloAuthIntegrationTest {
                 .thenThrow(new IllegalStateException("metrics service unavailable"));
         VeloAuth candidate = new VeloAuth(
                 proxyServer, logger, java.nio.file.Path.of("."), failingMetricsFactory);
-        java.lang.reflect.Method finalizeMethod = VeloAuth.class
-                .getDeclaredMethod("finalizeInitialization", long.class);
-        finalizeMethod.setAccessible(true);
+        java.lang.reflect.Method finalizeMethod = PrivateMembers.method(VeloAuth.class, "finalizeInitialization", long.class);
 
         assertDoesNotThrow(() -> finalizeMethod.invoke(candidate, 25L));
         assertTrue(candidate.isInitialized(), "Optional metrics must not block authentication startup");
@@ -351,15 +347,12 @@ class VeloAuthIntegrationTest {
     }
 
     private void setSettings(VeloAuth candidate) throws ReflectiveOperationException {
-        java.lang.reflect.Field settingsField = VeloAuth.class.getDeclaredField("settings");
-        settingsField.setAccessible(true);
-        settingsField.set(candidate, settings);
+        PrivateMembers.write(VeloAuth.class, candidate, "settings", settings);
     }
 
     private static void invokePrivateLifecycleMethod(VeloAuth candidate, String methodName)
             throws ReflectiveOperationException {
-        java.lang.reflect.Method method = VeloAuth.class.getDeclaredMethod(methodName);
-        method.setAccessible(true);
+        java.lang.reflect.Method method = PrivateMembers.method(VeloAuth.class, methodName);
         method.invoke(candidate);
     }
 }

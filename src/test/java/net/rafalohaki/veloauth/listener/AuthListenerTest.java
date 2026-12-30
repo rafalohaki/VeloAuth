@@ -36,6 +36,7 @@ import net.rafalohaki.veloauth.connection.AuthTimeoutScheduler;
 import net.rafalohaki.veloauth.database.DatabaseManager;
 import net.rafalohaki.veloauth.i18n.Messages;
 import net.rafalohaki.veloauth.model.RegisteredPlayer;
+import net.rafalohaki.veloauth.testsupport.PrivateMembers;
 import org.bstats.velocity.Metrics;
 import org.geysermc.floodgate.api.FloodgateApi;
 import org.junit.jupiter.api.AfterEach;
@@ -51,7 +52,6 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.slf4j.Logger;
 
-import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
@@ -83,9 +83,11 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -693,7 +695,7 @@ class AuthListenerTest {
         AuthTimeoutScheduler timeoutScheduler = mock(AuthTimeoutScheduler.class);
         setPluginField("authTimeoutScheduler", timeoutScheduler);
         activateConnection(player);
-        org.mockito.Mockito.doThrow(new IllegalStateException("controlled transfer cleanup failure"))
+        doThrow(new IllegalStateException("controlled transfer cleanup failure"))
                 .when(connectionManager).clearTransferState(player);
 
         authListener.onDisconnect(new DisconnectEvent(
@@ -753,7 +755,7 @@ class AuthListenerTest {
     void onPostLogin_TransferPublicationFailureRetiresAndDisconnectsReplacement() {
         UUID playerUuid = UUID.randomUUID();
         Player player = player(playerUuid, "FailedPublicationPlayer", "192.0.2.76");
-        org.mockito.Mockito.doThrow(new IllegalStateException("controlled task cancellation failure"))
+        doThrow(new IllegalStateException("controlled task cancellation failure"))
                 .when(connectionManager).beginTransferSession(player);
 
         authListener.onPostLogin(new PostLoginEvent(player));
@@ -1072,7 +1074,7 @@ class AuthListenerTest {
         authListener.onServerConnected(new ServerConnectedEvent(player, authServer, null));
 
         ArgumentCaptor<Component> componentCaptor = ArgumentCaptor.forClass(Component.class);
-        verify(player, org.mockito.Mockito.times(2)).sendMessage(componentCaptor.capture());
+        verify(player, times(2)).sendMessage(componentCaptor.capture());
         String fallback = PLAIN_TEXT.serialize(componentCaptor.getAllValues().get(1));
         assertTrue(fallback.contains("/login") && fallback.contains("/register"),
                 "A failed DB lookup must still leave the player with usable instructions, got: "
@@ -1496,9 +1498,7 @@ class AuthListenerTest {
     }
 
     private void setPluginInitialized(boolean value) throws Exception {
-        Field initializedField = VeloAuth.class.getDeclaredField("initialized");
-        initializedField.setAccessible(true);
-        initializedField.set(plugin, value);
+        PrivateMembers.write(VeloAuth.class, plugin, "initialized", value);
     }
 
     @Test
@@ -1528,7 +1528,7 @@ class AuthListenerTest {
             authListener.onCommandExecute(event);
             assertFalse(event.getResult().isAllowed(), "Expected denied for command: " + command);
         }
-        verify(player, org.mockito.Mockito.times(blockedCommands.size())).sendMessage(argThat((Component component) ->
+        verify(player, times(blockedCommands.size())).sendMessage(argThat((Component component) ->
                 PLAIN_TEXT.serialize(component).contains(messages.get("auth.must_login"))));
     }
 
@@ -1709,9 +1709,7 @@ class AuthListenerTest {
     }
 
     private void setPluginField(String fieldName, Object value) throws Exception {
-        Field field = VeloAuth.class.getDeclaredField(fieldName);
-        field.setAccessible(true);
-        field.set(plugin, value);
+        PrivateMembers.write(VeloAuth.class, plugin, fieldName, value);
     }
 
 }

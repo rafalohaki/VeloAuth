@@ -24,6 +24,7 @@ import net.rafalohaki.veloauth.listener.PostLoginHandler;
 import net.rafalohaki.veloauth.listener.PreLoginHandler;
 import net.rafalohaki.veloauth.model.CachedAuthUser;
 import net.rafalohaki.veloauth.model.RegisteredPlayer;
+import net.rafalohaki.veloauth.testsupport.PrivateMembers;
 import net.rafalohaki.veloauth.util.VirtualThreadExecutorProvider;
 import org.bstats.velocity.Metrics;
 import org.junit.jupiter.api.AfterEach;
@@ -39,7 +40,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
-import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
@@ -1226,9 +1226,7 @@ class CommandFlowFixesTest {
     private void injectAuthTimeoutScheduler() throws Exception {
         net.rafalohaki.veloauth.connection.AuthTimeoutScheduler scheduler =
                 mock(net.rafalohaki.veloauth.connection.AuthTimeoutScheduler.class);
-        Field schedulerField = VeloAuth.class.getDeclaredField("authTimeoutScheduler");
-        schedulerField.setAccessible(true);
-        schedulerField.set(plugin, scheduler);
+        PrivateMembers.write(VeloAuth.class, plugin, "authTimeoutScheduler", scheduler);
     }
 
     @Test
@@ -1375,21 +1373,16 @@ class CommandFlowFixesTest {
     }
 
     private void setConnectionManager(ConnectionManager manager) throws Exception {
-        Field connectionManagerField = VeloAuth.class.getDeclaredField("connectionManager");
-        connectionManagerField.setAccessible(true);
-        connectionManagerField.set(plugin, manager);
+        PrivateMembers.write(VeloAuth.class, plugin, "connectionManager", manager);
     }
 
     private void setPluginField(String fieldName, Object value) throws Exception {
-        Field field = VeloAuth.class.getDeclaredField(fieldName);
-        field.setAccessible(true);
-        field.set(plugin, value);
+        PrivateMembers.write(VeloAuth.class, plugin, fieldName, value);
     }
 
     private void setExecutorShutdown(boolean shutdown) throws Exception {
-        Field shutdownField = VirtualThreadExecutorProvider.class.getDeclaredField("SHUTDOWN_INITIATED");
-        shutdownField.setAccessible(true);
-        AtomicBoolean shutdownFlag = (AtomicBoolean) shutdownField.get(null);
+        AtomicBoolean shutdownFlag = PrivateMembers.read(
+                VirtualThreadExecutorProvider.class, null, "SHUTDOWN_INITIATED");
         shutdownFlag.set(shutdown);
     }
 

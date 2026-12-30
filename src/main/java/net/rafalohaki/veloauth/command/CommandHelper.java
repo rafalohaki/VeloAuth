@@ -283,20 +283,6 @@ public final class CommandHelper {
     }
 
     /**
-     * Convenience wrapper: gate by admin permission, then run {@code body} with the unpacked
-     * {@code (source, args)}. Callers that need the typical "permission check → bail on null →
-     * unpack inputs" boilerplate use this directly instead of repeating those 6-7 lines.
-     */
-    public static void runAsAdmin(SimpleCommand.Invocation invocation, Messages messages,
-                                  java.util.function.BiConsumer<CommandSource, String[]> body) {
-        CommandSource source = invocation.source();
-        if (!checkAdminPermission(source, messages)) {
-            return;
-        }
-        body.accept(source, invocation.arguments());
-    }
-
-    /**
      * Convenience wrapper for admin commands that additionally enforces full player
      * authentication when invoked by a {@link Player} (console remains unaffected).
      */

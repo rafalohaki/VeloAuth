@@ -8,10 +8,10 @@ import java.util.Locale;
  */
 public enum DatabaseType {
 
-    MYSQL("MYSQL", "mysql", 3306),
-    POSTGRESQL("POSTGRESQL", "postgresql", 5432),
-    H2("H2", "h2", 0),
-    SQLITE("SQLITE", "sqlite", 0);
+    MYSQL("MYSQL", 3306),
+    POSTGRESQL("POSTGRESQL", 5432),
+    H2("H2", 0),
+    SQLITE("SQLITE", 0);
 
     private static final String MYSQL_DRIVER = "com.mysql.cj.jdbc.Driver";
     private static final String POSTGRESQL_DRIVER = "org.postgresql.Driver";
@@ -19,12 +19,10 @@ public enum DatabaseType {
     private static final String SQLITE_DRIVER = "org.sqlite.JDBC";
 
     private final String name;
-    private final String urlPrefix;
     private final int defaultPort;
 
-    DatabaseType(String name, String urlPrefix, int defaultPort) {
+    DatabaseType(String name, int defaultPort) {
         this.name = name;
-        this.urlPrefix = urlPrefix;
         this.defaultPort = defaultPort;
     }
 
@@ -66,6 +64,12 @@ public enum DatabaseType {
         return null;
     }
 
+    /** Quotes a table or column name: with double quotes for PostgreSQL, otherwise with backticks. */
+    static String quoteIdentifier(DatabaseType type, String identifier) {
+        String quote = type == POSTGRESQL ? "\"" : "`";
+        return quote + identifier.replace(quote, quote + quote) + quote;
+    }
+
     public String getName() {
         return name;
     }
@@ -91,10 +95,6 @@ public enum DatabaseType {
             case H2 -> Class.forName(H2_DRIVER);
             case SQLITE -> Class.forName(SQLITE_DRIVER);
         }
-    }
-
-    public String getUrlPrefix() {
-        return urlPrefix;
     }
 
     public int getDefaultPort() {

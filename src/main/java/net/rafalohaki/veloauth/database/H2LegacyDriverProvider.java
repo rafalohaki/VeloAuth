@@ -1,36 +1,22 @@
 package net.rafalohaki.veloauth.database;
 
+import net.rafalohaki.veloauth.util.BoundedIo;
 import org.slf4j.Logger;
 import org.slf4j.Marker;
 
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.net.URI;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.attribute.PosixFilePermission;
-import java.security.DigestInputStream;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.sql.Driver;
 import java.time.Duration;
-import java.util.EnumSet;
-import java.util.HexFormat;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.jar.JarFile;
 
 /**
  * Resolves and verifies SHA-256-pinned legacy H2 JDBC driver JARs required to read
@@ -45,13 +31,9 @@ final class H2LegacyDriverProvider {
 
     static final String CACHE_DIRECTORY_NAME = "h2-upgrade-cache";
     private static final String H2_DRIVER_CLASS = "org.h2.Driver";
-    private static final String H2_DRIVER_ENTRY = "org/h2/Driver.class";
+    private static final Set<String> REQUIRED_ENTRIES = Set.of("org/h2/Driver.class");
     private static final long MAX_JAR_BYTES = 8L * 1024 * 1024;
     private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
-    private static final int COPY_BUFFER_BYTES = 16 * 1024;
-    private static final Set<PosixFilePermission> OWNER_ONLY_FILE = EnumSet.of(
-            PosixFilePermission.OWNER_READ,
-            PosixFilePermission.OWNER_WRITE);
     private static final ReentrantLock CACHE_LOCK = new ReentrantLock();
 
     enum LegacyH2Format {
@@ -132,8 +114,8 @@ final class H2LegacyDriverProvider {
     }
 
     private final Path cacheDirectory;
+    /** Null means a short-lived client per download, so nothing stays open after the upgrade. */
     private final HttpClient httpClient;
-    private final boolean ownsHttpClient;
     private final boolean requireHttps;
     private final Duration requestTimeout;
     private final Logger logger;
@@ -154,7 +136,6 @@ final class H2LegacyDriverProvider {
         this.cacheDirectory = Objects.requireNonNull(cacheDirectory, "cacheDirectory")
                 .toAbsolutePath().normalize();
         this.httpClient = httpClient;
-        this.ownsHttpClient = httpClient == null;
         this.requireHttps = requireHttps;
         this.requestTimeout = Objects.requireNonNull(requestTimeout, "requestTimeout");
         this.logger = Objects.requireNonNull(logger, "logger");
@@ -200,10 +181,10 @@ final class H2LegacyDriverProvider {
                 throw new IOException(H2_DRIVER_CLASS + " does not implement java.sql.Driver");
             }
             return new IsolatedDriver(loader, driver);
-        } catch (ReflectiveOperationException e) {
+        } catch (ReflectiveOperationException | LinkageError e) {
             loader.close();
             throw new IOException("Failed to instantiate legacy H2 driver from " + jarPath, e);
-        } catch (RuntimeException | Error e) {
+        } catch (IOException | RuntimeException e) {
             loader.close();
             throw e;
         }
@@ -217,12 +198,12 @@ final class H2LegacyDriverProvider {
                     "Downloading verified legacy H2 {} migration driver from {} to convert MVStore format {} database",
                     format.h2Version(), downloadUri.getHost(), format.formatVersion());
             downloadBody(downloadUri, temporary);
-            applyOwnerOnlyPermissions(temporary);
+            BoundedIo.applyOwnerOnlyPermissions(temporary);
             if (!isValidArtifact(temporary, format.sha256())) {
                 throw new IOException("Downloaded " + format.fileName()
                         + " failed SHA-256 or JAR structure verification (expected " + format.sha256() + ")");
             }
-            publishAtomically(temporary, target);
+            BoundedIo.publishAtomically(temporary, target);
             if (!isValidArtifact(target, format.sha256())) {
                 throw new IOException("Published " + format.fileName() + " failed post-move SHA-256 verification");
             }
@@ -237,105 +218,20 @@ final class H2LegacyDriverProvider {
     }
 
     private void downloadBody(URI downloadUri, Path temporary) throws IOException {
-        if (ownsHttpClient) {
-            try (HttpClient ownedClient = newHttpClient()) {
-                downloadWithClient(ownedClient, downloadUri, temporary);
-            }
+        if (httpClient != null) {
+            download(httpClient, downloadUri, temporary);
             return;
         }
-        downloadWithClient(httpClient, downloadUri, temporary);
-    }
-
-    private void downloadWithClient(HttpClient client, URI downloadUri, Path temporary) throws IOException {
-        HttpRequest request = HttpRequest.newBuilder(downloadUri)
-                .GET()
-                .timeout(requestTimeout)
-                .header("Accept", "application/java-archive, application/octet-stream")
-                .header("User-Agent", "VeloAuth-H2-Upgrader")
-                .build();
-        HttpResponse<InputStream> response = send(client, request);
-        try (InputStream body = response.body()) {
-            requireSuccessfulStatus(response);
-            requireAllowedLength(response);
-            copyWithDeadline(body, temporary);
-        }
-    }
-
-    private HttpClient newHttpClient() {
-        return HttpClient.newBuilder()
+        try (HttpClient ownedClient = HttpClient.newBuilder()
                 .connectTimeout(requestTimeout)
                 .followRedirects(HttpClient.Redirect.NEVER)
-                .build();
-    }
-
-    private static HttpResponse<InputStream> send(HttpClient client, HttpRequest request) throws IOException {
-        try {
-            return client.send(request, HttpResponse.BodyHandlers.ofInputStream());
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            throw new IOException("Interrupted while downloading legacy H2 driver", interrupted);
+                .build()) {
+            download(ownedClient, downloadUri, temporary);
         }
     }
 
-    private static void requireSuccessfulStatus(HttpResponse<?> response) throws IOException {
-        if (response.statusCode() != 200) {
-            throw new IOException("Repository returned HTTP " + response.statusCode());
-        }
-    }
-
-    private static void requireAllowedLength(HttpResponse<?> response) throws IOException {
-        long declaredLength = response.headers().firstValueAsLong("Content-Length").orElse(-1L);
-        if (declaredLength > MAX_JAR_BYTES) {
-            throw new IOException("Legacy H2 driver exceeds maximum allowed size (" + MAX_JAR_BYTES + " bytes)");
-        }
-    }
-
-    /**
-     * Copies with a total deadline. {@code HttpRequest.timeout} covers only the response headers,
-     * so a repository that stalls mid-body must not be able to block proxy startup.
-     */
-    private void copyWithDeadline(InputStream body, Path temporary) throws IOException {
-        long deadlineNanos = System.nanoTime() + requestTimeout.toNanos();
-        CompletableFuture<Void> watchdog = CompletableFuture.runAsync(() -> closeQuietly(body),
-                CompletableFuture.delayedExecutor(requestTimeout.toNanos(), TimeUnit.NANOSECONDS));
-        IOException failure = null;
-        try {
-            copyBounded(body, temporary);
-        } catch (IOException e) {
-            failure = e;
-        } finally {
-            watchdog.cancel(false);
-        }
-        // A read released by the watchdog may fail or look like the end of the file.
-        if (System.nanoTime() - deadlineNanos >= 0L) {
-            throw new IOException("Timed out while downloading legacy H2 driver", failure);
-        }
-        if (failure != null) {
-            throw failure;
-        }
-    }
-
-    private static void closeQuietly(InputStream body) {
-        try {
-            body.close();
-        } catch (IOException _) {
-            // Closing only releases the blocked read; the caller reports the timeout.
-        }
-    }
-
-    private static void copyBounded(InputStream body, Path temporary) throws IOException {
-        long totalBytes = 0L;
-        byte[] buffer = new byte[COPY_BUFFER_BYTES];
-        try (OutputStream out = Files.newOutputStream(temporary)) {
-            int read;
-            while ((read = body.read(buffer)) != -1) {
-                totalBytes += read;
-                if (totalBytes > MAX_JAR_BYTES) {
-                    throw new IOException("Legacy H2 driver exceeded maximum allowed size");
-                }
-                out.write(buffer, 0, read);
-            }
-        }
+    private void download(HttpClient client, URI downloadUri, Path temporary) throws IOException {
+        BoundedIo.download(client, downloadUri, requestTimeout, temporary, MAX_JAR_BYTES, "Legacy H2 driver");
     }
 
     private void validateTransport(URI downloadUri) throws IOException {
@@ -350,50 +246,8 @@ final class H2LegacyDriverProvider {
         }
     }
 
-    private static void applyOwnerOnlyPermissions(Path path) {
-        try {
-            Files.setPosixFilePermissions(path, OWNER_ONLY_FILE);
-        } catch (UnsupportedOperationException | IOException _) {
-            // Non-POSIX filesystems (Windows) do not expose POSIX permission bits.
-        }
-    }
-
-    private static void publishAtomically(Path temporary, Path target) throws IOException {
-        try {
-            Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (AtomicMoveNotSupportedException _) {
-            Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
-        }
-    }
-
     static boolean isValidArtifact(Path path, String expectedSha256) {
-        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
-            return false;
-        }
-        try {
-            long size = Files.size(path);
-            if (size <= 0L || size > MAX_JAR_BYTES || !expectedSha256.equalsIgnoreCase(sha256(path))) {
-                return false;
-            }
-            try (JarFile jar = new JarFile(path.toFile(), true)) {
-                return jar.getJarEntry(H2_DRIVER_ENTRY) != null;
-            }
-        } catch (IOException _) {
-            return false;
-        }
-    }
-
-    static String sha256(Path path) throws IOException {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            try (InputStream raw = Files.newInputStream(path);
-                 DigestInputStream hashed = new DigestInputStream(raw, digest)) {
-                hashed.transferTo(OutputStream.nullOutputStream());
-            }
-            return HexFormat.of().formatHex(digest.digest());
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new IllegalStateException("SHA-256 is unavailable", impossible);
-        }
+        return BoundedIo.isVerifiedJar(path, MAX_JAR_BYTES, expectedSha256, REQUIRED_ENTRIES);
     }
 
     private static String buildOfflineGuidance(LegacyH2Format format, Path target, String reason) {

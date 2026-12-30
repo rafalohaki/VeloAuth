@@ -243,18 +243,7 @@ class TwoFactorCommand implements SimpleCommand {
         }
 
         PendingTotpState pending = pendingOpt.get();
-        String currentIp = PlayerAddressUtils.getPlayerIp(player);
-        if (pending.ip() != null && !pending.ip().equals(currentIp)) {
-            ctx.runIfConnectionCurrent(operation, () -> {
-                ctx.pendingTotpStore().invalidate(player.getUniqueId());
-                if (ctx.logger() != null && ctx.logger().isWarnEnabled()) {
-                    ctx.logger().warn(AUTH_MARKER,
-                            "Invalidated pending 2FA state for {} due to IP mismatch ({} != {})",
-                            player.getUsername(), pending.ip(), currentIp);
-                }
-                PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(
-                        player, "2fa.verify.no_pending", NamedTextColor.RED));
-            });
+        if (rejectChangedIp(player, pending, operation)) {
             return;
         }
         if (pending.kind() == PendingTotpState.Kind.SETUP) {
@@ -262,6 +251,25 @@ class TwoFactorCommand implements SimpleCommand {
         } else {
             completeLogin(player, pending, code, operation);
         }
+    }
+
+    private boolean rejectChangedIp(
+            Player player, PendingTotpState pending, ConnectionLifecycleRegistry.Operation operation) {
+        String currentIp = PlayerAddressUtils.getPlayerIp(player);
+        if (pending.ip() == null || pending.ip().equals(currentIp)) {
+            return false;
+        }
+        ctx.runIfConnectionCurrent(operation, () -> {
+            ctx.pendingTotpStore().invalidate(player.getUniqueId());
+            if (ctx.logger() != null && ctx.logger().isWarnEnabled()) {
+                ctx.logger().warn(AUTH_MARKER,
+                        "Invalidated pending 2FA state for {} due to IP mismatch ({} != {})",
+                        player.getUsername(), pending.ip(), currentIp);
+            }
+            PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(
+                    player, "2fa.verify.no_pending", NamedTextColor.RED));
+        });
+        return true;
     }
 
     private void completeSetup(

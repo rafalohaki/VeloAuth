@@ -80,9 +80,10 @@ public class PostLoginHandler {
         if (!hasHeader && !hasBody) {
             return;
         }
-        Component message = hasHeader && hasBody
-                ? Component.text().append(header).append(Component.newline()).append(body).build()
-                : (hasHeader ? header : body);
+        Component message = hasHeader ? header : body;
+        if (hasHeader && hasBody) {
+            message = Component.text().append(header).append(Component.newline()).append(body).build();
+        }
 
         player.sendMessage(message);
         logger.info("[CONFLICT MESSAGE] Sent conflict notice to password account player: {}",

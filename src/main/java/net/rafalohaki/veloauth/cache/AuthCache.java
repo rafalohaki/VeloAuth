@@ -263,14 +263,12 @@ public class AuthCache {
         private final UUID uuid;
         private final String nickname;
         private final String ip;
-        private final long sessionStartTime;
         private volatile long lastActivityTime;
 
         public ActiveSession(UUID uuid, String nickname, String ip) {
             this.uuid = uuid;
             this.nickname = nickname;
             this.ip = ip;
-            this.sessionStartTime = System.currentTimeMillis();
             this.lastActivityTime = System.currentTimeMillis();
         }
 
@@ -286,7 +284,5 @@ public class AuthCache {
         public UUID getUuid() { return uuid; }
         public String getNickname() { return nickname; }
         public String getIp() { return ip; }
-        public long getSessionStartTime() { return sessionStartTime; }
-        public long getLastActivityTime() { return lastActivityTime; }
     }
 }

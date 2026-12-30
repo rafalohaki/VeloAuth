@@ -800,20 +800,12 @@ class PremiumResolverServiceTest {
         try (java.util.concurrent.ExecutorService executor =
                      java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
             java.util.concurrent.Future<?> leader = executor.submit(() -> gate.resolve(
-                    "ErrorNick", "errornick", source1, name -> {
-                        leaderEntered.countDown();
-                        try {
-                            releaseLeader.await(5, java.util.concurrent.TimeUnit.SECONDS);
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                        }
-                        throw new AssertionError("simulated fatal error");
-                    }));
+                    "ErrorNick", "errornick", source1, _ -> failWhenReleased(leaderEntered, releaseLeader)));
 
             assertTrue(leaderEntered.await(5, java.util.concurrent.TimeUnit.SECONDS));
             Thread followerThread = new Thread(() -> {
                 try {
-                    followerResult.set(gate.resolve("ErrorNick", "errornick", source2, name -> {
+                    followerResult.set(gate.resolve("ErrorNick", "errornick", source2, _ -> {
                         throw new AssertionError("Follower must coalesce onto leader instead of running lookup");
                     }));
                 } catch (Throwable t) {
@@ -822,13 +814,7 @@ class PremiumResolverServiceTest {
             }, "external-lookup-gate-follower-test");
             followerThread.start();
 
-            long deadlineNanos = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
-            while (followerThread.getState() != Thread.State.WAITING
-                    && System.nanoTime() < deadlineNanos) {
-                java.util.concurrent.locks.LockSupport.parkNanos(1_000_000L);
-            }
-            assertEquals(Thread.State.WAITING, followerThread.getState(),
-                    "Follower should be parked waiting on single-flight leader future");
+            awaitParked(followerThread);
 
             releaseLeader.countDown();
             followerThread.join(5_000L);
@@ -842,5 +828,24 @@ class PremiumResolverServiceTest {
             org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.ExecutionException.class,
                     () -> leader.get(5, java.util.concurrent.TimeUnit.SECONDS));
         }
+    }
+
+    private static PremiumResolution failWhenReleased(
+            java.util.concurrent.CountDownLatch entered, java.util.concurrent.CountDownLatch release) {
+        entered.countDown();
+        try {
+            release.await(5, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+        }
+        throw new AssertionError("simulated fatal error");
+    }
+
+    private static void awaitParked(Thread thread) {
+        long deadlineNanos = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (thread.getState() != Thread.State.WAITING && System.nanoTime() < deadlineNanos) {
+            java.util.concurrent.locks.LockSupport.parkNanos(1_000_000L);
+        }
+        assertEquals(Thread.State.WAITING, thread.getState(), "Thread should be parked waiting for the leader");
     }
 }

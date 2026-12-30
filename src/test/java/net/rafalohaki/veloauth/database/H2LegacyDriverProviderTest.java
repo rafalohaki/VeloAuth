@@ -1,6 +1,7 @@
 package net.rafalohaki.veloauth.database;
 
 import com.sun.net.httpserver.HttpServer;
+import net.rafalohaki.veloauth.util.BoundedIo;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
@@ -167,7 +168,7 @@ class H2LegacyDriverProviderTest {
                     assertThrows(IOException.class, () ->
                             provider.resolveJar(H2LegacyDriverProvider.LegacyH2Format.FORMAT_2, uri)));
 
-            assertTrue(ex.getMessage().contains("Timed out"), ex.getMessage());
+            assertTrue(ex.getMessage().contains("timed out"), ex.getMessage());
             try (var files = Files.list(cacheDir)) {
                 assertEquals(0L, files.count(), "A failed download must not leave files behind");
             }
@@ -181,14 +182,14 @@ class H2LegacyDriverProviderTest {
     void isValidArtifact_requiresBothMatchingSha256AndDriverClassEntry() throws Exception {
         Path jarWithDriver = tempDir.resolve("with-driver.jar");
         Files.write(jarWithDriver, buildFakeJarBytes(true));
-        String validHash = H2LegacyDriverProvider.sha256(jarWithDriver);
+        String validHash = BoundedIo.sha256(jarWithDriver);
 
         assertTrue(H2LegacyDriverProvider.isValidArtifact(jarWithDriver, validHash));
         assertFalse(H2LegacyDriverProvider.isValidArtifact(jarWithDriver, "0".repeat(64)));
 
         Path jarWithoutDriver = tempDir.resolve("no-driver.jar");
         Files.write(jarWithoutDriver, buildFakeJarBytes(false));
-        String noDriverHash = H2LegacyDriverProvider.sha256(jarWithoutDriver);
+        String noDriverHash = BoundedIo.sha256(jarWithoutDriver);
 
         assertFalse(H2LegacyDriverProvider.isValidArtifact(jarWithoutDriver, noDriverHash),
                 "JAR missing org/h2/Driver.class must be rejected even if SHA-256 matches");

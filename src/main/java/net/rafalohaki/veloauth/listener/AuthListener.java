@@ -677,10 +677,13 @@ public class AuthListener {
                         "Blocked unauthenticated command attempt by {}", player.getUsername());
             }
             if (player.isActive()) {
-                PlayerMessages.sendIfNotEmpty(player, playerMessage(
-                        player, settings, messages, "auth.must_login", NamedTextColor.RED));
+                PlayerMessages.sendIfNotEmpty(player, mustLoginMessage(player));
             }
         });
+    }
+
+    private Component mustLoginMessage(Player player) {
+        return playerMessage(player, settings, messages, "auth.must_login", NamedTextColor.RED);
     }
 
     /**
@@ -715,8 +718,7 @@ public class AuthListener {
             if (!player.isActive()) {
                 return;
             }
-            Component mustLogin = playerMessage(
-                    player, settings, messages, "auth.must_login", NamedTextColor.RED);
+            Component mustLogin = mustLoginMessage(player);
             if (hasLinkedChatKey(player)) {
                 player.disconnect(mustLogin);
             } else {
@@ -1005,8 +1007,7 @@ public class AuthListener {
 
         event.setResult(ServerPreConnectEvent.ServerResult.denied());
         connectionLifecycleRegistry.runIfCurrent(operation, () -> {
-            PlayerMessages.sendIfNotEmpty(player, playerMessage(
-                    player, settings, messages, "auth.must_login", NamedTextColor.RED));
+            PlayerMessages.sendIfNotEmpty(player, mustLoginMessage(player));
 
             if (!checks.uuidMatches()) {
                 authCache.removeAuthorizedPlayer(player.getUniqueId());

@@ -9,8 +9,10 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.stream.Collectors;
 
 /**
  * Relaxes LimboAuth's {@code AUTH.HASH NOT NULL} constraint so VeloAuth can persist
@@ -85,13 +87,12 @@ final class AuthHashConstraintMigration {
 
     private static String buildAlterHashNullableSql(
             DatabaseType dbType, String tableName, ColumnNullability info) {
+        String table = "ALTER TABLE " + DatabaseType.quoteIdentifier(dbType, tableName);
+        String column = DatabaseType.quoteIdentifier(dbType, info.columnName());
         return switch (dbType) {
-            case H2 -> "ALTER TABLE " + quoteBacktick(tableName) + " ALTER COLUMN "
-                    + quoteBacktick(info.columnName()) + " SET NULL";
-            case POSTGRESQL -> "ALTER TABLE " + quoteDouble(tableName) + " ALTER COLUMN "
-                    + quoteDouble(info.columnName()) + " DROP NOT NULL";
-            case MYSQL -> "ALTER TABLE " + quoteBacktick(tableName) + " MODIFY COLUMN "
-                    + quoteBacktick(info.columnName()) + " " + mysqlNullableHashType(info) + " NULL";
+            case H2 -> table + " ALTER COLUMN " + column + " SET NULL";
+            case POSTGRESQL -> table + " ALTER COLUMN " + column + " DROP NOT NULL";
+            case MYSQL -> table + " MODIFY COLUMN " + column + " " + mysqlNullableHashType(info) + " NULL";
             case SQLITE -> throw new IllegalStateException("SQLite handled via table rebuild");
         };
     }
@@ -132,8 +133,8 @@ final class AuthHashConstraintMigration {
     private static void rebuildSqliteAuthTable(
             Connection connection, List<SqliteColumn> columns, long expectedRows) throws SQLException {
         executeStatement(connection, "DROP TABLE IF EXISTS `" + SQLITE_TEMP_TABLE + "`");
-        executeStatement(connection, buildSqliteCreateTableSql(SQLITE_TEMP_TABLE, columns));
-        String columnList = buildSqliteColumnList(columns);
+        executeStatement(connection, buildSqliteCreateTableSql(columns));
+        String columnList = sqliteColumnList(columns);
         executeStatement(connection,
                 "INSERT INTO `" + SQLITE_TEMP_TABLE + "` (" + columnList + ") SELECT "
                         + columnList + " FROM `AUTH`");
@@ -188,75 +189,48 @@ final class AuthHashConstraintMigration {
         return false;
     }
 
-    private static String buildSqliteCreateTableSql(String tableName, List<SqliteColumn> columns) {
-        StringBuilder sql = new StringBuilder(256)
-                .append("CREATE TABLE `").append(tableName).append("` (");
+    private static String buildSqliteCreateTableSql(List<SqliteColumn> columns) {
         List<SqliteColumn> primaryKeys = columns.stream()
-                .filter(c -> c.primaryKeyOrder() > 0)
-                .sorted((a, b) -> Integer.compare(a.primaryKeyOrder(), b.primaryKeyOrder()))
+                .filter(column -> column.primaryKeyOrder() > 0)
+                .sorted(Comparator.comparingInt(SqliteColumn::primaryKeyOrder))
                 .toList();
         boolean inlineSinglePk = primaryKeys.size() == 1;
+        String definitions = columns.stream()
+                .map(column -> sqliteColumnDefinition(column, inlineSinglePk))
+                .collect(Collectors.joining(", "));
+        String compositeKey = primaryKeys.size() > 1
+                ? ", PRIMARY KEY (" + sqliteColumnList(primaryKeys) + ")"
+                : "";
+        return "CREATE TABLE `" + SQLITE_TEMP_TABLE + "` (" + definitions + compositeKey + ")";
+    }
 
-        for (int i = 0; i < columns.size(); i++) {
-            if (i > 0) {
-                sql.append(", ");
-            }
-            appendSqliteColumnDefinition(sql, columns.get(i), inlineSinglePk);
+    private static String sqliteColumnDefinition(SqliteColumn column, boolean inlineSinglePk) {
+        StringBuilder sql = new StringBuilder(DatabaseType.quoteIdentifier(DatabaseType.SQLITE, column.name()));
+        if (column.type() != null && !column.type().isBlank()) {
+            sql.append(' ').append(column.type());
         }
-        if (primaryKeys.size() > 1) {
-            sql.append(", PRIMARY KEY (");
-            for (int i = 0; i < primaryKeys.size(); i++) {
-                if (i > 0) {
-                    sql.append(", ");
-                }
-                sql.append(quoteBacktick(primaryKeys.get(i).name()));
-            }
-            sql.append(')');
+        if (inlineSinglePk && column.primaryKeyOrder() == 1) {
+            sql.append(" PRIMARY KEY");
         }
-        sql.append(')');
+        if (column.notNull() && !HASH_COLUMN.equalsIgnoreCase(column.name())) {
+            sql.append(" NOT NULL");
+        }
+        if (column.defaultValue() != null) {
+            sql.append(" DEFAULT ").append(column.defaultValue());
+        }
         return sql.toString();
     }
 
-    private static void appendSqliteColumnDefinition(
-            StringBuilder sql, SqliteColumn col, boolean inlineSinglePk) {
-        sql.append(quoteBacktick(col.name()));
-        if (col.type() != null && !col.type().isBlank()) {
-            sql.append(' ').append(col.type());
-        }
-        if (inlineSinglePk && col.primaryKeyOrder() == 1) {
-            sql.append(" PRIMARY KEY");
-        }
-        if (col.notNull() && !HASH_COLUMN.equalsIgnoreCase(col.name())) {
-            sql.append(" NOT NULL");
-        }
-        if (col.defaultValue() != null) {
-            sql.append(" DEFAULT ").append(col.defaultValue());
-        }
-    }
-
-    private static String buildSqliteColumnList(List<SqliteColumn> columns) {
-        StringBuilder list = new StringBuilder();
-        for (int i = 0; i < columns.size(); i++) {
-            if (i > 0) {
-                list.append(", ");
-            }
-            list.append(quoteBacktick(columns.get(i).name()));
-        }
-        return list.toString();
-    }
-
-    private static String quoteBacktick(String identifier) {
-        return "`" + identifier.replace("`", "``") + "`";
-    }
-
-    private static String quoteDouble(String identifier) {
-        return "\"" + identifier.replace("\"", "\"\"") + "\"";
+    private static String sqliteColumnList(List<SqliteColumn> columns) {
+        return columns.stream()
+                .map(column -> DatabaseType.quoteIdentifier(DatabaseType.SQLITE, column.name()))
+                .collect(Collectors.joining(", "));
     }
 
     @SuppressWarnings("java:S2077") // Internal constant table identifier
     private static long countRows(Connection connection, String quotedTable) throws SQLException {
         try (Statement stmt = connection.createStatement();
-             ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM " + quotedTable)) {
+             ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM " + quotedTable)) { // nosemgrep - constant table name
             return rs.next() ? rs.getLong(1) : 0L;
         }
     }
@@ -264,7 +238,7 @@ final class AuthHashConstraintMigration {
     @SuppressWarnings("java:S2077") // DDL built exclusively from verified metadata and compile-time constants
     private static void executeStatement(Connection connection, String sql) throws SQLException {
         try (Statement stmt = connection.createStatement()) {
-            stmt.execute(sql);
+            stmt.execute(sql); // nosemgrep - built only from quoted schema metadata, DDL cannot bind names
         }
     }
 

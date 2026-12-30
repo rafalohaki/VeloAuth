@@ -240,7 +240,6 @@ log "Resolved ViaVersion ${VIAVERSION_DEPENDENCY_VERSION} -> ${VIAVERSION_RESOLV
 log "Verifying the pinned MCProtocolLib transport before using the latest translator"
 "${SCRIPT_DIR}/verify-embedded-dependencies.sh"
 
-MCPROTOCOLLIB_DEPENDENCY_VERSION="$(evaluate_maven_expression mcprotocollib.version)"
 MCPROTOCOLLIB_RESOLVED_VERSION="$(evaluate_maven_expression mcprotocollib.resolved-version)"
 MCPROTOCOLLIB_SHA256="$(evaluate_maven_expression mcprotocollib.sha256)"
 

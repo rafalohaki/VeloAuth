@@ -1,5 +1,6 @@
 package net.rafalohaki.veloauth.database;
 
+import net.rafalohaki.veloauth.database.LimboAuthTestTable.Account;
 import net.rafalohaki.veloauth.i18n.Messages;
 import net.rafalohaki.veloauth.model.RegisteredPlayer;
 import org.junit.jupiter.api.Test;
@@ -8,6 +9,7 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.channels.FileChannel;
@@ -48,31 +50,31 @@ class H2DatabaseUpgraderTest {
                 tempDir.resolve("f1.mv.db"),
                 "H:2,block:1,blockSize:1000,chunk:1,clean:1,format:1,version:1",
                 null);
-        assertEquals(OptionalInt.of(1), H2DatabaseUpgrader.readMvStoreFormat(format1));
+        assertEquals(OptionalInt.of(1), H2MvStoreHeader.readFormat(format1));
 
         Path format2 = writeSyntheticMvStoreHeader(
                 tempDir.resolve("f2.mv.db"),
                 "H:2,block:1,blockSize:1000,chunk:1,clean:1,format:2,version:2",
                 "H:2,block:2,blockSize:1000,chunk:2,clean:1,format:2,version:5");
-        assertEquals(OptionalInt.of(2), H2DatabaseUpgrader.readMvStoreFormat(format2));
+        assertEquals(OptionalInt.of(2), H2MvStoreHeader.readFormat(format2));
 
         // Block 1 has higher version (format 3) than block 0 (format 2) -> block 1 wins
         Path newerBlock1 = writeSyntheticMvStoreHeader(
                 tempDir.resolve("newer1.mv.db"),
                 "H:2,block:1,format:2,version:3",
                 "H:2,block:2,format:3,version:4");
-        assertEquals(OptionalInt.of(3), H2DatabaseUpgrader.readMvStoreFormat(newerBlock1));
+        assertEquals(OptionalInt.of(3), H2MvStoreHeader.readFormat(newerBlock1));
 
         // Block 0 has higher version (format 2) than block 1 (format 1) -> block 0 wins
         Path newerBlock0 = writeSyntheticMvStoreHeader(
                 tempDir.resolve("newer0.mv.db"),
                 "H:2,block:1,format:2,version:9",
                 "H:2,block:2,format:1,version:4");
-        assertEquals(OptionalInt.of(2), H2DatabaseUpgrader.readMvStoreFormat(newerBlock0));
+        assertEquals(OptionalInt.of(2), H2MvStoreHeader.readFormat(newerBlock0));
 
         Path nonMvStore = tempDir.resolve("random.mv.db");
         Files.writeString(nonMvStore, "not an H2 MVStore file", StandardCharsets.UTF_8);
-        assertEquals(OptionalInt.empty(), H2DatabaseUpgrader.readMvStoreFormat(nonMvStore));
+        assertEquals(OptionalInt.empty(), H2MvStoreHeader.readFormat(nonMvStore));
     }
 
     @Test
@@ -170,7 +172,7 @@ class H2DatabaseUpgraderTest {
 
         // Second open must take the fast path without re-converting or creating another backup
         H2DatabaseUpgrader.UpgradeOutcome secondOutcome =
-                H2DatabaseUpgrader.upgradeIfNeeded(tempDir, "limbo_upper");
+                H2DatabaseUpgrader.upgradeIfNeeded(tempDir, tempDir.resolve("limbo_upper.mv.db"));
         assertEquals(H2DatabaseUpgrader.UpgradeOutcome.NO_UPGRADE_NEEDED, secondOutcome);
         assertFalse(Files.exists(tempDir.resolve("limbo_upper.mv.db.legacy-uppercase.bak.1")));
     }
@@ -256,31 +258,14 @@ class H2DatabaseUpgraderTest {
     private static void createUppercaseLimboAuthH2(Path dbBase, String legacyPremUuid, String legacyPrem2Uuid)
             throws SQLException {
         String url = "jdbc:h2:file:" + dbBase.toAbsolutePath().normalize();
-        try (Connection conn = org.h2.Driver.load().connect(url, new Properties());
-             Statement stmt = conn.createStatement()) {
-            stmt.execute("""
-                    CREATE TABLE AUTH (
-                        NICKNAME VARCHAR(255) NOT NULL,
-                        LOWERCASENICKNAME VARCHAR(255) NOT NULL PRIMARY KEY,
-                        HASH VARCHAR(255) NOT NULL,
-                        IP VARCHAR(255),
-                        TOTPTOKEN VARCHAR(255),
-                        REGDATE BIGINT,
-                        UUID VARCHAR(255),
-                        PREMIUMUUID VARCHAR(255),
-                        LOGINIP VARCHAR(255),
-                        LOGINDATE BIGINT,
-                        ISSUEDTIME BIGINT
-                    )
-                    """);
-            stmt.execute("INSERT INTO AUTH VALUES ('CrackedOne', 'crackedone', '" + BCRYPT_HASH
-                    + "', '192.0.2.1', '', 1700000000000, '" + CRACKED_UUID
-                    + "', '', '192.0.2.1', 1700000001000, 1700000000000)");
-            stmt.execute("INSERT INTO AUTH VALUES ('LegacyPrem', 'legacyprem', '', '192.0.2.2', '', "
-                    + "1700000000000, '" + legacyPremUuid + "', '', '192.0.2.2', 1700000001000, 1700000000000)");
-            stmt.execute("INSERT INTO AUTH VALUES ('LegacyPrem2', 'legacyprem2', '', '192.0.2.3', "
-                    + "'JBSWY3DPEHPK3PXP', 1700000000000, '" + legacyPrem2Uuid + "', '" + legacyPrem2Uuid
-                    + "', '192.0.2.3', 1700000001000, 1700000000000)");
+        try (Connection conn = org.h2.Driver.load().connect(url, new Properties())) {
+            LimboAuthTestTable.create(conn);
+            LimboAuthTestTable.insert(conn, new Account(
+                    "CrackedOne", BCRYPT_HASH, "192.0.2.1", "", CRACKED_UUID, ""));
+            LimboAuthTestTable.insert(conn, new Account(
+                    "LegacyPrem", "", "192.0.2.2", "", legacyPremUuid, ""));
+            LimboAuthTestTable.insert(conn, new Account(
+                    "LegacyPrem2", "", "192.0.2.3", "JBSWY3DPEHPK3PXP", legacyPrem2Uuid, legacyPrem2Uuid));
         }
     }
 
@@ -352,15 +337,15 @@ class H2DatabaseUpgraderTest {
         createLowercaseTables("mixed", false);
 
         assertEquals(H2DatabaseUpgrader.UpgradeOutcome.UPGRADED_FROM_UPPERCASE_SCHEMA,
-                H2DatabaseUpgrader.upgradeIfNeeded(tempDir, "mixed"));
+                H2DatabaseUpgrader.upgradeIfNeeded(tempDir, tempDir.resolve("mixed.mv.db")));
 
         try (Connection conn = openLowercase("mixed")) {
-            assertEquals(3L, count(conn, "AUTH"));
-            assertEquals(1L, count(conn, "AUDIT_LOG"), "Other VeloAuth tables must survive the upgrade");
+            assertEquals(3L, H2TableRef.VELOAUTH_ACCOUNTS.countRows(conn));
+            assertEquals(1L, new H2TableRef("public", "audit_log").countRows(conn), "Other VeloAuth tables must survive the upgrade");
         }
         assertTrue(Files.isRegularFile(tempDir.resolve("mixed.mv.db.legacy-uppercase.bak")));
         assertEquals(H2DatabaseUpgrader.UpgradeOutcome.NO_UPGRADE_NEEDED,
-                H2DatabaseUpgrader.upgradeIfNeeded(tempDir, "mixed"));
+                H2DatabaseUpgrader.upgradeIfNeeded(tempDir, tempDir.resolve("mixed.mv.db")));
         assertNoWorkFiles();
     }
 
@@ -371,11 +356,11 @@ class H2DatabaseUpgraderTest {
         byte[] before = Files.readAllBytes(tempDir.resolve("both.mv.db"));
 
         assertEquals(H2DatabaseUpgrader.UpgradeOutcome.NO_UPGRADE_NEEDED,
-                H2DatabaseUpgrader.upgradeIfNeeded(tempDir, "both"));
+                H2DatabaseUpgrader.upgradeIfNeeded(tempDir, tempDir.resolve("both.mv.db")));
 
         assertArrayEquals(before, Files.readAllBytes(tempDir.resolve("both.mv.db")));
         try (Connection conn = openLowercase("both")) {
-            assertEquals(1L, count(conn, "AUTH"));
+            assertEquals(1L, H2TableRef.VELOAUTH_ACCOUNTS.countRows(conn));
         }
         assertFalse(Files.exists(tempDir.resolve("both.mv.db.legacy-uppercase.bak")));
     }
@@ -387,7 +372,7 @@ class H2DatabaseUpgraderTest {
         byte[] before = Files.readAllBytes(dbFile);
 
         try (FileChannel channel = FileChannel.open(dbFile, StandardOpenOption.READ, StandardOpenOption.WRITE);
-             FileLock ignored = channel.lock()) {
+             FileLock _ = channel.lock()) {
             SQLException ex = assertThrows(SQLException.class, () ->
                     H2DatabaseUpgrader.upgradeIfNeeded(dbFile, _ -> {
                         throw new AssertionError("Driver loader must not run while the database is in use");
@@ -402,7 +387,7 @@ class H2DatabaseUpgraderTest {
     void upgradeIfNeeded_refusesDatabaseOpenedByAnotherProcess() throws Exception {
         Path dbFile = writeSyntheticMvStoreHeader(
                 tempDir.resolve("other.mv.db"), "H:2,block:1,format:2,version:2", null);
-        Process holder = new ProcessBuilder(
+        Process holder = new ProcessBuilder( // nosemgrep - starts this test class with a temporary file
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "-cp", System.getProperty("java.class.path"), LockHolder.class.getName(), dbFile.toString())
                 .redirectError(ProcessBuilder.Redirect.DISCARD)
@@ -427,10 +412,11 @@ class H2DatabaseUpgraderTest {
         public static void main(String[] args) throws Exception {
             try (FileChannel channel = FileChannel.open(
                     Path.of(args[0]), StandardOpenOption.READ, StandardOpenOption.WRITE);
-                 FileLock ignored = channel.lock()) {
+                 FileLock _ = channel.lock()) {
                 System.out.print('L');
                 System.out.flush();
-                Thread.sleep(60_000L);
+                // Keeps the lock until the test ends this process or goes away itself.
+                System.in.transferTo(OutputStream.nullOutputStream());
             }
         }
     }
@@ -487,7 +473,7 @@ class H2DatabaseUpgraderTest {
         }
 
         assertEquals(H2DatabaseUpgrader.UpgradeOutcome.UPGRADED_FROM_UPPERCASE_SCHEMA,
-                H2DatabaseUpgrader.upgradeIfNeeded(tempDir, "bad-date"));
+                H2DatabaseUpgrader.upgradeIfNeeded(tempDir, tempDir.resolve("bad-date.mv.db")));
 
         try (Connection conn = openLowercase("bad-date");
              Statement stmt = conn.createStatement();
@@ -512,14 +498,6 @@ class H2DatabaseUpgraderTest {
             if (withAccount) {
                 stmt.execute("INSERT INTO `AUTH` VALUES ('current', 'Current')");
             }
-        }
-    }
-
-    private static long count(Connection conn, String table) throws SQLException {
-        try (Statement stmt = conn.createStatement();
-             ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM `" + table + "`")) {
-            assertTrue(rs.next());
-            return rs.getLong(1);
         }
     }
 

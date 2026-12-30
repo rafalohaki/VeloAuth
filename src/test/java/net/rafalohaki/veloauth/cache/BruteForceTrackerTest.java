@@ -2,10 +2,10 @@ package net.rafalohaki.veloauth.cache;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import net.rafalohaki.veloauth.i18n.Messages;
+import net.rafalohaki.veloauth.testsupport.PrivateMembers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -68,13 +68,10 @@ class BruteForceTrackerTest {
      * eviction — it operates on the local reference), so the assertion no longer applies.
      */
 
-    @SuppressWarnings("unchecked")
     private static Cache<InetAddress, BruteForceTracker.BruteForceEntry> getEntries(
             BruteForceTracker tracker
     ) throws Exception {
-        Field field = BruteForceTracker.class.getDeclaredField("bruteForceAttempts");
-        field.setAccessible(true);
-        return (Cache<InetAddress, BruteForceTracker.BruteForceEntry>) field.get(tracker);
+        return PrivateMembers.read(BruteForceTracker.class, tracker, "bruteForceAttempts");
     }
 
     private static final class BlockingIncrementEntry extends BruteForceTracker.BruteForceEntry {
