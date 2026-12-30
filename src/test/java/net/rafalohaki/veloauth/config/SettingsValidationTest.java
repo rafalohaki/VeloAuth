@@ -1058,7 +1058,7 @@ class SettingsValidationTest {
                 database:
                   storage-type: H2
                   user: separate-user
-                  password: "separate-secret"
+                  password: separate-secret
                   connection-url: "postgresql://db.example.com:5433/accounts"
                 """;
 

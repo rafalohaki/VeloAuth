@@ -91,8 +91,7 @@ final class SettingsLoader {
         for (List<String> path : TEXT_SETTINGS) {
             Map<String, Object> section = parentSection(config, path);
             Object value = section.get(path.getLast());
-            if (value == null || value instanceof String
-                    || value instanceof Map || value instanceof List) {
+            if (!isConvertedScalar(value)) {
                 continue;
             }
             if (lines == null) {
@@ -103,6 +102,11 @@ final class SettingsLoader {
                 section.put(path.getLast(), text);
             }
         }
+    }
+
+    private static boolean isConvertedScalar(Object value) {
+        return value != null && !(value instanceof String)
+                && !(value instanceof Map) && !(value instanceof List);
     }
 
     @SuppressWarnings("unchecked")

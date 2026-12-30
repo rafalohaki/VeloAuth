@@ -57,7 +57,8 @@ final class ExclusiveDatabaseFile implements AutoCloseable {
                     fileName.substring(0, fileName.length() - MV_DB_SUFFIX.length()) + LOCK_DB_SUFFIX);
             if (Files.exists(lockFile)) {
                 throw new SQLException("Refusing to upgrade H2 database " + file + " while lock file "
-                        + lockFile + " exists. Stop any other proxy using this database first.");
+                        + lockFile + " exists. Stop any other proxy using this database first. "
+                        + "If none is running, the file was left by a crash: delete it and start again.");
             }
         }
         FileChannel channel = null;
