@@ -423,7 +423,7 @@ class PremiumResolverServiceTest {
     void shouldHandleSpecialCharacters() {
         // Given: Username with underscores (valid in Minecraft)
         String validUsername = "Test_Player_123";
-        when(dao.findByNickname(anyString())).thenReturn(Optional.empty());
+        service = serviceWithOfflineMojang(validUsername);
 
         // When: Resolving
         PremiumResolution result = service.resolve(validUsername);
@@ -443,16 +443,13 @@ class PremiumResolverServiceTest {
     void shouldRespectCacheTTL() {
         // Given: Cached entry
         String username = "CachedPlayer";
-        
+        service = serviceWithOfflineMojang(username);
+
         // First call - cache miss
-        when(dao.findByNickname(username)).thenReturn(Optional.empty());
-        
         PremiumResolution firstCall = service.resolve(username);
         assertNotNull(firstCall);
 
         // Second call immediately - should hit memory cache (no DB call)
-        when(dao.findByNickname(username)).thenReturn(Optional.empty());
-        
         PremiumResolution secondCall = service.resolve(username);
         assertNotNull(secondCall);
 
@@ -461,31 +458,34 @@ class PremiumResolverServiceTest {
     }
 
     @Test
-    void shouldSavePremiumToDatabase() {
-        // Given: Premium resolution that should be cached
+    void shouldCheckDatabaseCacheBeforeAskingResolvers() {
         String username = "PremiumPlayer";
-        
-        when(dao.findByNickname(username)).thenReturn(Optional.empty());
-        when(dao.saveOrUpdate(any(UUID.class), anyString())).thenReturn(true);
+        UUID premiumUuid = UUID.randomUUID();
+        service = serviceWith(List.of(mockResolver("mojang",
+                PremiumResolution.premium(premiumUuid, username, "mojang"))));
 
-        // When: Resolving premium player (in real scenario, resolver would return premium)
-        service.resolve(username);
+        PremiumResolution result = service.resolve(username);
 
-        // Then: Should attempt to find in cache
+        assertEquals(premiumUuid, result.uuid());
         verify(dao, times(1)).findByNickname(username);
-        
-        // Note: saveOrUpdate would be called if resolver returned premium
-        // This test verifies the flow, actual premium detection depends on API
+        verify(dao, never()).saveOrUpdate(any(UUID.class), anyString());
     }
 
     @Test
     void shouldHandleConcurrentRequests() {
         // Given: Same username from multiple threads
         String username = "ConcurrentTest";
-        when(dao.findByNickname(anyString())).thenReturn(Optional.empty());
+        Thread[] threads = new Thread[10];
+        service = serviceWithOfflineMojang(username);
+        // Hold every thread at the database lookup so none can find an already cached answer.
+        CountDownLatch allLookingUp = new CountDownLatch(threads.length);
+        when(dao.findByNickname(username)).thenAnswer(_ -> {
+            allLookingUp.countDown();
+            assertTrue(allLookingUp.await(10, TimeUnit.SECONDS));
+            return Optional.empty();
+        });
 
         // When: Multiple concurrent resolutions
-        Thread[] threads = new Thread[10];
         for (int i = 0; i < threads.length; i++) {
             threads[i] = new Thread(() -> {
                 PremiumResolution result = service.resolve(username);
@@ -516,6 +516,12 @@ class PremiumResolverServiceTest {
         when(r.id()).thenReturn(id);
         when(r.resolve(anyString())).thenReturn(result);
         return r;
+    }
+
+    /** The default service asks the real Mojang API, whose answer a test cannot rely on. */
+    private PremiumResolverService serviceWithOfflineMojang(String username) {
+        return serviceWith(List.of(mockResolver("mojang",
+                PremiumResolution.offline(username, "mojang", "not found"))));
     }
 
     private PremiumResolverService serviceWith(List<PremiumResolver> resolvers) {
