@@ -51,3 +51,19 @@ database:
     `d623cdc0f61d218cf549a8d09f1c391ff91096116b22e2475475fce4fbe72bd0`
   - LimboAuth v1 (format 1): `h2-1.4.200.jar` — SHA-256
     `3ad9ac4b6aae9cd9d3ac1c447465e1ed06019b851b893dd6a8d76ddb6d85bca6`
+
+Stop LimboAuth and every other proxy that uses the file before starting VeloAuth. VeloAuth refuses to
+convert a database that is still open, and leaves it unchanged.
+
+### Accounts missing after an earlier VeloAuth version
+
+VeloAuth 1.6.5 could open an uppercase LimboAuth database and create its own empty account table next
+to the original one, so every player looked unregistered. What happens on the next start depends on
+that new table:
+
+- **No accounts in it yet**: the original accounts are converted automatically. Other VeloAuth data,
+  such as the audit log, is kept.
+- **Players already registered in it**: VeloAuth changes nothing, keeps using the current accounts,
+  and logs a warning with both account counts. To go back to the LimboAuth accounts, stop the proxy,
+  move `<database>.mv.db` somewhere safe, copy the original LimboAuth file in its place, and start
+  again. Accounts registered in the meantime are not carried over.

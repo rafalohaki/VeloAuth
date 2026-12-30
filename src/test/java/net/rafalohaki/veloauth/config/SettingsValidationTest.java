@@ -1725,19 +1725,21 @@ class SettingsValidationTest {
     }
 
     @Test
-    void databaseMaxLifetime_negativeRejectedAndLargeLongAccepted() {
+    void databaseMaxLifetime_negativeFromOlderConfigAndLargeLongAccepted() {
         Path configFile = tempDir.resolve("config.yml");
         writeConfigFile(configFile, """
                 database:
                   max-lifetime-millis: -1
                 """);
-        assertFalse(settings.load(), "Negative database.max-lifetime-millis must fail validation");
+        assertTrue(settings.load(), "A negative value accepted by older releases must not stop the proxy after an update");
 
         writeConfigFile(configFile, """
                 database:
                   max-lifetime-millis: 3000000000
                 """);
-        assertTrue(settings.load(), "database.max-lifetime-millis above Integer.MAX_VALUE must load cleanly");
-        assertEquals(3_000_000_000L, settings.getDatabaseMaxLifetimeMillis());
+        // Database settings apply after a restart, so load them into a fresh instance.
+        Settings restarted = new Settings(tempDir);
+        assertTrue(restarted.load(), "database.max-lifetime-millis above Integer.MAX_VALUE must load cleanly");
+        assertEquals(3_000_000_000L, restarted.getDatabaseMaxLifetimeMillis());
     }
 }

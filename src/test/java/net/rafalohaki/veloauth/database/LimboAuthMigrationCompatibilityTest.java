@@ -198,4 +198,29 @@ class LimboAuthMigrationCompatibilityTest {
             stmt.execute("INSERT INTO \"auth\" (\"lowercasenickname\", \"hash\") VALUES ('premuser', NULL)");
         }
     }
+
+    @Test
+    void authHashConstraintMigration_sqliteRebuildKeepsCustomIndexesAndTriggers() throws Exception {
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + tempDir.resolve("custom.db"));
+             Statement stmt = conn.createStatement()) {
+            stmt.execute("CREATE TABLE AUTH (LOWERCASENICKNAME VARCHAR(255) PRIMARY KEY, "
+                    + "HASH VARCHAR(255) NOT NULL, IP VARCHAR(255))");
+            stmt.execute("CREATE INDEX owner_ip_idx ON AUTH (IP)");
+            stmt.execute("CREATE TRIGGER owner_trigger AFTER INSERT ON AUTH BEGIN "
+                    + "UPDATE AUTH SET IP = 'set' WHERE LOWERCASENICKNAME = NEW.LOWERCASENICKNAME; END");
+
+            assertTrue(AuthHashConstraintMigration.relaxHashNotNullIfNeeded(
+                    conn, DatabaseType.SQLITE,
+                    org.slf4j.LoggerFactory.getLogger(LimboAuthMigrationCompatibilityTest.class),
+                    org.slf4j.MarkerFactory.getMarker("DATABASE")));
+
+            stmt.execute("INSERT INTO AUTH VALUES ('premium', NULL, NULL)");
+            try (var rs = stmt.executeQuery("SELECT IP, (SELECT COUNT(*) FROM sqlite_master "
+                    + "WHERE name = 'owner_ip_idx') FROM AUTH")) {
+                assertTrue(rs.next());
+                assertEquals("set", rs.getString(1));
+                assertEquals(1, rs.getInt(2));
+            }
+        }
+    }
 }

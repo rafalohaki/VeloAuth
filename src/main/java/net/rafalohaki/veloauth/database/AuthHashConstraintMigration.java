@@ -142,8 +142,25 @@ final class AuthHashConstraintMigration {
             throw new SQLException("SQLite AUTH rebuild row count mismatch: expected "
                     + expectedRows + ", copied " + copiedRows);
         }
+        List<String> dependentObjects = readSqliteIndexesAndTriggers(connection);
         executeStatement(connection, "DROP TABLE `AUTH`");
         executeStatement(connection, "ALTER TABLE `" + SQLITE_TEMP_TABLE + "` RENAME TO `AUTH`");
+        for (String createSql : dependentObjects) {
+            executeStatement(connection, createSql);
+        }
+    }
+
+    /** Dropping a SQLite table also drops its indexes and triggers, including ones added by the server owner. */
+    private static List<String> readSqliteIndexesAndTriggers(Connection connection) throws SQLException {
+        List<String> statements = new ArrayList<>();
+        try (Statement stmt = connection.createStatement();
+             ResultSet rs = stmt.executeQuery("SELECT sql FROM sqlite_master "
+                     + "WHERE type IN ('index', 'trigger') AND UPPER(tbl_name) = 'AUTH' AND sql IS NOT NULL")) {
+            while (rs.next()) {
+                statements.add(rs.getString(1));
+            }
+        }
+        return statements;
     }
 
     private static List<SqliteColumn> readSqliteColumns(Connection connection) throws SQLException {

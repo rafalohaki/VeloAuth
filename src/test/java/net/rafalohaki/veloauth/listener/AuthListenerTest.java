@@ -16,6 +16,7 @@ import com.velocitypowered.api.event.player.ServerConnectedEvent;
 import com.velocitypowered.api.event.player.ServerPreConnectEvent;
 import com.velocitypowered.api.proxy.InboundConnection;
 import com.velocitypowered.api.proxy.Player;
+import com.velocitypowered.api.proxy.crypto.IdentifiedKey;
 import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
 import com.velocitypowered.api.proxy.server.ServerInfo;
@@ -1326,6 +1327,22 @@ class AuthListenerTest {
         PlayerChatEvent onlineEvent = new PlayerChatEvent(online, "hello premium");
         authListener.onPlayerChat(onlineEvent);
         assertTrue(onlineEvent.getResult().isAllowed());
+    }
+
+    @Test
+    void onPlayerChat_signedLegacyClientIsDisconnectedWithLoginMessage() {
+        Player player = createTestPlayer("SignedChatter", false, "127.0.0.4");
+        activateConnection(player);
+        IdentifiedKey key = mock(IdentifiedKey.class);
+        when(key.getKeyRevision()).thenReturn(IdentifiedKey.Revision.LINKED_V2);
+        when(player.getIdentifiedKey()).thenReturn(key);
+        PlayerChatEvent event = new PlayerChatEvent(player, "secretPasswordWithoutSlash");
+
+        authListener.onPlayerChat(event);
+
+        assertFalse(event.getResult().isAllowed());
+        verify(player).disconnect(argThat((Component c) ->
+                PLAIN_TEXT.serialize(c).contains(messages.get("auth.must_login"))));
     }
 
     @Test

@@ -8,10 +8,14 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.OptionalInt;
@@ -336,6 +340,166 @@ class H2DatabaseUpgraderTest {
             assertEquals(0L, player.getLoginDate(), "Blank string LOGINDATE must convert cleanly to null/0");
         } finally {
             manager.shutdown();
+        }
+    }
+
+    @Test
+    void upgradeIfNeeded_emptyLowercaseTableFromOlderRelease_recoversAccountsAndKeepsOtherTables() throws Exception {
+        createUppercaseLimboAuthH2(tempDir.resolve("mixed"), CRACKED_UUID, CRACKED_UUID);
+        createLowercaseTables("mixed", false);
+
+        assertEquals(H2DatabaseUpgrader.UpgradeOutcome.UPGRADED_FROM_UPPERCASE_SCHEMA,
+                H2DatabaseUpgrader.upgradeIfNeeded(tempDir, "mixed"));
+
+        try (Connection conn = openLowercase("mixed")) {
+            assertEquals(3L, count(conn, "AUTH"));
+            assertEquals(1L, count(conn, "AUDIT_LOG"), "Other VeloAuth tables must survive the upgrade");
+        }
+        assertTrue(Files.isRegularFile(tempDir.resolve("mixed.mv.db.legacy-uppercase.bak")));
+        assertEquals(H2DatabaseUpgrader.UpgradeOutcome.NO_UPGRADE_NEEDED,
+                H2DatabaseUpgrader.upgradeIfNeeded(tempDir, "mixed"));
+        assertNoWorkFiles();
+    }
+
+    @Test
+    void upgradeIfNeeded_accountsInBothTables_keepsActiveAccountsAndStillStarts() throws Exception {
+        createUppercaseLimboAuthH2(tempDir.resolve("both"), CRACKED_UUID, CRACKED_UUID);
+        createLowercaseTables("both", true);
+        byte[] before = Files.readAllBytes(tempDir.resolve("both.mv.db"));
+
+        assertEquals(H2DatabaseUpgrader.UpgradeOutcome.NO_UPGRADE_NEEDED,
+                H2DatabaseUpgrader.upgradeIfNeeded(tempDir, "both"));
+
+        assertArrayEquals(before, Files.readAllBytes(tempDir.resolve("both.mv.db")));
+        try (Connection conn = openLowercase("both")) {
+            assertEquals(1L, count(conn, "AUTH"));
+        }
+        assertFalse(Files.exists(tempDir.resolve("both.mv.db.legacy-uppercase.bak")));
+    }
+
+    @Test
+    void upgradeIfNeeded_refusesDatabaseThatIsStillOpen() throws Exception {
+        Path dbFile = writeSyntheticMvStoreHeader(
+                tempDir.resolve("busy.mv.db"), "H:2,block:1,format:2,version:2", null);
+        byte[] before = Files.readAllBytes(dbFile);
+
+        try (FileChannel channel = FileChannel.open(dbFile, StandardOpenOption.READ, StandardOpenOption.WRITE);
+             FileLock ignored = channel.lock()) {
+            SQLException ex = assertThrows(SQLException.class, () ->
+                    H2DatabaseUpgrader.upgradeIfNeeded(dbFile, _ -> {
+                        throw new AssertionError("Driver loader must not run while the database is in use");
+                    }));
+            assertTrue(ex.getMessage().contains("in use"), ex.getMessage());
+        }
+        assertArrayEquals(before, Files.readAllBytes(dbFile));
+        assertNoWorkFiles();
+    }
+
+    @Test
+    void upgradeIfNeeded_refusesDatabaseOpenedByAnotherProcess() throws Exception {
+        Path dbFile = writeSyntheticMvStoreHeader(
+                tempDir.resolve("other.mv.db"), "H:2,block:1,format:2,version:2", null);
+        Process holder = new ProcessBuilder(
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-cp", System.getProperty("java.class.path"), LockHolder.class.getName(), dbFile.toString())
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start();
+        try {
+            assertEquals('L', holder.getInputStream().read(), "Helper process must report the lock");
+            SQLException ex = assertThrows(SQLException.class, () ->
+                    H2DatabaseUpgrader.upgradeIfNeeded(dbFile, _ -> {
+                        throw new AssertionError("Driver loader must not run while the database is in use");
+                    }));
+            assertTrue(ex.getMessage().contains("in use"), ex.getMessage());
+        } finally {
+            holder.destroyForcibly().waitFor();
+        }
+    }
+
+    /** Stands in for a second proxy: holds the exclusive lock H2 takes on an open database. */
+    static final class LockHolder {
+        private LockHolder() {
+        }
+
+        public static void main(String[] args) throws Exception {
+            try (FileChannel channel = FileChannel.open(
+                    Path.of(args[0]), StandardOpenOption.READ, StandardOpenOption.WRITE);
+                 FileLock ignored = channel.lock()) {
+                System.out.print('L');
+                System.out.flush();
+                Thread.sleep(60_000L);
+            }
+        }
+    }
+
+    @Test
+    void replaceWith_failedSwapLeavesOriginalInPlaceWithoutBackup() throws Exception {
+        Path dbFile = Files.writeString(tempDir.resolve("swap.mv.db"), "original");
+        Path replacement = Files.writeString(tempDir.resolve("replacement"), "upgraded");
+
+        try (ExclusiveDatabaseFile source = ExclusiveDatabaseFile.lock(dbFile)) {
+            assertThrows(IOException.class, () -> source.replaceWith(tempDir.resolve("missing"), ".bak"));
+            assertEquals("original", Files.readString(dbFile));
+            assertFalse(Files.exists(tempDir.resolve("swap.mv.db.bak")));
+        }
+        try (ExclusiveDatabaseFile source = ExclusiveDatabaseFile.lock(dbFile)) {
+            Path backup = source.replaceWith(replacement, ".bak");
+            assertEquals("original", Files.readString(backup));
+            assertEquals("upgraded", Files.readString(dbFile));
+        }
+    }
+
+    @Test
+    void upgradeFromUppercaseSchema_nonNumericDateDoesNotBlockOtherAccounts() throws Exception {
+        String url = "jdbc:h2:file:" + tempDir.resolve("bad-date").toAbsolutePath().normalize();
+        try (Connection conn = org.h2.Driver.load().connect(url, new Properties());
+             Statement stmt = conn.createStatement()) {
+            stmt.execute("CREATE TABLE AUTH (NICKNAME VARCHAR(255), LOWERCASENICKNAME VARCHAR(255) PRIMARY KEY, "
+                    + "HASH VARCHAR(255), REGDATE VARCHAR(32))");
+            stmt.execute("INSERT INTO AUTH VALUES ('Bad', 'bad', 'h', 'abc'), ('Good', 'good', 'h', '1700000000000')");
+        }
+
+        assertEquals(H2DatabaseUpgrader.UpgradeOutcome.UPGRADED_FROM_UPPERCASE_SCHEMA,
+                H2DatabaseUpgrader.upgradeIfNeeded(tempDir, "bad-date"));
+
+        try (Connection conn = openLowercase("bad-date");
+             Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery("SELECT `REGDATE` FROM `AUTH` ORDER BY `LOWERCASENICKNAME`")) {
+            assertTrue(rs.next());
+            assertNull(rs.getObject(1));
+            assertTrue(rs.next());
+            assertEquals(1_700_000_000_000L, rs.getLong(1));
+        }
+    }
+
+    private Connection openLowercase(String name) throws SQLException {
+        return org.h2.Driver.load().connect("jdbc:h2:file:" + tempDir.resolve(name).toAbsolutePath().normalize()
+                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE", new Properties());
+    }
+
+    private void createLowercaseTables(String name, boolean withAccount) throws SQLException {
+        try (Connection conn = openLowercase(name); Statement stmt = conn.createStatement()) {
+            stmt.execute("CREATE TABLE `AUTH` (`LOWERCASENICKNAME` VARCHAR(255) PRIMARY KEY, `NICKNAME` VARCHAR(255))");
+            stmt.execute("CREATE TABLE `AUDIT_LOG` (`ID` BIGINT AUTO_INCREMENT PRIMARY KEY, `EVENT` VARCHAR(255))");
+            stmt.execute("INSERT INTO `AUDIT_LOG` (`EVENT`) VALUES ('it''s \\ kept')");
+            if (withAccount) {
+                stmt.execute("INSERT INTO `AUTH` VALUES ('current', 'Current')");
+            }
+        }
+    }
+
+    private static long count(Connection conn, String table) throws SQLException {
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM `" + table + "`")) {
+            assertTrue(rs.next());
+            return rs.getLong(1);
+        }
+    }
+
+    private void assertNoWorkFiles() throws IOException {
+        try (var files = Files.list(tempDir)) {
+            assertTrue(files.noneMatch(file -> file.getFileName().toString().startsWith(".veloauth-h2-")),
+                    "Temporary copies of the account database must be removed");
         }
     }
 }

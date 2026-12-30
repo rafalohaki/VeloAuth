@@ -15,7 +15,9 @@ All notable user-visible changes to VeloAuth are documented in this file.
 
 - Block proxy chat for unauthenticated players (`PlayerChatEvent`) so mistyped passwords without a
   leading slash cannot leak, and hide non-authentication commands from client tab-completion
-  (`PlayerAvailableCommandsEvent`) until authorization completes.
+  (`PlayerAvailableCommandsEvent`) until authorization completes. Minecraft 1.19.1 and 1.19.2
+  clients that sign chat are disconnected with the login message, because Velocity cannot block
+  signed messages.
 - Switch the `GameProfileRequestEvent` to `LoginEvent` premium profile binding hand-off to a
   fail-closed allowlist (`verifiedProfileBindings`) so unexpected reconciliation failures always
   deny login.
@@ -41,9 +43,14 @@ All notable user-visible changes to VeloAuth are documented in this file.
   creates a `.bak` backup, converts data in place to H2 2.6.x with row-count verification and
   rollback on failure, and relaxes legacy `AUTH.HASH NOT NULL` constraints across H2, SQLite,
   MySQL/MariaDB, and PostgreSQL (see `docs/migration-limboauth.md`).
+- Recover LimboAuth accounts hidden by an empty table that VeloAuth 1.6.5 created in the same H2
+  file. If both tables contain accounts, VeloAuth keeps the current ones and logs a warning.
+- Refuse to convert an H2 database that another proxy still has open, and replace the file in one
+  step so an interrupted upgrade cannot leave the server without its database.
+- Keep custom indexes and triggers when relaxing `AUTH.HASH` in SQLite databases.
 - Restore JDBC `autoCommit` state in `finally` inside `JdbcAuthDao.insertPlayerIfAbsent`, normalize
   leading `?`/`&` in `database.connection-parameters`, widen `database.max-lifetime-millis` from
-  `int` to `long` to prevent overflow truncation, and validate `>= 0`.
+  `int` to `long` to prevent overflow truncation, and warn about negative values.
 - Quote regex replacements in `ReportRedactor` so `$` and `\` in Windows paths, BCrypt hashes, or
   MOTD text never crash `/vauth report`, and cap tail reads in `LogReader` with `readNBytes`.
 - Handle `null` database UUID rows gracefully in `/unregister` and `/vauth cache-reset`, normalize

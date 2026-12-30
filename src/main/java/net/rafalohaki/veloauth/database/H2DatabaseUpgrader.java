@@ -8,10 +8,8 @@ import org.slf4j.MarkerFactory;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.sql.Connection;
 import java.sql.Driver;
 import java.sql.PreparedStatement;
@@ -32,6 +30,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
@@ -50,10 +49,10 @@ import java.util.regex.Pattern;
  *       which would otherwise appear empty under VeloAuth's lowercase mode.</li>
  * </ul>
  *
- * <p>Upgrades always operate on an isolated copy of the source file, verify the migrated
- * MVStore format and exact {@code AUTH} row count, preserve the original file as a
- * non-clobbering {@code .bak} backup, and swap the upgraded file into place with automatic
- * rollback on failure.
+ * <p>Upgrades refuse to touch a database that is still in use, operate on an isolated copy of
+ * the source file, verify the migrated MVStore format and exact {@code AUTH} row count, preserve
+ * the original file as a non-clobbering {@code .bak} backup, and put the upgraded file in place
+ * with one atomic rename.
  */
 final class H2DatabaseUpgrader {
 
@@ -66,7 +65,9 @@ final class H2DatabaseUpgrader {
     private static final int COPY_BATCH_SIZE = 500;
     private static final Pattern SAFE_IDENTIFIER = Pattern.compile("[A-Za-z0-9_]+");
     private static final String MV_DB_SUFFIX = ".mv.db";
-    private static final String LOCK_DB_SUFFIX = ".lock.db";
+    private static final String LOWERCASE_VIEW = ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;IFEXISTS=TRUE";
+    private static final String UPPERCASE_VIEW = ";IFEXISTS=TRUE";
+    private static final String READ_ONLY = ";ACCESS_MODE_DATA=r;TRACE_LEVEL_FILE=0";
     private static final ConcurrentHashMap<Path, ReentrantLock> FILE_LOCKS = new ConcurrentHashMap<>();
 
     /** Functional seam allowing unit tests to supply a driver without network downloads. */
@@ -191,7 +192,6 @@ final class H2DatabaseUpgrader {
 
     private static UpgradeOutcome upgradeLegacyMvStoreFormat(
             Path dbFile, int format, LegacyDriverLoader legacyDriverLoader) throws SQLException {
-        ensureNotLockedByAnotherProcess(dbFile);
         H2LegacyDriverProvider.LegacyH2Format legacyFormat =
                 H2LegacyDriverProvider.LegacyH2Format.fromFormatVersion(format);
         if (legacyFormat == null) {
@@ -200,9 +200,10 @@ final class H2DatabaseUpgrader {
         logger.info(DB_MARKER,
                 "Detected legacy H2 MVStore format {} database at {}; starting automatic upgrade to format {}",
                 format, dbFile, CURRENT_MVSTORE_FORMAT);
-        try (H2LegacyDriverProvider.IsolatedDriver isolated = legacyDriverLoader.load(legacyFormat)) {
+        try (ExclusiveDatabaseFile source = ExclusiveDatabaseFile.lock(dbFile);
+             H2LegacyDriverProvider.IsolatedDriver isolated = legacyDriverLoader.load(legacyFormat)) {
             Path backup = migrateWithDriver(
-                    dbFile, isolated.driver(), ".legacy-format" + format + ".bak");
+                    source, isolated.driver(), ".legacy-format" + format + ".bak", false);
             logger.info(DB_MARKER,
                     "Upgraded H2 database {} from MVStore format {} to format {} (backup saved at {})",
                     dbFile.getFileName(), format, CURRENT_MVSTORE_FORMAT, backup.getFileName());
@@ -214,90 +215,149 @@ final class H2DatabaseUpgrader {
         }
     }
 
+    /**
+     * H2 shows either the uppercase or the lowercase schema of a file depending on
+     * {@code DATABASE_TO_LOWER}, never both. A file opened by an older VeloAuth release can
+     * therefore hold an empty lowercase {@code auth} table next to an uppercase {@code AUTH}
+     * table that still has every account, so both views have to be checked.
+     */
     private static UpgradeOutcome upgradeUppercaseFormat3IfNeeded(Path dbFile) throws SQLException {
-        if (hasLowercaseVeloAuthTable(dbFile)) {
+        OptionalLong lowercaseRows;
+        OptionalLong uppercaseRows;
+        try {
+            uppercaseRows = countAuthRows(dbFile, UPPERCASE_VIEW, "PUBLIC", "AUTH");
+            if (uppercaseRows.orElse(0L) == 0L) {
+                return UpgradeOutcome.NO_UPGRADE_NEEDED;
+            }
+            lowercaseRows = countAuthRows(dbFile, LOWERCASE_VIEW, "public", "auth");
+        } catch (SQLException e) {
+            logger.warn(DB_MARKER, "Could not check H2 database {} for a legacy uppercase AUTH table: {}",
+                    dbFile.getFileName(), e.getMessage());
             return UpgradeOutcome.NO_UPGRADE_NEEDED;
         }
-        if (!hasUppercaseAuthTableInTempCopy(dbFile)) {
+        if (lowercaseRows.orElse(0L) > 0L) {
+            logger.warn(DB_MARKER,
+                    "H2 database {} contains two account tables: VeloAuth keeps using its own table with {} "
+                            + "account(s), and an older uppercase AUTH table with {} account(s) is ignored. "
+                            + "Nothing was changed. See docs/migration-limboauth.md to restore the older accounts.",
+                    dbFile, lowercaseRows.getAsLong(), uppercaseRows.getAsLong());
             return UpgradeOutcome.NO_UPGRADE_NEEDED;
         }
-        ensureNotLockedByAnotherProcess(dbFile);
         logger.info(DB_MARKER,
                 "Detected H2 format 3 database with uppercase PUBLIC.AUTH schema at {}; "
                         + "converting to VeloAuth lowercase schema to preserve all accounts",
                 dbFile);
-        Path backup = migrateWithDriver(dbFile, org.h2.Driver.load(), ".legacy-uppercase.bak");
-        logger.info(DB_MARKER,
-                "Converted uppercase H2 database {} to VeloAuth schema (backup saved at {})",
-                dbFile.getFileName(), backup.getFileName());
-        return UpgradeOutcome.UPGRADED_FROM_UPPERCASE_SCHEMA;
-    }
-
-    private static boolean hasLowercaseVeloAuthTable(Path dbFile) {
-        String basePath = stripMvDbSuffix(dbFile);
-        String url = "jdbc:h2:file:" + basePath + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;IFEXISTS=TRUE";
-        try (Connection conn = org.h2.Driver.load().connect(url, new Properties())) {
-            return conn != null && tableExistsExact(conn, "public", "auth");
-        } catch (SQLException e) {
-            logger.debug(DB_MARKER, "Fast-path VeloAuth schema probe skipped for {}: {}",
-                    dbFile.getFileName(), e.getMessage());
-            return false;
+        try (ExclusiveDatabaseFile source = ExclusiveDatabaseFile.lock(dbFile)) {
+            Path backup = migrateWithDriver(
+                    source, org.h2.Driver.load(), ".legacy-uppercase.bak", lowercaseRows.isPresent());
+            logger.info(DB_MARKER,
+                    "Converted uppercase H2 database {} to VeloAuth schema (backup saved at {})",
+                    dbFile.getFileName(), backup.getFileName());
+            return UpgradeOutcome.UPGRADED_FROM_UPPERCASE_SCHEMA;
+        } catch (IOException e) {
+            throw new SQLException("Failed to release H2 database " + dbFile + ": " + e.getMessage(), e);
         }
     }
 
-    private static boolean hasUppercaseAuthTableInTempCopy(Path dbFile) {
+    private static OptionalLong countAuthRows(Path dbFile, String view, String schema, String table)
+            throws SQLException {
+        try {
+            return queryAuthRows(dbFile, view + READ_ONLY, schema, table);
+        } catch (SQLException e) {
+            logger.debug(DB_MARKER, "Read-only schema probe of {} failed, retrying on a copy: {}",
+                    dbFile.getFileName(), e.getMessage());
+        }
+        // A database that was not closed cleanly may need recovery, which requires write access.
         Path workDir = null;
         try {
             workDir = Files.createTempDirectory(dbFile.getParent(), ".veloauth-h2-probe-");
             Path probeFile = workDir.resolve("probe" + MV_DB_SUFFIX);
-            Files.copy(dbFile, probeFile, StandardCopyOption.REPLACE_EXISTING);
-            String probeUrl = "jdbc:h2:file:" + stripMvDbSuffix(probeFile) + ";IFEXISTS=TRUE";
-            try (Connection conn = org.h2.Driver.load().connect(probeUrl, new Properties())) {
-                return conn != null && tableExistsExact(conn, "PUBLIC", "AUTH");
-            }
-        } catch (IOException | SQLException e) {
-            logger.debug(DB_MARKER, "Uppercase schema probe inconclusive for {}: {}",
-                    dbFile.getFileName(), e.getMessage());
-            return false;
+            Files.copy(dbFile, probeFile);
+            return queryAuthRows(probeFile, view, schema, table);
+        } catch (IOException e) {
+            throw new SQLException("Failed to copy H2 database for schema probe: " + e.getMessage(), e);
         } finally {
             deleteDirectoryQuietly(workDir);
         }
     }
 
-    private static Path migrateWithDriver(Path dbFile, Driver sourceDriver, String backupSuffix)
+    private static OptionalLong queryAuthRows(Path dbFile, String options, String schema, String table)
             throws SQLException {
-        Path parent = dbFile.getParent();
+        try (Connection conn = openBundled(dbFile, options)) {
+            return tableExistsExact(conn, schema, table)
+                    ? OptionalLong.of(countRows(conn, new TableRef(schema, table)))
+                    : OptionalLong.empty();
+        }
+    }
+
+    private static Connection openBundled(Path dbFile, String options) throws SQLException {
+        Connection conn = org.h2.Driver.load().connect(
+                "jdbc:h2:file:" + stripMvDbSuffix(dbFile) + options, new Properties());
+        if (conn == null) {
+            throw new SQLException("Bundled H2 driver refused JDBC URL for " + dbFile);
+        }
+        return conn;
+    }
+
+    @SuppressWarnings("java:S2077") // TableRef holds constants or identifiers validated against [A-Za-z0-9_]+
+    private static long countRows(Connection conn, TableRef table) throws SQLException {
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM " + table.quoted())) {
+            return rs.next() ? rs.getLong(1) : 0L;
+        }
+    }
+
+    private static Path migrateWithDriver(
+            ExclusiveDatabaseFile source, Driver sourceDriver, String backupSuffix, boolean keepVeloAuthTables)
+            throws SQLException {
         Path workDir = null;
         try {
-            workDir = Files.createTempDirectory(parent, ".veloauth-h2-upgrade-");
+            workDir = Files.createTempDirectory(source.file().getParent(), ".veloauth-h2-upgrade-");
             Path sourceCopy = workDir.resolve("source" + MV_DB_SUFFIX);
             Path stagingFile = workDir.resolve("staging" + MV_DB_SUFFIX);
-            Files.copy(dbFile, sourceCopy, StandardCopyOption.REPLACE_EXISTING);
+            source.copyTo(sourceCopy);
 
+            if (keepVeloAuthTables) {
+                copyVeloAuthTables(sourceCopy, stagingFile, workDir.resolve("tables.sql"));
+            }
             long copiedRows = exportSourceToStaging(sourceDriver, sourceCopy, stagingFile);
             verifyStagingDatabase(stagingFile, copiedRows);
-
-            Path backupFile = nextAvailableBackupPath(dbFile, backupSuffix);
-            swapFilesWithRollback(dbFile, stagingFile, backupFile);
-            return backupFile;
+            return source.replaceWith(stagingFile, backupSuffix);
         } catch (IOException e) {
-            throw new SQLException("Failed to upgrade H2 database " + dbFile + ": " + e.getMessage(), e);
+            throw new SQLException("Failed to upgrade H2 database " + source.file() + ": " + e.getMessage(), e);
         } finally {
             deleteDirectoryQuietly(workDir);
+        }
+    }
+
+    /**
+     * Carries over the other lowercase tables (audit log, premium cache, schema version) and drops
+     * the empty {@code auth} table so the uppercase accounts can take its place.
+     */
+    private static void copyVeloAuthTables(Path sourceCopy, Path stagingFile, Path script) throws SQLException {
+        try (Connection sourceConn = openBundled(sourceCopy, LOWERCASE_VIEW);
+             PreparedStatement export = sourceConn.prepareStatement("SCRIPT TO ?")) {
+            if (countRows(sourceConn, new TableRef("public", "auth")) > 0L) {
+                throw new SQLException("H2 database changed during upgrade; restart to try again");
+            }
+            export.setString(1, script.toString());
+            export.execute();
+        }
+        try (Connection stagingConn = openBundled(stagingFile, ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+             PreparedStatement restore = stagingConn.prepareStatement("RUNSCRIPT FROM ?");
+             Statement drop = stagingConn.createStatement()) {
+            restore.setString(1, script.toString());
+            restore.execute();
+            drop.execute("DROP TABLE `AUTH`");
         }
     }
 
     private static long exportSourceToStaging(Driver sourceDriver, Path sourceCopy, Path stagingFile)
             throws SQLException {
         String sourceUrl = "jdbc:h2:file:" + stripMvDbSuffix(sourceCopy) + ";IFEXISTS=TRUE";
-        String stagingUrl = "jdbc:h2:file:" + stripMvDbSuffix(stagingFile)
-                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
 
         try (Connection sourceConn = openSourceConnection(sourceDriver, sourceUrl);
-             Connection stagingConn = org.h2.Driver.load().connect(stagingUrl, new Properties())) {
-            if (stagingConn == null) {
-                throw new SQLException("Bundled H2 driver refused staging JDBC URL");
-            }
+             Connection stagingConn = openBundled(stagingFile, ";MODE=MySQL;DATABASE_TO_LOWER=TRUE")) {
             TableRef authRef = findAuthTable(sourceConn);
             if (authRef == null) {
                 rejectIfOtherUserTablesExist(sourceConn);
@@ -470,7 +530,7 @@ final class H2DatabaseUpgrader {
                 bindNullableLong(insert, index,
                         value == null ? null : value.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli());
             }
-            default -> bindLong(insert, index, rs.getObject(col.sourceIndex()));
+            default -> bindLong(insert, index, rs.getObject(col.sourceIndex()), col.target());
         }
     }
 
@@ -482,7 +542,8 @@ final class H2DatabaseUpgrader {
         }
     }
 
-    private static void bindLong(PreparedStatement insert, int index, Object value) throws SQLException {
+    private static void bindLong(PreparedStatement insert, int index, Object value, AuthColumn column)
+            throws SQLException {
         switch (value) {
             case null -> insert.setNull(index, Types.BIGINT);
             case Number number -> insert.setLong(index, number.longValue());
@@ -493,14 +554,22 @@ final class H2DatabaseUpgrader {
                     index, localDateTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli());
             case LocalDate localDate -> insert.setLong(
                     index, localDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli());
-            default -> {
-                String trimmed = value.toString().trim();
-                if (trimmed.isEmpty()) {
-                    insert.setNull(index, Types.BIGINT);
-                } else {
-                    insert.setLong(index, Long.parseLong(trimmed));
-                }
-            }
+            default -> bindNullableLong(insert, index, parseLongOrNull(value.toString().trim(), column));
+        }
+    }
+
+    // One damaged timestamp must not keep every other account from being migrated.
+    private static Long parseLongOrNull(String value, AuthColumn column) {
+        if (value.isEmpty()) {
+            return null;
+        }
+        try {
+            return Long.valueOf(value);
+        } catch (NumberFormatException _) {
+            logger.warn(DB_MARKER,
+                    "Ignoring a non-numeric {} value in the legacy AUTH table; the original is kept in the .bak backup",
+                    column);
+            return null;
         }
     }
 
@@ -522,58 +591,12 @@ final class H2DatabaseUpgrader {
         if (expectedRows < 0L) {
             return;
         }
-        String verifyUrl = "jdbc:h2:file:" + stripMvDbSuffix(stagingFile)
-                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;IFEXISTS=TRUE";
-        try (Connection conn = org.h2.Driver.load().connect(verifyUrl, new Properties());
-             Statement stmt = conn.createStatement();
-             ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM `AUTH`")) {
-            long actualRows = rs.next() ? rs.getLong(1) : -1L;
+        try (Connection conn = openBundled(stagingFile, LOWERCASE_VIEW)) {
+            long actualRows = countRows(conn, new TableRef("public", "auth"));
             if (actualRows != expectedRows) {
                 throw new SQLException("H2 upgrade verification failed: expected " + expectedRows
                         + " AUTH rows, found " + actualRows);
             }
-        }
-    }
-
-    private static void swapFilesWithRollback(Path dbFile, Path stagingFile, Path backupFile) throws IOException {
-        movePreferAtomic(dbFile, backupFile);
-        try {
-            movePreferAtomic(stagingFile, dbFile);
-        } catch (IOException | RuntimeException swapFailure) {
-            try {
-                movePreferAtomic(backupFile, dbFile);
-            } catch (IOException rollbackFailure) {
-                swapFailure.addSuppressed(rollbackFailure);
-            }
-            throw swapFailure;
-        }
-    }
-
-    private static void movePreferAtomic(Path source, Path target) throws IOException {
-        try {
-            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
-        } catch (AtomicMoveNotSupportedException _) {
-            Files.move(source, target);
-        }
-    }
-
-    private static Path nextAvailableBackupPath(Path dbFile, String suffix) {
-        Path parent = dbFile.getParent();
-        String baseName = dbFile.getFileName().toString() + suffix;
-        Path candidate = parent.resolve(baseName);
-        int counter = 1;
-        while (Files.exists(candidate)) {
-            candidate = parent.resolve(baseName + "." + counter);
-            counter++;
-        }
-        return candidate;
-    }
-
-    private static void ensureNotLockedByAnotherProcess(Path dbFile) throws SQLException {
-        Path lockFile = Path.of(stripMvDbSuffix(dbFile) + LOCK_DB_SUFFIX);
-        if (Files.exists(lockFile)) {
-            throw new SQLException("Refusing to upgrade H2 database " + dbFile
-                    + " while lock file " + lockFile + " exists. Stop any other proxy using this database first.");
         }
     }
 

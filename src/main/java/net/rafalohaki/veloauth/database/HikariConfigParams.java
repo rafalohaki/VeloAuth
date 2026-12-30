@@ -45,7 +45,10 @@ public record HikariConfigParams(
         public Builder user(String user) { this.user = user; return this; }
         public Builder password(String password) { this.password = password; return this; }
         public Builder connectionPoolSize(int v) { this.connectionPoolSize = v; return this; }
-        public Builder maxLifetime(long v) { this.maxLifetime = v; return this; }
+        public Builder maxLifetime(long v) {
+            this.maxLifetime = v;
+            return this;
+        }
         public Builder connectionParameters(String v) { this.connectionParameters = v; return this; }
         public Builder postgreSQLSettings(Settings.PostgreSQLSettings v) { this.postgreSQLSettings = v; return this; }
         public Builder debugEnabled(boolean v) { this.debugEnabled = v; return this; }

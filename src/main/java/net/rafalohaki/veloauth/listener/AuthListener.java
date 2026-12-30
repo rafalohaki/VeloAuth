@@ -17,6 +17,7 @@ import com.velocitypowered.api.event.player.ServerConnectedEvent;
 import com.velocitypowered.api.event.player.ServerPreConnectEvent;
 import com.velocitypowered.api.proxy.InboundConnection;
 import com.velocitypowered.api.proxy.Player;
+import com.velocitypowered.api.proxy.crypto.IdentifiedKey;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
 import static com.velocitypowered.api.event.ResultedEvent.ComponentResult;
 import net.kyori.adventure.text.Component;
@@ -693,11 +694,27 @@ public class AuthListener {
                 logger.debug(SECURITY_MARKER,
                         "Blocked unauthenticated chat message by {}", player.getUsername());
             }
-            if (player.isActive()) {
-                PlayerMessages.sendIfNotEmpty(player, playerMessage(
-                        player, settings, messages, "auth.must_login", NamedTextColor.RED));
+            if (!player.isActive()) {
+                return;
+            }
+            Component mustLogin = playerMessage(
+                    player, settings, messages, "auth.must_login", NamedTextColor.RED);
+            if (hasLinkedChatKey(player)) {
+                player.disconnect(mustLogin);
+            } else {
+                PlayerMessages.sendIfNotEmpty(player, mustLogin);
             }
         });
+    }
+
+    /**
+     * Velocity cannot drop signed chat from 1.19.1/1.19.2 clients: it disconnects the player with an
+     * "illegal protocol state" error instead. Letting the message through could leak a password,
+     * so such players are disconnected first with a message that tells them what to do.
+     */
+    private static boolean hasLinkedChatKey(Player player) {
+        IdentifiedKey key = player.getIdentifiedKey();
+        return key != null && key.getKeyRevision().noLessThan(IdentifiedKey.Revision.LINKED_V2);
     }
 
     private boolean isAllowedToExecuteCommands(Player player) {
