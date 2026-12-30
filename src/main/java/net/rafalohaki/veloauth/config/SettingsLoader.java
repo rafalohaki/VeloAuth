@@ -338,6 +338,14 @@ final class SettingsLoader {
 
             draft.storageType = dbType.getName();
             String remaining = url.substring(url.indexOf("://") + 3);
+            if (remaining.indexOf('@') < 0) {
+                // Every release so far kept the separate address here. Following the URL now could
+                // move a working proxy to another, empty database after an upgrade.
+                logger.warn("database.connection-url has no user:pass@, so only its database type is used. "
+                                + "Connecting to {}:{}/{} from the separate database settings",
+                        base.hostname(), base.port(), base.databaseName());
+                return draft.toConfig();
+            }
             parseConnectionCredentials(draft, remaining, logger);
             applyDefaultPort(draft, dbType);
             Settings.DatabaseConfig parsed = draft.toConfig();
@@ -373,10 +381,7 @@ final class SettingsLoader {
         // whose password also contained an '@', silently falling back to the default user.
         // lastIndexOf is safe: the host component never contains '@'.
         int atIdx = remaining.lastIndexOf('@');
-        if (atIdx >= 0) {
-            parseAuthPart(draft, remaining.substring(0, atIdx));
-        }
-        // Without userinfo the login stays in database.user/password; the address still applies.
+        parseAuthPart(draft, remaining.substring(0, atIdx));
         parseHostPart(draft, remaining.substring(atIdx + 1), logger);
     }
 

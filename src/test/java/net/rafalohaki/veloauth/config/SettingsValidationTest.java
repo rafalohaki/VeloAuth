@@ -1051,12 +1051,15 @@ class SettingsValidationTest {
     }
 
     @Test
-    void connectionUrlWithoutCredentialsShouldKeepSeparateLogin() {
-        // Regression: a URL without "user:pass@" changed only the storage type, so the proxy
-        // connected to localhost instead of the address in the URL.
+    void connectionUrlWithoutCredentialsShouldKeepSeparateSettingsAfterAnUpgrade() {
+        // Older releases take only the database type from such a URL. Following its address now
+        // would move a working proxy to another database.
         String config = """
                 database:
                   storage-type: H2
+                  hostname: db.internal
+                  port: 6543
+                  database: production
                   user: separate-user
                   password: separate-secret
                   connection-url: "postgresql://db.example.com:5433/accounts"
@@ -1066,9 +1069,9 @@ class SettingsValidationTest {
 
         assertTrue(settings.load(), "Should load connection-url without credentials");
         assertEquals("POSTGRESQL", settings.getDatabaseStorageType());
-        assertEquals("db.example.com", settings.getDatabaseHostname());
-        assertEquals(5433, settings.getDatabasePort());
-        assertEquals("accounts", settings.getDatabaseName());
+        assertEquals("db.internal", settings.getDatabaseHostname());
+        assertEquals(6543, settings.getDatabasePort());
+        assertEquals("production", settings.getDatabaseName());
         assertEquals("separate-user", settings.getDatabaseUser());
         assertEquals("separate-secret", settings.getDatabasePassword());
     }
@@ -1100,7 +1103,7 @@ class SettingsValidationTest {
         String config = """
                 database:
                   hostname: db.internal
-                  connection-url: "mysql:///accounts"
+                  connection-url: "mysql://user:pass@/accounts"
                 """;
 
         writeConfigFile(tempDir.resolve("config.yml"), config);
