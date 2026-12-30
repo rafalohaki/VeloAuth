@@ -422,13 +422,45 @@ class ReportRedactorTest {
 
     @Test
     void redact_SecretContinuedOnIndentedLines_IsRemoved() {
-        String redacted = ReportRedactor.redact(
-                "database:\n  password: |\n    block-pass\n\n    second-pass\n  user: \"velo\"\n"
-                        + "  ssl-password:\n    next-line-pass\nport: 25565\n");
+        String redacted = ReportRedactor.redact("""
+                database:
+                  password: |
+                    block-pass
+
+                    second-pass
+                  user: "velo"
+                  ssl-password:
+                    next-line-pass
+                port: 25565
+                """);
 
         assertFalse(redacted.contains("-pass\n"), redacted);
         assertTrue(redacted.contains("  user: \"velo\"\n"), redacted);
         assertTrue(redacted.contains("port: 25565"), redacted);
+    }
+
+    @Test
+    void redact_CommentedSecretContinuedOnIndentedLines_IsRemoved() {
+        String redacted = ReportRedactor.redact("""
+                database:
+                  # password: |
+                  #   old-secret
+                  #
+                  #   second-secret
+                  # user: old-user
+                  user: veloauth
+                #  password:
+                #    third-secret
+                #token: >
+                # fourth-secret
+                ## secret: |
+                ##   fifth-secret
+                    port: 3306
+                """);
+
+        assertFalse(redacted.contains("-secret"), redacted);
+        assertTrue(redacted.contains("  # user: old-user\n  user: veloauth\n"), redacted);
+        assertTrue(redacted.contains("    port: 3306"), redacted);
     }
 
     @Test

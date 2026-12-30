@@ -14,7 +14,8 @@ All notable user-visible changes to VeloAuth are documented in this file.
 ### Security
 
 - Remove more secrets from the public `/vauth report`: commented-out passwords, passwords continued
-  on the next lines, and driver options such as `trustStorePassword`.
+  on the next lines (also when they are commented out), and driver options such as
+  `trustStorePassword`.
 - Block proxy chat for unauthenticated players (`PlayerChatEvent`) so mistyped passwords without a
   leading slash cannot leak, and hide non-authentication commands from client tab-completion
   (`PlayerAvailableCommandsEvent`) until authorization completes. Minecraft 1.19.1 and 1.19.2

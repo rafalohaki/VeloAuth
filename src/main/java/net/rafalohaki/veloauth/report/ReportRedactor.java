@@ -69,7 +69,8 @@ final class ReportRedactor {
      * settings are matched too: an old password behind a {@code #} is still a password.
      */
     private static final Pattern YAML_KEY_VALUE = Pattern.compile(
-            "(?m)^([ \\t#]*(?:-[ \\t]+)?[\"']?)([A-Za-z0-9._-]+)([\"']?)([ \\t]*[:=][ \\t]*)([\"']?).*$"
+            "^([ \\t#]*(?:-[ \\t]+)?[\"']?)([A-Za-z0-9._-]+)([\"']?)([ \\t]*[:=][ \\t]*)([\"']?).*$",
+            Pattern.MULTILINE
     );
 
     /**
@@ -141,25 +142,52 @@ final class ReportRedactor {
         return redactFlowMappingSecrets(redacted);
     }
 
-    /** Removes a secret that YAML continues on deeper-indented lines, such as {@code password: |}. */
+    /**
+     * Removes a secret that YAML continues on deeper-indented lines, such as {@code password: |}.
+     * A commented-out setting continues on the commented lines below it.
+     */
     private static String dropSecretContinuationLines(String input) {
         StringBuilder kept = new StringBuilder(input.length());
-        int secretIndent = -1;
-        for (String line : input.split("(?<=\n)", -1)) {
-            int indent = skipHorizontalSpace(line, 0);
-            if (secretIndent >= 0 && (line.isBlank() || indent > secretIndent)) {
-                if (line.isBlank()) {
-                    kept.append(line);
-                }
+        ConfigLine secret = null;
+        for (String text : input.split("(?<=\n)", -1)) {
+            ConfigLine line = ConfigLine.of(text);
+            if (secret != null && line.continues(secret)) {
                 continue;
             }
-            Matcher matcher = YAML_KEY_VALUE.matcher(line);
-            boolean continues = !line.startsWith("#", indent)
-                    && matcher.lookingAt() && isSecretKey(matcher.group(2));
-            secretIndent = continues ? indent : -1;
-            kept.append(line);
+            kept.append(text);
+            if (!line.blank()) {
+                secret = line.hasSecretKey() ? line : null;
+            }
         }
         return kept.toString();
+    }
+
+    /**
+     * One config line. {@code commentDepth} is the indentation behind the first {@code #}, or
+     * {@code -1} for a line that is not a comment.
+     */
+    private record ConfigLine(String text, int indent, int commentDepth, boolean blank) {
+
+        static ConfigLine of(String text) {
+            int indent = skipHorizontalSpace(text, 0);
+            int content = indent;
+            while (content < text.length() && " \t#".indexOf(text.charAt(content)) >= 0) {
+                content++;
+            }
+            int commentDepth = text.startsWith("#", indent) ? content - indent : -1;
+            return new ConfigLine(text, indent, commentDepth, lineEnd(text, content) == content);
+        }
+
+        boolean continues(ConfigLine secret) {
+            return secret.commentDepth >= 0
+                    ? commentDepth > secret.commentDepth
+                    : indent > secret.indent;
+        }
+
+        boolean hasSecretKey() {
+            Matcher matcher = YAML_KEY_VALUE.matcher(text);
+            return matcher.lookingAt() && isSecretKey(matcher.group(2));
+        }
     }
 
     private static String redactFlowMappingSecrets(String input) {
@@ -167,10 +195,7 @@ final class ReportRedactor {
         StringBuilder redacted = new StringBuilder(input.length());
         int copied = 0;
         int searchFrom = 0;
-        while (searchFrom < input.length()) {
-            if (!findNextSecretKey(matcher, input, searchFrom)) {
-                break;
-            }
+        while (findNextSecretKey(matcher, input, searchFrom)) {
             int valueStart = matcher.end(3);
             int end = lineEnd(input, valueStart);
             String quote = matcher.group(3);
