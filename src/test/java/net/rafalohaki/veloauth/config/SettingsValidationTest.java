@@ -1723,4 +1723,21 @@ class SettingsValidationTest {
             throw new UncheckedIOException("Failed to write test config file", e);
         }
     }
+
+    @Test
+    void databaseMaxLifetime_negativeRejectedAndLargeLongAccepted() {
+        Path configFile = tempDir.resolve("config.yml");
+        writeConfigFile(configFile, """
+                database:
+                  max-lifetime-millis: -1
+                """);
+        assertFalse(settings.load(), "Negative database.max-lifetime-millis must fail validation");
+
+        writeConfigFile(configFile, """
+                database:
+                  max-lifetime-millis: 3000000000
+                """);
+        assertTrue(settings.load(), "database.max-lifetime-millis above Integer.MAX_VALUE must load cleanly");
+        assertEquals(3_000_000_000L, settings.getDatabaseMaxLifetimeMillis());
+    }
 }

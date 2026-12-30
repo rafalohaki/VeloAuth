@@ -12,7 +12,10 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.Marker;
 import org.slf4j.MarkerFactory;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.UUID;
 import java.util.List;
 import java.util.Locale;
 
@@ -36,6 +39,8 @@ class DatabaseMigrationService {
     private static final String CREATE_TABLE_IF_NOT_EXISTS = "CREATE TABLE IF NOT EXISTS ";
     private static final String COLUMN_PREMIUM_UUID = "PREMIUMUUID";
     private static final String COLUMN_PRESERVE_UUID = "PRESERVE_UUID";
+    private static final String UUID_V3_LIKE_PATTERN = "________-____-3%";
+    private static final int MIGRATION_BATCH_SIZE = 500;
 
     private final DatabaseConfig config;
 
@@ -142,6 +147,13 @@ class DatabaseMigrationService {
         String quote = identifierQuote(dbType);
 
         addMissingColumns(connection, migrationResult, quote);
+        AuthHashConstraintMigration.relaxHashNotNullIfNeeded(connection, dbType, logger, DB_MARKER);
+        int clearedNonV3 = clearNonV3PreserveUuidFlags(connection, quote);
+        if (clearedNonV3 > 0 && logger.isInfoEnabled()) {
+            logger.info(DB_MARKER,
+                    "Cleared stale PRESERVE_UUID flag on {} non-v3 AUTH row(s) to enforce Mojang identity binding",
+                    clearedNonV3);
+        }
         MigrationResult legacyUuidMigration = markLegacyPremiumRowsForUuidPreservation(connection, quote);
         logMigrationComplete(migrationResult);
         return legacyUuidMigration;
@@ -150,42 +162,120 @@ class DatabaseMigrationService {
     // Safe: every interpolated fragment is a compile-time constant identifier passed through
     // quoteIdentifier for the active dialect; all row values are bound via '?' placeholders.
     @SuppressWarnings("java:S2077")
-    private MigrationResult markLegacyPremiumRowsForUuidPreservation(java.sql.Connection connection,
-                                                                      String quote) throws SQLException {
+    private int clearNonV3PreserveUuidFlags(java.sql.Connection connection, String quote) throws SQLException {
         String authTable = quoteIdentifier(quote, AUTH_TABLE);
         String preserveUuid = quoteIdentifier(quote, COLUMN_PRESERVE_UUID);
-        String hash = quoteIdentifier(quote, "HASH");
-        String premiumUuid = quoteIdentifier(quote, COLUMN_PREMIUM_UUID);
-        String uuid = quoteIdentifier(quote, "UUID");
-        String predicate = "(" + hash + " IS NULL OR TRIM(" + hash + ") = ?)"
-                + " AND (" + preserveUuid + " IS NULL OR " + preserveUuid + " = ?)"
-                + " AND (" + premiumUuid + " IS NULL OR " + premiumUuid + " = " + uuid + ")";
-        int candidates = countLegacyPremiumUuidCandidates(connection, authTable, predicate);
-        String sql = "UPDATE " + authTable + " SET " + preserveUuid + " = ? WHERE " + predicate;
-        try (java.sql.PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setBoolean(1, true);
-            statement.setString(2, "");
-            statement.setBoolean(3, false);
-            return new MigrationResult(candidates, statement.executeUpdate());
+        String uuidCol = quoteIdentifier(quote, "UUID");
+        String clearSql = "UPDATE " + authTable + " SET " + preserveUuid + " = ?"
+                + " WHERE " + preserveUuid + " = ?"
+                + " AND (" + uuidCol + " IS NULL OR " + uuidCol + " NOT LIKE ?)";
+        try (java.sql.PreparedStatement update = connection.prepareStatement(clearSql)) {
+            update.setBoolean(1, false);
+            update.setBoolean(2, true);
+            update.setString(3, UUID_V3_LIKE_PATTERN);
+            return update.executeUpdate();
         }
     }
 
-    // Safe: authTable and predicate are built by the caller exclusively from quoted
-    // compile-time constants (S2077), and the predicate carries the two '?' placeholders the
-    // setters below bind — the analyzer cannot see them across the method boundary (S2695).
+    // Safe: every interpolated fragment is a compile-time constant identifier passed through
+    // quoteIdentifier for the active dialect; all row values are bound via '?' placeholders.
+    @SuppressWarnings("java:S2077")
+    private MigrationResult markLegacyPremiumRowsForUuidPreservation(java.sql.Connection connection,
+                                                                      String quote) throws SQLException {
+        String authTable = quoteIdentifier(quote, AUTH_TABLE);
+        String lowercaseNickname = quoteIdentifier(quote, "LOWERCASENICKNAME");
+        String nicknameCol = quoteIdentifier(quote, "NICKNAME");
+        String preserveUuid = quoteIdentifier(quote, COLUMN_PRESERVE_UUID);
+        String hash = quoteIdentifier(quote, "HASH");
+        String premiumUuid = quoteIdentifier(quote, COLUMN_PREMIUM_UUID);
+        String uuidCol = quoteIdentifier(quote, "UUID");
+        String selectSql = "SELECT " + lowercaseNickname + ", " + nicknameCol + ", " + uuidCol
+                + " FROM " + authTable
+                + " WHERE (" + hash + " IS NULL OR TRIM(" + hash + ") = ?)"
+                + " AND (" + preserveUuid + " IS NULL OR " + preserveUuid + " = ?)"
+                + " AND (" + premiumUuid + " IS NULL OR TRIM(" + premiumUuid + ") = ? OR " + premiumUuid + " = " + uuidCol + ")"
+                + " AND " + uuidCol + " LIKE ?";
+        List<String> eligible = collectOfflineV3LegacyCandidates(connection, selectSql);
+        if (eligible.isEmpty()) {
+            return new MigrationResult(0, 0);
+        }
+        String updateSql = "UPDATE " + authTable + " SET " + preserveUuid + " = ?"
+                + " WHERE " + lowercaseNickname + " = ?";
+        int marked = markEligibleRowsInBatches(connection, updateSql, eligible);
+        return new MigrationResult(eligible.size(), marked);
+    }
+
+    @SuppressWarnings("java:S2077")
+    private int markEligibleRowsInBatches(java.sql.Connection connection, String updateSql,
+                                          List<String> eligible) throws SQLException {
+        int marked = 0;
+        try (java.sql.PreparedStatement update = connection.prepareStatement(updateSql)) {
+            int batchCount = 0;
+            for (String key : eligible) {
+                update.setBoolean(1, true);
+                update.setString(2, key);
+                update.addBatch();
+                batchCount++;
+                if (batchCount >= MIGRATION_BATCH_SIZE) {
+                    marked += countUpdatedRows(update.executeBatch(), batchCount);
+                    batchCount = 0;
+                }
+            }
+            if (batchCount > 0) {
+                marked += countUpdatedRows(update.executeBatch(), batchCount);
+            }
+        }
+        return marked;
+    }
+
+    private static int countUpdatedRows(int[] results, int expectedBatchSize) {
+        int updated = 0;
+        for (int count : results) {
+            if (count > 0) {
+                updated += count;
+            } else if (count == java.sql.Statement.SUCCESS_NO_INFO) {
+                updated++;
+            }
+        }
+        return Math.min(updated, expectedBatchSize);
+    }
+
+    // Only deterministic OfflinePlayer:<nick> (v3) UUIDs qualify for legacy LimboAuth UUID
+    // preservation; standard Mojang v4 UUIDs must never receive PRESERVE_UUID=true or a
+    // recycled nickname could inherit the previous owner's backend identity.
     @SuppressWarnings({"java:S2077", "java:S2695"})
-    private int countLegacyPremiumUuidCandidates(java.sql.Connection connection, String authTable,
-                                                   String predicate) throws SQLException {
-        String sql = "SELECT COUNT(*) FROM " + authTable + " WHERE " + predicate;
-        try (java.sql.PreparedStatement statement = connection.prepareStatement(sql)) {
+    private List<String> collectOfflineV3LegacyCandidates(java.sql.Connection connection,
+                                                          String selectSql) throws SQLException {
+        List<String> eligible = new ArrayList<>();
+        try (java.sql.PreparedStatement statement = connection.prepareStatement(selectSql)) {
             statement.setString(1, "");
             statement.setBoolean(2, false);
-            try (java.sql.ResultSet resultSet = statement.executeQuery()) {
-                if (!resultSet.next()) {
-                    throw new SQLException("Legacy UUID candidate count returned no row");
+            statement.setString(3, "");
+            statement.setString(4, UUID_V3_LIKE_PATTERN);
+            try (java.sql.ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    String lowerNick = rs.getString(1);
+                    String nick = rs.getString(2);
+                    String storedUuid = rs.getString(3);
+                    if (isDeterministicOfflineUuid(nick, storedUuid)) {
+                        eligible.add(lowerNick);
+                    }
                 }
-                return resultSet.getInt(1);
             }
+        }
+        return eligible;
+    }
+
+    private static boolean isDeterministicOfflineUuid(String nickname, String storedUuid) {
+        if (nickname == null || storedUuid == null || storedUuid.isBlank()) {
+            return false;
+        }
+        UUID expectedOffline = UUID.nameUUIDFromBytes(
+                ("OfflinePlayer:" + nickname).getBytes(StandardCharsets.UTF_8));
+        try {
+            return expectedOffline.equals(UUID.fromString(storedUuid));
+        } catch (IllegalArgumentException _) {
+            return false;
         }
     }
 

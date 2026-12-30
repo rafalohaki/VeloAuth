@@ -1,6 +1,9 @@
 package net.rafalohaki.veloauth.listener;
 
 import com.velocitypowered.api.proxy.Player;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import net.rafalohaki.veloauth.cache.AuthCache;
 import net.rafalohaki.veloauth.config.Settings;
 import net.rafalohaki.veloauth.database.DatabaseManager;
@@ -79,5 +82,56 @@ class PostLoginHandlerTest {
         handler.handleOfflinePlayer(player, PLAYER_IP);
 
         verify(authCache, never()).startSession(playerUuid, USERNAME, PLAYER_IP);
+    }
+
+    @Test
+    void showConflictResolutionMessage_BothEmpty_SendsNothing() {
+        when(messages.component("player.conflict.offline_owner.header", NamedTextColor.YELLOW))
+                .thenReturn(Component.empty());
+        when(messages.component("player.conflict.offline_owner.body", NamedTextColor.GRAY))
+                .thenReturn(Component.empty());
+
+        handler.showConflictResolutionMessage(player);
+
+        verify(player, never()).sendMessage(org.mockito.ArgumentMatchers.any(Component.class));
+    }
+
+    @Test
+    void showConflictResolutionMessage_OnlyHeaderSet_SendsHeaderWithoutNewline() {
+        when(messages.component("player.conflict.offline_owner.header", NamedTextColor.YELLOW))
+                .thenReturn(Component.text("Header", NamedTextColor.YELLOW));
+        when(messages.component("player.conflict.offline_owner.body", NamedTextColor.GRAY))
+                .thenReturn(Component.empty());
+
+        handler.showConflictResolutionMessage(player);
+
+        verify(player).sendMessage(org.mockito.ArgumentMatchers.argThat(component ->
+                "Header".equals(PlainTextComponentSerializer.plainText().serialize(component))));
+    }
+
+    @Test
+    void showConflictResolutionMessage_OnlyBodySet_SendsBodyWithoutNewline() {
+        when(messages.component("player.conflict.offline_owner.header", NamedTextColor.YELLOW))
+                .thenReturn(Component.empty());
+        when(messages.component("player.conflict.offline_owner.body", NamedTextColor.GRAY))
+                .thenReturn(Component.text("Body", NamedTextColor.GRAY));
+
+        handler.showConflictResolutionMessage(player);
+
+        verify(player).sendMessage(org.mockito.ArgumentMatchers.argThat(component ->
+                "Body".equals(PlainTextComponentSerializer.plainText().serialize(component))));
+    }
+
+    @Test
+    void showConflictResolutionMessage_BothSet_JoinsWithNewline() {
+        when(messages.component("player.conflict.offline_owner.header", NamedTextColor.YELLOW))
+                .thenReturn(Component.text("Header", NamedTextColor.YELLOW));
+        when(messages.component("player.conflict.offline_owner.body", NamedTextColor.GRAY))
+                .thenReturn(Component.text("Body", NamedTextColor.GRAY));
+
+        handler.showConflictResolutionMessage(player);
+
+        verify(player).sendMessage(org.mockito.ArgumentMatchers.argThat(component ->
+                "Header\nBody".equals(PlainTextComponentSerializer.plainText().serialize(component))));
     }
 }

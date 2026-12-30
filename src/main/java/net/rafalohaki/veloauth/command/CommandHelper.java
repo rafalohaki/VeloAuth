@@ -1,5 +1,7 @@
 package net.rafalohaki.veloauth.command;
 
+import net.rafalohaki.veloauth.util.PlayerMessages;
+
 import com.velocitypowered.api.command.CommandSource;
 import com.velocitypowered.api.command.SimpleCommand;
 import com.velocitypowered.api.proxy.Player;
@@ -43,7 +45,7 @@ public final class CommandHelper {
      */
     public static Player validatePlayerSource(CommandSource source, Messages messages) {
         if (!(source instanceof Player player)) {
-            source.sendMessage(messages.component("error.player_only", NamedTextColor.RED));
+            PlayerMessages.sendIfNotEmpty(source, messages.component("error.player_only", NamedTextColor.RED));
             return null;
         }
         return player;
@@ -64,7 +66,7 @@ public final class CommandHelper {
         }
         String[] args = invocation.arguments();
         if (args.length != requiredArgs) {
-            player.sendMessage(playerMessage(player, settings, messages, usageKey,
+            PlayerMessages.sendIfNotEmpty(player, playerMessage(player, settings, messages, usageKey,
                     NamedTextColor.YELLOW));
             return null;
         }
@@ -84,7 +86,7 @@ public final class CommandHelper {
         }
         String[] args = invocation.arguments();
         if (args.length == 0) {
-            player.sendMessage(playerMessage(player, settings, messages, usageKey,
+            PlayerMessages.sendIfNotEmpty(player, playerMessage(player, settings, messages, usageKey,
                     NamedTextColor.YELLOW));
             return null;
         }
@@ -109,7 +111,8 @@ public final class CommandHelper {
         Settings.PasswordSettings passwordSettings =
                 ctx.settings().captureOperationSettings().password();
         if (!requireValidPassword(
-                player, inputs.args()[passwordArgumentIndex], ctx.settings(), ctx.messages())) {
+                player, inputs.args()[passwordArgumentIndex], passwordSettings,
+                ctx.settings(), ctx.messages())) {
             return null;
         }
         if (requireConfirmation
@@ -216,13 +219,20 @@ public final class CommandHelper {
      * {@link SimpleCommand#hasPermission} helper for admin commands: requires
      * {@code veloauth.admin}, and when invoked by a player also requires full authentication.
      */
+    private static boolean isPlayerAuthorizedForAdmin(Player player, CommandContext ctx) {
+        if (isPlayerFullyAuthorized(player, ctx.authCache())) {
+            return true;
+        }
+        return player.isOnlineMode() && ctx.captureConnectionOperation(player) != null;
+    }
+
     public static boolean isAuthorizedAdmin(SimpleCommand.Invocation invocation, CommandContext ctx) {
         CommandSource source = invocation.source();
         if (!source.hasPermission("veloauth.admin")) {
             return false;
         }
         return !(source instanceof Player player)
-                || isPlayerFullyAuthorized(player, ctx.authCache());
+                || isPlayerAuthorizedForAdmin(player, ctx);
     }
 
     /**
@@ -233,8 +243,15 @@ public final class CommandHelper {
      */
     public static boolean requireValidPassword(
             Player player, String password, Settings settings, Messages messages) {
+        return requireValidPassword(
+                player, password, settings.getPasswordSettings(), settings, messages);
+    }
+
+    private static boolean requireValidPassword(
+            Player player, String password, Settings.PasswordSettings passwordSettings,
+            Settings settings, Messages messages) {
         ValidationUtils.ValidationResult result =
-                ValidationUtils.validatePassword(password, settings.getPasswordSettings(), messages);
+                ValidationUtils.validatePassword(password, passwordSettings, messages);
         return sendValidationErrorIfAny(player, settings, messages, result);
     }
 
@@ -256,10 +273,10 @@ public final class CommandHelper {
             return true;
         }
         if (result.messageKey() != null) {
-            player.sendMessage(playerMessage(player, settings, messages, result.messageKey(),
+            PlayerMessages.sendIfNotEmpty(player, playerMessage(player, settings, messages, result.messageKey(),
                     NamedTextColor.RED, result.messageArguments().toArray()));
         } else {
-            player.sendMessage(messages.componentFromResolvedText(
+            PlayerMessages.sendIfNotEmpty(player, messages.componentFromResolvedText(
                     result.getErrorMessage(), NamedTextColor.RED));
         }
         return false;
@@ -289,8 +306,8 @@ public final class CommandHelper {
         if (!checkAdminPermission(source, ctx.messages())) {
             return;
         }
-        if (source instanceof Player player && !isPlayerFullyAuthorized(player, ctx.authCache())) {
-            player.sendMessage(playerMessage(
+        if (source instanceof Player player && !isPlayerAuthorizedForAdmin(player, ctx)) {
+            PlayerMessages.sendIfNotEmpty(player, playerMessage(
                     player, ctx.settings(), ctx.messages(), "auth.must_login", NamedTextColor.RED));
             return;
         }
@@ -306,7 +323,7 @@ public final class CommandHelper {
      */
     public static boolean checkAdminPermission(CommandSource source, Messages messages) {
         if (!source.hasPermission("veloauth.admin")) {
-            source.sendMessage(messages.component("error.permission", NamedTextColor.RED));
+            PlayerMessages.sendIfNotEmpty(source, messages.component("error.permission", NamedTextColor.RED));
             return false;
         }
         return true;
@@ -319,7 +336,7 @@ public final class CommandHelper {
      * @param message Error message to send
      */
     public static void sendError(CommandSource source, String message) {
-        source.sendMessage(ValidationUtils.createErrorComponent(message));
+        PlayerMessages.sendIfNotEmpty(source, ValidationUtils.createErrorComponent(message));
     }
 
     /**
@@ -330,7 +347,7 @@ public final class CommandHelper {
      * @param key      Message key to localize
      */
     public static void sendError(CommandSource source, Messages messages, String key) {
-        source.sendMessage(messages.component(key, NamedTextColor.RED));
+        PlayerMessages.sendIfNotEmpty(source, messages.component(key, NamedTextColor.RED));
     }
 
     /**
@@ -352,11 +369,20 @@ public final class CommandHelper {
     private static void handleAsyncCommandException(
             Throwable throwable, MessageResolver resolver, String errorKey,
             java.util.function.Consumer<net.kyori.adventure.text.Component> messageSender) {
-        if (throwable instanceof java.util.concurrent.RejectedExecutionException) {
+        Throwable cause = unwrapCompletionException(throwable);
+        if (cause instanceof java.util.concurrent.RejectedExecutionException) {
             messageSender.accept(resolver.component(MSG_KEY_SERVER_OVERLOADED, NamedTextColor.RED));
         } else {
             messageSender.accept(resolver.component(errorKey, NamedTextColor.RED));
         }
+    }
+
+    private static Throwable unwrapCompletionException(Throwable throwable) {
+        Throwable current = throwable;
+        while (current instanceof java.util.concurrent.CompletionException && current.getCause() != null) {
+            current = current.getCause();
+        }
+        return current;
     }
 
     /**
@@ -369,7 +395,7 @@ public final class CommandHelper {
      */
     public static void runAsyncCommand(Runnable task, Messages messages,
                                        CommandSource source, String errorKey) {
-        runAsyncCommand(task, messages::component, errorKey, source::sendMessage);
+        runAsyncCommand(task, messages::component, errorKey, message -> PlayerMessages.sendIfNotEmpty(source, message));
     }
 
     static void runAsyncCommand(
@@ -411,8 +437,8 @@ public final class CommandHelper {
     public static void runAsyncCommandWithTimeout(Runnable task, Messages messages,
                                                   CommandSource source, String errorKey, String timeoutKey) {
         runAsyncCommandWithTimeout(
-                task, messages::component, errorKey, source::sendMessage,
-                () -> source.sendMessage(messages.component(timeoutKey, NamedTextColor.RED)));
+                task, messages::component, errorKey, message -> PlayerMessages.sendIfNotEmpty(source, message),
+                () -> PlayerMessages.sendIfNotEmpty(source, messages.component(timeoutKey, NamedTextColor.RED)));
     }
 
     static void runAsyncCommandWithTimeout(
@@ -436,10 +462,11 @@ public final class CommandHelper {
         // skipcq: JAVA-W1087 - Future handled with exceptionally, fire-and-forget operation
         future.orTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
                 .exceptionally(throwable -> {
-                    if (throwable instanceof java.util.concurrent.TimeoutException) {
+                    Throwable cause = unwrapCompletionException(throwable);
+                    if (cause instanceof java.util.concurrent.TimeoutException) {
                         timeoutHandler.run();
                     } else {
-                        handleAsyncCommandException(throwable, resolver, errorKey, messageSender);
+                        handleAsyncCommandException(cause, resolver, errorKey, messageSender);
                     }
                     return null;
                 });

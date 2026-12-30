@@ -260,6 +260,113 @@ class CommandFlowFixesTest {
     }
 
     @Test
+    void testUnregisterCommand_OnlineModeAdminWithExpiredCache_AllowedWhileConnectionCurrent() {
+        when(player.hasPermission("veloauth.admin")).thenReturn(true);
+        when(player.isOnlineMode()).thenReturn(true);
+        UnregisterCommand command = new UnregisterCommand(inlineContext);
+
+        assertTrue(command.hasPermission(invocation(player, "Victim")));
+    }
+
+    @Test
+    void testUnregisterCommand_OnlineModeAdminWithRetiredConnection_Denied() {
+        when(player.hasPermission("veloauth.admin")).thenReturn(true);
+        when(player.isOnlineMode()).thenReturn(true);
+        plugin.getConnectionLifecycleRegistry().retire(player, true, () -> { });
+        UnregisterCommand command = new UnregisterCommand(inlineContext);
+
+        assertFalse(command.hasPermission(invocation(player, "Victim")));
+    }
+
+    @Test
+    void testUnregisterCommand_ClearsPendingTotpAndMismatchedOnlineUuid() throws Exception {
+        when(commandSource.hasPermission("veloauth.admin")).thenReturn(true);
+        UUID dbUuid = UUID.randomUUID();
+        UUID onlineUuid = UUID.randomUUID();
+        RegisteredPlayer targetRow = createRegisteredPlayer("Victim", dbUuid, hash("pw"));
+        databaseManager.setFindResult("Victim",
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(targetRow)));
+        Player onlineVictim = mock(Player.class);
+        when(onlineVictim.getUniqueId()).thenReturn(onlineUuid);
+        when(onlineVictim.getUsername()).thenReturn("Victim");
+        when(proxyServer.getPlayer("Victim")).thenReturn(java.util.Optional.of(onlineVictim));
+
+        var pendingStore = new net.rafalohaki.veloauth.auth.totp.PendingTotpStore(
+                java.time.Duration.ofSeconds(60), null);
+        setPluginField("pendingTotpStore", pendingStore);
+        pendingStore.put(net.rafalohaki.veloauth.auth.totp.PendingTotpState.forLogin(dbUuid, targetRow, "192.0.2.1"));
+        pendingStore.put(net.rafalohaki.veloauth.auth.totp.PendingTotpState.forLogin(onlineUuid, targetRow, "192.0.2.2"));
+        authorizePlayerInCache(dbUuid, "Victim", "192.0.2.1");
+        authorizePlayerInCache(onlineUuid, "Victim", "192.0.2.2");
+
+        new UnregisterCommand(inlineContext).execute(invocation(commandSource, "Victim"));
+
+        verify(onlineVictim, timeout(2_000)).disconnect(org.mockito.ArgumentMatchers.any(Component.class));
+        assertTrue(pendingStore.get(dbUuid).isEmpty());
+        assertTrue(pendingStore.get(onlineUuid).isEmpty());
+        assertFalse(authCache.isPlayerAuthorized(dbUuid, "192.0.2.1"));
+        assertFalse(authCache.isPlayerAuthorized(onlineUuid, "192.0.2.2"));
+    }
+
+    @Test
+    void testVAuthCommand_CacheResetSinglePlayer_InvalidatesPendingTotp() throws Exception {
+        when(commandSource.hasPermission("veloauth.admin")).thenReturn(true);
+        RegisteredPlayer target = createRegisteredPlayer(TEST_PLAYER_NAME, playerUuid, hash("pw"));
+        authorizePlayerInCache(playerUuid, TEST_PLAYER_NAME, TEST_IP);
+        when(proxyServer.getPlayer(TEST_PLAYER_NAME)).thenReturn(java.util.Optional.of(player));
+
+        var pendingStore = new net.rafalohaki.veloauth.auth.totp.PendingTotpStore(
+                java.time.Duration.ofSeconds(60), null);
+        setPluginField("pendingTotpStore", pendingStore);
+        pendingStore.put(net.rafalohaki.veloauth.auth.totp.PendingTotpState.forLogin(playerUuid, target, TEST_IP));
+
+        new VAuthCommand(inlineContext).execute(invocation(commandSource, "cache-reset", TEST_PLAYER_NAME));
+
+        assertFalse(authCache.isPlayerAuthorized(playerUuid, TEST_IP));
+        assertTrue(pendingStore.get(playerUuid).isEmpty());
+    }
+
+    @Test
+    void testChangePasswordCommand_WrongOldPasswordAfterDisconnect_StillCountsAgainstLimits() throws Exception {
+        RegisteredPlayer registeredPlayer = stubExistingPlayer("correctOld");
+        authCache.addAuthorizedPlayer(playerUuid, CachedAuthUser.fromRegisteredPlayer(registeredPlayer, false));
+        authCache.startSession(playerUuid, TEST_PLAYER_NAME, TEST_IP);
+        AtomicBoolean dropConnection = new AtomicBoolean(false);
+        RegisteredPlayer disconnectingRow = spy(registeredPlayer);
+        when(disconnectingRow.getHash()).thenAnswer(ignored -> {
+            dropConnection.set(true);
+            return registeredPlayer.getHash();
+        });
+        databaseManager.setFindResult(TEST_PLAYER_NAME,
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(disconnectingRow)));
+        CommandContext disconnectingContext = new CommandContext(
+                plugin, databaseManager, authCache, settings, messages) {
+            @Override
+            void runAsyncCommand(
+                    Player target,
+                    net.rafalohaki.veloauth.lifecycle.ConnectionLifecycleRegistry.Operation operation,
+                    Runnable task, String errorKey) {
+                task.run();
+            }
+
+            @Override
+            boolean runIfConnectionCurrent(
+                    net.rafalohaki.veloauth.lifecycle.ConnectionLifecycleRegistry.Operation operation,
+                    Runnable effect) {
+                return !dropConnection.get() && super.runIfConnectionCurrent(operation, effect);
+            }
+        };
+        for (int i = 0; i < 5; i++) {
+            dropConnection.set(false);
+            new ChangePasswordCommand(disconnectingContext)
+                    .execute(invocation(player, "wrongOld", "newPassword123"));
+        }
+        assertTrue(disconnectingContext.ipRateLimiter().isRateLimited(InetAddress.getByName(TEST_IP)));
+        assertTrue(authCache.isBlocked(InetAddress.getByName(TEST_IP), TEST_PLAYER_NAME));
+        verify(player, never()).sendMessage(org.mockito.ArgumentMatchers.any(Component.class));
+    }
+
+    @Test
     void testUnregisterCommand_ConsoleWithAdminPermission_Allowed() {
         when(commandSource.hasPermission("veloauth.admin")).thenReturn(true);
         UnregisterCommand command = new UnregisterCommand(inlineContext);
@@ -984,6 +1091,54 @@ class CommandFlowFixesTest {
                 "Preserving stored AUTH.PREMIUMUUID must not trigger a new premium UUID sync");
     }
 
+    @Test
+    void testVAuthCommand_UppercaseSubcommandWorksUnderTurkishLocale() {
+        when(commandSource.hasPermission("veloauth.admin")).thenReturn(true);
+        java.util.Locale previous = java.util.Locale.getDefault();
+        java.util.Locale.setDefault(java.util.Locale.of("tr", "TR"));
+        try {
+            new VAuthCommand(inlineContext).execute(invocation(commandSource, "CONFLICTS"));
+        } finally {
+            java.util.Locale.setDefault(previous);
+        }
+
+        ArgumentCaptor<Component> captor = ArgumentCaptor.forClass(Component.class);
+        verify(commandSource, atLeastOnce()).sendMessage(captor.capture());
+        assertFalse(capturedTexts(captor).stream().anyMatch(text -> text.contains("Unknown")),
+                "CONFLICTS must resolve to conflicts subcommand regardless of default JVM locale");
+    }
+
+    @Test
+    void testUnregisterAndCacheReset_NullUuidInDatabase_HandledGracefullyWithoutNpe() {
+        when(commandSource.hasPermission("veloauth.admin")).thenReturn(true);
+        RegisteredPlayer corruptRow = new RegisteredPlayer();
+        corruptRow.setNickname("CorruptNick");
+        databaseManager.setFindResult("CorruptNick",
+                CompletableFuture.completedFuture(DatabaseManager.DbResult.success(corruptRow)));
+
+        new UnregisterCommand(inlineContext).execute(invocation(commandSource, "CorruptNick"));
+        new VAuthCommand(inlineContext).execute(invocation(commandSource, "cache-reset", "CorruptNick"));
+
+        ArgumentCaptor<Component> captor = ArgumentCaptor.forClass(Component.class);
+        verify(commandSource, atLeastOnce()).sendMessage(captor.capture());
+        assertTrue(capturedTexts(captor).stream().anyMatch(text ->
+                        text.contains(messages.get("admin.uuid_invalid"))),
+                "Null UUID in DB row must report admin.uuid_invalid instead of throwing NPE");
+    }
+
+    @Test
+    void testCommandHelper_RunAsyncCommandUnwrapsCompletionExceptionForRejectedExecution() {
+        CommandHelper.runAsyncCommand(() -> {
+            throw new java.util.concurrent.RejectedExecutionException("busy");
+        }, messages, commandSource, "error.database.query");
+
+        ArgumentCaptor<Component> captor = ArgumentCaptor.forClass(Component.class);
+        verify(commandSource, timeout(2_000).atLeastOnce()).sendMessage(captor.capture());
+        assertTrue(capturedTexts(captor).stream().anyMatch(text ->
+                        text.contains(messages.get("system.overloaded"))),
+                "RejectedExecutionException wrapped in CompletionException must map to server overloaded");
+    }
+
     private RegisteredPlayer stubExistingPlayer(String password) {
         RegisteredPlayer registeredPlayer = createRegisteredPlayer(
                 TEST_PLAYER_NAME, playerUuid, hash(password));
@@ -1478,6 +1633,17 @@ class CommandFlowFixesTest {
         @Override
         public CompletableFuture<DbResult<Boolean>> savePlayerKeepingSession(RegisteredPlayer player) {
             return recordSave();
+        }
+
+        @Override
+        public CompletableFuture<DbResult<Boolean>> updatePasswordHash(RegisteredPlayer player) {
+            return savePlayer(player);
+        }
+
+        @Override
+        public CompletableFuture<DbResult<Boolean>> updateTotpToken(
+                RegisteredPlayer player, boolean invalidateAuthorization) {
+            return invalidateAuthorization ? savePlayer(player) : savePlayerKeepingSession(player);
         }
 
         private CompletableFuture<DbResult<Boolean>> recordSave() {

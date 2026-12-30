@@ -536,6 +536,107 @@ class DatabaseManagerTest {
     }
 
     @Test
+    void reconcileVerifiedPremiumProfile_v4MojangUuidWithPreserveFlagRejectsDifferentIdentity() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+
+        UUID originalMojangUuid = UUID.randomUUID();
+        UUID recycledNicknameUuid = UUID.randomUUID();
+        insertRawPlayer("RecycledNick", null, originalMojangUuid.toString(), originalMojangUuid);
+        setPreserveUuid("RecycledNick", true);
+
+        var takeover = manager.reconcileVerifiedPremiumProfile("RecycledNick", recycledNicknameUuid).join();
+
+        assertTrue(takeover.isDatabaseError(),
+                "A v4 Mojang account must never transfer backend identity even if PRESERVE_UUID is true");
+        var stored = manager.findPlayerByNickname("RecycledNick").join();
+        assertNotNull(stored.getValue());
+        assertEquals(originalMojangUuid.toString(), stored.getValue().getPremiumUuid());
+    }
+
+    @Test
+    @SuppressWarnings("PMD.UnitTestContainsTooManyAsserts")
+    void reconcileVerifiedPremiumProfile_v4MojangUuidWithNullPremiumUuidRejectsDifferentIdentityAndBindsOwner()
+            throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+
+        UUID originalMojangUuid = UUID.randomUUID();
+        UUID recycledNicknameUuid = UUID.randomUUID();
+        insertRawPlayer("LegacyNullV4", null, null, originalMojangUuid);
+        setPreserveUuid("LegacyNullV4", true);
+
+        var takeover = manager.reconcileVerifiedPremiumProfile("LegacyNullV4", recycledNicknameUuid).join();
+
+        assertTrue(takeover.isDatabaseError(),
+                "A v4 AUTH row with null PREMIUMUUID must fail closed for a different Mojang identity");
+        assertNull(rawColumn("LegacyNullV4", "PREMIUMUUID"),
+                "Rejected identity must not stamp PREMIUMUUID");
+
+        var ownerResult = manager.reconcileVerifiedPremiumProfile("LegacyNullV4", originalMojangUuid).join();
+
+        assertFalse(ownerResult.isDatabaseError(), "Original v4 owner must still reconcile cleanly");
+        assertNotNull(ownerResult.getValue());
+        assertEquals(originalMojangUuid, ownerResult.getValue().backendUuid());
+        assertFalse(ownerResult.getValue().legacyUuidPreserved());
+        var stored = manager.findPlayerByNickname("LegacyNullV4").join().getValue();
+        assertNotNull(stored);
+        assertEquals(originalMojangUuid.toString(), stored.getPremiumUuid());
+        assertFalse(stored.isPreserveUuid(), "Original v4 owner should clear stale PRESERVE_UUID");
+    }
+
+    @Test
+    void targetedUpdate_evictsStaleCacheEntryWhenRowDeletedExternally() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+
+        RegisteredPlayer account = new RegisteredPlayer(
+                "GhostCached", "hash-v1", "127.0.0.1", UUID.randomUUID().toString());
+        assertTrue(manager.registerPlayerIfAbsent(account).join().getValue());
+        RegisteredPlayer cached = manager.findPlayerByNickname("GhostCached").join().getValue();
+        assertNotNull(cached);
+
+        try (Connection connection = DriverManager.getConnection(manager.getConfig().getJdbcUrl());
+             PreparedStatement delete = connection.prepareStatement(
+                     "DELETE FROM AUTH WHERE LOWERCASENICKNAME = ?")) {
+            delete.setString(1, "ghostcached");
+            assertEquals(1, delete.executeUpdate());
+        }
+
+        cached.setHash("hash-v2");
+        assertFalse(manager.updatePasswordHash(cached).join().getValue());
+        assertNull(manager.findPlayerByNickname("GhostCached").join().getValue(),
+                "A targeted update finding no row must evict the stale playerCache entry");
+    }
+
+    @Test
+    void targetedUpdates_preserveConcurrentColumnsAndNeverResurrectDeletedAccount() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+
+        RegisteredPlayer account = new RegisteredPlayer("TargetUser", "hash-v1", "127.0.0.1", UUID.randomUUID().toString());
+        assertTrue(manager.registerPlayerIfAbsent(account).join().getValue());
+
+        RegisteredPlayer staleForTotp = manager.findPlayerByNickname("TargetUser").join().getValue();
+        RegisteredPlayer passwordUpdate = manager.findPlayerByNickname("TargetUser").join().getValue();
+        passwordUpdate.setHash("hash-v2");
+        assertTrue(manager.updatePasswordHash(passwordUpdate).join().getValue());
+
+        staleForTotp.setTotpToken("NEWSECRET1234567");
+        staleForTotp.setHash("stale-hash-v1");
+        assertTrue(manager.updateTotpToken(staleForTotp, false).join().getValue());
+
+        RegisteredPlayer afterBoth = manager.findPlayerByNickname("TargetUser").join().getValue();
+        assertEquals("hash-v2", afterBoth.getHash(), "TOTP update must not clobber concurrent password change");
+        assertEquals("NEWSECRET1234567", afterBoth.getTotpToken());
+
+        assertTrue(manager.deletePlayer("TargetUser").join().getValue());
+        assertFalse(manager.updatePasswordHash(passwordUpdate).join().getValue(),
+                "Targeted update must never resurrect a deleted account");
+        assertFalse(manager.updateTotpToken(staleForTotp, false).join().getValue(),
+                "Targeted TOTP update must never resurrect a deleted account");
+        assertFalse(manager.clearConflictMode(staleForTotp).join().getValue(),
+                "Targeted conflict clear must never resurrect a deleted account");
+        assertNull(manager.findPlayerByNickname("TargetUser").join().getValue());
+    }
+
+    @Test
     void reconcileVerifiedPremiumProfile_passwordAccountStaysWithItsOwner() {
         assertTrue(manager.initialize().join(), "Database should initialize");
         String hash = "$2a$10$offlinehashvalueofflinehashvalueofflinehashval";

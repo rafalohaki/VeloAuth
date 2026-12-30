@@ -1,5 +1,7 @@
 package net.rafalohaki.veloauth.command;
 
+import net.rafalohaki.veloauth.util.PlayerMessages;
+
 import at.favre.lib.crypto.bcrypt.BCrypt;
 import com.velocitypowered.api.proxy.Player;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -104,7 +106,7 @@ class RegisterCommand extends AbstractPasswordCommand {
                 player.getUsername());
         ctx.completeRegistrationWithoutCommit(
                 operation, commitPermit,
-                () -> player.sendMessage(ctx.playerComponent(
+                () -> PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(
                         player, "security.brute_force.blocked", NamedTextColor.RED)));
         ctx.releaseCommandLock(operation.playerId(), operation);
         return false;
@@ -162,7 +164,7 @@ class RegisterCommand extends AbstractPasswordCommand {
         if (authContext.registeredPlayer() != null) {
             ctx.completeRegistrationWithoutCommit(
                     authContext.connectionOperation(), commitPermit,
-                    () -> authContext.player().sendMessage(ctx.playerComponent(
+                    () -> PlayerMessages.sendIfNotEmpty(authContext.player(), ctx.playerComponent(
                             authContext.player(), "auth.register.already_registered",
                             NamedTextColor.RED)));
             return;
@@ -170,7 +172,7 @@ class RegisterCommand extends AbstractPasswordCommand {
         if (exceedsIpRegistrationLimit(authContext, passwordSettings)) {
             ctx.completeRegistrationWithoutCommit(
                     authContext.connectionOperation(), commitPermit,
-                    () -> authContext.player().sendMessage(ctx.playerComponent(
+                    () -> PlayerMessages.sendIfNotEmpty(authContext.player(), ctx.playerComponent(
                             authContext.player(), "register.ip_limit_reached", NamedTextColor.RED)));
             return;
         }
@@ -189,7 +191,7 @@ class RegisterCommand extends AbstractPasswordCommand {
         }
         if (PostAuthFlow.execute(ctx, authContext, newPlayer, "registered")) {
             ctx.runIfConnectionCurrent(authContext.connectionOperation(), () -> {
-                authContext.player().sendMessage(ctx.playerComponent(
+                PlayerMessages.sendIfNotEmpty(authContext.player(), ctx.playerComponent(
                         authContext.player(), "auth.register.success", NamedTextColor.GREEN));
                 AuditLogService audit = ctx.plugin().getAuditLogService();
                 if (audit != null) {
@@ -253,7 +255,7 @@ class RegisterCommand extends AbstractPasswordCommand {
             case CREATED -> true;
             case DUPLICATE -> {
                 ctx.runIfConnectionCurrent(authContext.connectionOperation(),
-                        () -> authContext.player().sendMessage(ctx.playerComponent(
+                        () -> PlayerMessages.sendIfNotEmpty(authContext.player(), ctx.playerComponent(
                                 authContext.player(), "auth.register.already_registered",
                                 NamedTextColor.RED)));
                 yield false;
@@ -262,7 +264,7 @@ class RegisterCommand extends AbstractPasswordCommand {
             case COMMIT_UNKNOWN -> {
                 if (commitPermit.claimCommitUnknownMessage()) {
                     ctx.runIfConnectionCurrent(authContext.connectionOperation(),
-                            () -> authContext.player().sendMessage(ctx.playerComponent(
+                            () -> PlayerMessages.sendIfNotEmpty(authContext.player(), ctx.playerComponent(
                                     authContext.player(), "auth.registration.commit_unknown",
                                     NamedTextColor.RED)));
                 }

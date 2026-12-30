@@ -1,5 +1,7 @@
 package net.rafalohaki.veloauth.connection;
 
+import net.rafalohaki.veloauth.util.PlayerMessages;
+
 import com.velocitypowered.api.proxy.ConnectionRequestBuilder;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
@@ -50,7 +52,7 @@ final class BackendTimeoutRetry {
         if (lifecycle.isStale(state)) {
             return false;
         }
-        player.sendMessage(playerMessage(
+        PlayerMessages.sendIfNotEmpty(player, playerMessage(
                 player, settings, messages, "connection.retry", NamedTextColor.YELLOW));
 
         schedule(player, state, targetServer, serverName);

@@ -127,10 +127,10 @@ final class ReportRedactor {
             return input;
         }
         String redacted = YAML_KEY_VALUE.matcher(input).replaceAll(m ->
-                isSecretKey(m.group(2))
+                Matcher.quoteReplacement(isSecretKey(m.group(2))
                         ? m.group(1) + m.group(2) + m.group(3) + m.group(4)
                                 + m.group(5) + REDACTED + m.group(5)
-                        : m.group());
+                        : m.group()));
         return redactFlowMappingSecrets(redacted);
     }
 
@@ -192,13 +192,14 @@ final class ReportRedactor {
             return url;
         }
         String redacted = URL_CREDENTIALS.matcher(url)
-                .replaceAll(m -> m.group(1) + REDACTED + m.group(2));
+                .replaceAll(m -> Matcher.quoteReplacement(m.group(1) + REDACTED + m.group(2)));
         return redactSecretParameters(redacted);
     }
 
     private static String redactSecretParameters(String input) {
         return SECRET_PARAMETER.matcher(input)
-                .replaceAll(m -> isSecretKey(m.group(2)) ? m.group(1) + REDACTED : m.group());
+                .replaceAll(m -> Matcher.quoteReplacement(
+                        isSecretKey(m.group(2)) ? m.group(1) + REDACTED : m.group()));
     }
 
     /**
@@ -231,9 +232,10 @@ final class ReportRedactor {
         String redacted = DISCORD_WEBHOOK.matcher(input).replaceAll(REDACTED);
         redacted = redactAuthenticationCommands(redacted);
         redacted = BEARER_TOKEN.matcher(redacted)
-                .replaceAll(m -> m.group(1) + REDACTED);
+                .replaceAll(m -> Matcher.quoteReplacement(m.group(1) + REDACTED));
         redacted = LOG_KEY_VALUE.matcher(redacted)
-                .replaceAll(m -> isSecretKey(m.group(2)) ? m.group(1) + REDACTED : m.group());
+                .replaceAll(m -> Matcher.quoteReplacement(
+                        isSecretKey(m.group(2)) ? m.group(1) + REDACTED : m.group()));
         redacted = redactYaml(redacted);
         return redactConnectionUrl(redacted);
     }

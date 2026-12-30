@@ -66,6 +66,7 @@ for dependency in root.findall(f"{namespace}dependencies/{namespace}dependency")
 
 required_dependencies = {
     "com.velocitypowered:velocity-api": ("4.3.1", "provided"),
+    "com.velocitypowered:velocity-brigadier": ("1.0.0-SNAPSHOT", "provided"),
     "org.slf4j:slf4j-api": ("2.0.20", "provided"),
     "jakarta.inject:jakarta.inject-api": ("2.0.1", "provided"),
     "net.kyori:adventure-api": ("5.2.0", "provided"),
@@ -160,7 +161,7 @@ workflow_fragments = (
     "dependency-inventory:\n    if: ${{ github.event_name == 'push' || github.event_name == 'schedule' }}",
     "name: veloauth-osv-input-${{ github.sha }}",
     "osv-scan:\n    needs: dependency-inventory\n    if: ${{ github.event_name == 'push' || github.event_name == 'schedule' }}",
-    "google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1",
+    "google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@b063649de1d90608953d3544d68935524358a428 # v2.8.1",
     "download-artifact: veloauth-osv-input-${{ github.sha }}",
     "--no-resolve\n        --lockfile=pom.xml\n"
     "        --lockfile=veloauth-${{ needs.dependency-inventory.outputs.version }}.cdx.json",
@@ -177,7 +178,7 @@ for evidence in (
     "Maven Dependency Plugin 3.11.0",
     "CycloneDX Maven Plugin 2.9.3",
     "Dependency Review v5.0.1",
-    "OSV-Scanner v2.7.1",
+    "OSV-Scanner v2.8.1",
     "advisory ID, reason, owner and expiry date",
     "There are no vulnerability allowlists",
 ):
@@ -301,8 +302,8 @@ if sbom_path:
         ("io.netty", "netty-codec-base", "4.2.21.Final"),
         ("com.mysql", "mysql-connector-j", "26.10.0"),
         ("org.postgresql", "postgresql", "42.7.15"),
-        ("com.h2database", "h2", "2.5.252"),
-        ("org.xerial", "sqlite-jdbc", "3.54.1.0"),
+        ("com.h2database", "h2", "2.6.260"),
+        ("org.xerial", "sqlite-jdbc", "3.55.0.0"),
     }
     missing_components = required_components - components
     if missing_components:

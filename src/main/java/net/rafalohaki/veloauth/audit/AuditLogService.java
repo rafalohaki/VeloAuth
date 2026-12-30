@@ -2,33 +2,60 @@ package net.rafalohaki.veloauth.audit;
 
 import net.rafalohaki.veloauth.database.AuditLogDao;
 import net.rafalohaki.veloauth.model.AuditLogEntry;
-import net.rafalohaki.veloauth.util.VirtualThreadExecutorProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.Marker;
 import org.slf4j.MarkerFactory;
 
 import java.util.Locale;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * Async-safe audit log writer. Hot path callers (login, register, 2FA verify)
- * call {@link #record} and return immediately; persistence happens on a virtual thread.
+ * Bounded async audit log writer. Hot path callers (login, register, 2FA verify)
+ * call {@link #save} and return immediately without blocking or spawning unbounded threads.
  *
- * <p>Disabling via {@code settings.audit-log.enabled=false} short-circuits every call,
- * so no DB traffic is generated.
+ * <p>A single daemon writer thread drains a fixed-capacity queue so audit spikes during
+ * connection floods cannot exhaust the shared database connection pool.
  */
 public class AuditLogService {
 
     private static final Marker AUDIT_MARKER = MarkerFactory.getMarker("AUDIT");
     private static final Logger logger = LoggerFactory.getLogger(AuditLogService.class);
     private static final int MAX_DETAILS_LENGTH = 512;
+    private static final int MAX_QUEUE_CAPACITY = 4096;
+    private static final long DROP_WARNING_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(30);
+    private static final long SHUTDOWN_JOIN_MILLIS = 2000L;
+    private static final long POLL_TIMEOUT_MILLIS = 200L;
 
     private final AuditLogDao dao;
     private final boolean enabled;
+    private final int queueCapacity;
+    private final BlockingQueue<AuditLogEntry> queue;
+    private final ReentrantLock lifecycleLock = new ReentrantLock();
+    private final AtomicBoolean writerStarted = new AtomicBoolean();
+    private final AtomicBoolean shutdownRequested = new AtomicBoolean();
+    private final AtomicLong droppedEvents = new AtomicLong();
+    private final AtomicLong lastDropWarningNanos =
+            new AtomicLong(System.nanoTime() - DROP_WARNING_INTERVAL_NANOS);
+    private volatile Thread writerThread;
 
     public AuditLogService(AuditLogDao dao, boolean enabled) {
+        this(dao, enabled, MAX_QUEUE_CAPACITY);
+    }
+
+    AuditLogService(AuditLogDao dao, boolean enabled, int queueCapacity) {
+        if (queueCapacity <= 0) {
+            throw new IllegalArgumentException("queueCapacity must be positive");
+        }
         this.dao = dao;
         this.enabled = enabled;
+        this.queueCapacity = queueCapacity;
+        this.queue = new ArrayBlockingQueue<>(queueCapacity);
     }
 
     public boolean isEnabled() {
@@ -36,11 +63,11 @@ public class AuditLogService {
     }
 
     /**
-     * Schedules an audit row for async write. Returns immediately;
-     * persistence failures are logged but never surfaced to callers.
+     * Enqueues an audit row for async write. Returns immediately; drops with rate-limited
+     * warning when the bounded queue is full so callers and the DB pool are never starved.
      */
     public void save(AuditEventType eventType, String playerLowercase, String ip, String details) {
-        if (!isEnabled() || eventType == null) {
+        if (!isEnabled() || eventType == null || !ensureWriterStarted()) {
             return;
         }
         AuditLogEntry entry = new AuditLogEntry(
@@ -50,17 +77,9 @@ public class AuditLogService {
                 System.currentTimeMillis(),
                 truncate(details)
         );
-
-        boolean submitted = VirtualThreadExecutorProvider.submitTask(() -> {
-            try {
-                dao.save(entry);
-            } catch (RuntimeException e) {
-                logger.warn(AUDIT_MARKER, "Audit write failed for event {}", entry.getEventType(), e);
-            }
-        });
-
-        if (!submitted && logger.isDebugEnabled()) {
-            logger.debug(AUDIT_MARKER, "Audit submit skipped (executor shutting down) — dropping {}", eventType);
+        if (!queue.offer(entry)) {
+            long dropped = droppedEvents.incrementAndGet();
+            logDropIfDue(dropped, eventType);
         }
     }
 
@@ -72,6 +91,32 @@ public class AuditLogService {
     }
 
     /**
+     * Stops accepting new audit events and briefly waits for queued rows to drain.
+     */
+    public void shutdown() {
+        Thread thread;
+        lifecycleLock.lock();
+        try {
+            if (!shutdownRequested.compareAndSet(false, true)) {
+                return;
+            }
+            thread = writerThread;
+        } finally {
+            lifecycleLock.unlock();
+        }
+        if (thread == null) {
+            return;
+        }
+        // Do not interrupt an in-flight JDBC write; the writer exits promptly after draining
+        // because idle polls time out every POLL_TIMEOUT_MILLIS.
+        try {
+            thread.join(SHUTDOWN_JOIN_MILLIS);
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
      * Removes entries older than {@code retentionDays} days. Returns deleted row count.
      */
     public int prune(int retentionDays) {
@@ -80,6 +125,77 @@ public class AuditLogService {
         }
         long cutoff = System.currentTimeMillis() - retentionDaysToMillis(retentionDays);
         return dao.deleteOlderThan(cutoff);
+    }
+
+    private boolean ensureWriterStarted() {
+        if (shutdownRequested.get()) {
+            return false;
+        }
+        if (writerStarted.get()) {
+            return true;
+        }
+        lifecycleLock.lock();
+        try {
+            if (shutdownRequested.get()) {
+                return false;
+            }
+            if (writerStarted.get()) {
+                return true;
+            }
+            Thread thread = Thread.ofPlatform()
+                    .daemon(true)
+                    .name("veloauth-audit-writer")
+                    .unstarted(this::drainLoop);
+            writerThread = thread;
+            writerStarted.set(true);
+            thread.start();
+            return true;
+        } finally {
+            lifecycleLock.unlock();
+        }
+    }
+
+    private void drainLoop() {
+        while (!shutdownRequested.get() || !queue.isEmpty()) {
+            AuditLogEntry entry = nextEntry();
+            if (entry == null) {
+                continue;
+            }
+            persistEntry(entry);
+        }
+    }
+
+    private AuditLogEntry nextEntry() {
+        if (shutdownRequested.get()) {
+            return queue.poll();
+        }
+        try {
+            return queue.poll(POLL_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+    }
+
+    private void persistEntry(AuditLogEntry entry) {
+        try {
+            dao.save(entry);
+        } catch (RuntimeException e) {
+            logger.warn(AUDIT_MARKER, "Audit write failed for event {}", entry.getEventType(), e);
+        }
+    }
+
+    private void logDropIfDue(long totalDropped, AuditEventType eventType) {
+        long now = System.nanoTime();
+        long previous = lastDropWarningNanos.get();
+        if (now - previous < DROP_WARNING_INTERVAL_NANOS) {
+            return;
+        }
+        if (lastDropWarningNanos.compareAndSet(previous, now) && logger.isWarnEnabled()) {
+            logger.warn(AUDIT_MARKER,
+                    "Audit queue full ({} capacity) — dropped {} events so far (latest: {})",
+                    queueCapacity, totalDropped, eventType);
+        }
     }
 
     private long retentionDaysToMillis(int days) {

@@ -41,13 +41,11 @@ final class JdbcUrlBuilder {
     }
 
     private static String processConnectionParameters(String connectionParameters) {
-        if (connectionParameters == null || connectionParameters.trim().isEmpty()) {
+        if (connectionParameters == null) {
             return "";
         }
-        if (!connectionParameters.startsWith("?") && !connectionParameters.startsWith("&")) {
-            return "?" + connectionParameters;
-        }
-        return connectionParameters;
+        String normalized = connectionParameters.trim().replaceFirst("^[?&]+", "");
+        return normalized.isEmpty() ? "" : "?" + normalized;
     }
 
     private static String buildMySqlUrl(String hostname, int port, String database, String params) {

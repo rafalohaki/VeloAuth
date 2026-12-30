@@ -253,6 +253,10 @@ security:
 
 Counters apply **on top of** `min-password-length`. Validation error messages (`validation.password.needs_digit/upper/lower/special`) are localized to all 23 supported languages.
 
+### Disabling individual messages
+
+Set a message key to an empty value in `plugins/veloauth/lang/messages_<lang>.properties` (for example `connection.connecting=`) to suppress that chat message without sending a blank line. Empty entries are preserved across upgrades and reloads. With `detect-client-language: true`, overriding a key to empty applies only to that language file (and fallback for players using it). Disconnect messages still disconnect the player, using an empty reason when cleared.
+
 ### Message colors and HEX gradients
 
 Player-facing messages in `plugins/veloauth/lang/messages_<lang>.properties` support legacy colors, decorations, and six-digit RGB colors. The recommended HEX form is `<#RRGGBB>`; legacy `&#RRGGBB`, `§#RRGGBB`, and `§x§R§R§G§G§B§B` forms are also accepted.

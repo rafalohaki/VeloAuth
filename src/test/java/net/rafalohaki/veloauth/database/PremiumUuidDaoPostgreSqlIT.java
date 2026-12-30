@@ -110,7 +110,8 @@ class PremiumUuidDaoPostgreSqlIT {
     @SuppressWarnings("PMD.UnitTestContainsTooManyAsserts")
     void legacyLimboAuthMigrationPreservesHistoricalUuidAndIsIdempotentOnPostgreSql()
             throws java.sql.SQLException {
-        UUID historicalUuid = UUID.randomUUID();
+        UUID historicalUuid = UUID.nameUUIDFromBytes(
+                "OfflinePlayer:LegacyPlayer".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         try (Connection connection = openScopedConnection();
              Statement statement = connection.createStatement()) {
             statement.executeUpdate("""

@@ -5,6 +5,7 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.rafalohaki.veloauth.config.Settings;
 import net.rafalohaki.veloauth.i18n.Messages;
+import net.rafalohaki.veloauth.util.PlayerMessages;
 import static net.rafalohaki.veloauth.util.PlayerMessages.playerMessage;
 import static net.rafalohaki.veloauth.util.PlayerMessages.playerText;
 
@@ -30,14 +31,14 @@ final class TransferNotifier {
             return;
         }
         Component message = playerMessage(player, settings, messages, messageKey, color);
-        if (message == null || Component.empty().equals(message) || lifecycle.isStale(state)) {
+        if (PlayerMessages.isVisuallyEmpty(message) || lifecycle.isStale(state)) {
             return;
         }
         player.sendMessage(message);
     }
 
     void sendGameError(Player player) {
-        player.sendMessage(playerMessage(
+        PlayerMessages.sendIfNotEmpty(player, playerMessage(
                 player, settings, messages,
                 CONNECTION_ERROR_GAME_SERVER, NamedTextColor.RED,
                 playerText(player, settings, messages, MSG_ERROR_UNKNOWN)));
@@ -51,7 +52,7 @@ final class TransferNotifier {
 
     void sendGameErrorIfCurrent(Player player, PlayerTransferState state, String reason) {
         if (!lifecycle.isStale(state)) {
-            player.sendMessage(playerMessage(
+            PlayerMessages.sendIfNotEmpty(player, playerMessage(
                     player, settings, messages,
                     CONNECTION_ERROR_GAME_SERVER, NamedTextColor.RED, reason));
         }

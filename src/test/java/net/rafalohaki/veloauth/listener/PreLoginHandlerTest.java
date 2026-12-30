@@ -631,4 +631,17 @@ class PreLoginHandlerTest {
         assertEquals(premiumUuid, result.premiumUuid(), "Should return stale UUID");
         // Note: Background refresh is async, tested separately if needed
     }
+
+    @Test
+    void isNicknameConflict_WhitespaceOnlyPremiumUuid_DoesNotFlagNameSnipe() {
+        RegisteredPlayer existing = new RegisteredPlayer(
+                "BlankPrem", null, "127.0.0.1", UUID.randomUUID().toString());
+        existing.setPremiumUuid("   ");
+        NicknameConflictResolver resolver = new NicknameConflictResolver(
+                premiumResolverService, settings, databaseManager, messages, logger);
+
+        boolean conflict = resolver.isNicknameConflict(existing, true, true, UUID.randomUUID());
+
+        assertFalse(conflict, "Whitespace-only PREMIUMUUID must not throw or falsely trigger name-snipe conflict");
+    }
 }

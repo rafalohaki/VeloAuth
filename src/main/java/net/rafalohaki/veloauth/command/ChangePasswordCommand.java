@@ -1,5 +1,7 @@
 package net.rafalohaki.veloauth.command;
 
+import net.rafalohaki.veloauth.util.PlayerMessages;
+
 import at.favre.lib.crypto.bcrypt.BCrypt;
 import com.velocitypowered.api.proxy.Player;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -38,7 +40,7 @@ class ChangePasswordCommand extends AbstractPasswordCommand {
             return true;
         }
         if (invocation.source() instanceof Player player) {
-            player.sendMessage(ctx.playerComponent(player, "auth.must_login", NamedTextColor.RED));
+            PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(player, "auth.must_login", NamedTextColor.RED));
         }
         return false;
     }
@@ -63,6 +65,11 @@ class ChangePasswordCommand extends AbstractPasswordCommand {
         }
 
         try {
+            java.net.InetAddress playerAddress =
+                    net.rafalohaki.veloauth.util.PlayerAddressUtils.getPlayerAddress(player);
+            if (ctx.rejectRateLimited(player, playerAddress, operation)) {
+                return;
+            }
             AuthenticationContext authCtx = preparePasswordChange(player, operation);
             if (authCtx == null) {
                 return;
@@ -91,7 +98,7 @@ class ChangePasswordCommand extends AbstractPasswordCommand {
         }
         if (authCtx.registeredPlayer() == null) {
             ctx.runIfConnectionCurrent(operation,
-                    () -> authCtx.player().sendMessage(ctx.playerComponent(
+                    () -> PlayerMessages.sendIfNotEmpty(authCtx.player(), ctx.playerComponent(
                             authCtx.player(), "auth.login.not_registered",
                             NamedTextColor.RED)));
             return null;
@@ -105,26 +112,27 @@ class ChangePasswordCommand extends AbstractPasswordCommand {
             // Premium accounts have no password hash — same guard as LoginCommand,
             // otherwise BCrypt.verify throws IllegalArgumentException on null hash.
             ctx.runIfConnectionCurrent(authCtx.connectionOperation(),
-                    () -> authCtx.player().sendMessage(ctx.playerComponent(
+                    () -> PlayerMessages.sendIfNotEmpty(authCtx.player(), ctx.playerComponent(
                             authCtx.player(), "auth.login.not_registered",
                             NamedTextColor.RED)));
             return false;
         }
         BCrypt.Result result = BCrypt.verifyer().verify(oldPassword.toCharArray(), hash);
-        if (!ctx.isConnectionCurrent(authCtx.connectionOperation())) {
-            return false;
-        }
         if (!result.verified) {
-            ctx.runIfConnectionCurrent(authCtx.connectionOperation(), () -> {
-                authCtx.player().sendMessage(ctx.playerComponent(
-                        authCtx.player(), "auth.changepassword.incorrect_old_password",
-                        NamedTextColor.RED));
-                SecurityUtils.registerFailedLogin(
-                        authCtx.playerAddress(), authCtx.username(), ctx.authCache());
-            });
+            // Account the guess before checking connection currency so disconnecting mid-BCrypt
+            // cannot grant unlimited unthrottled password guesses (matches LoginCommand).
+            SecurityUtils.registerFailedLogin(
+                    authCtx.playerAddress(), authCtx.username(), ctx.authCache());
+            if (authCtx.playerAddress() != null) {
+                ctx.ipRateLimiter().incrementAttempts(authCtx.playerAddress());
+            }
+            ctx.runIfConnectionCurrent(authCtx.connectionOperation(),
+                    () -> PlayerMessages.sendIfNotEmpty(authCtx.player(), ctx.playerComponent(
+                            authCtx.player(), "auth.changepassword.incorrect_old_password",
+                            NamedTextColor.RED)));
             return false;
         }
-        return true;
+        return ctx.isConnectionCurrent(authCtx.connectionOperation());
     }
 
     private boolean updatePassword(
@@ -138,7 +146,7 @@ class ChangePasswordCommand extends AbstractPasswordCommand {
         }
         authCtx.registeredPlayer().setHash(newHashedPassword);
         try {
-            var saveResult = ctx.databaseManager().savePlayer(authCtx.registeredPlayer()).join();
+            var saveResult = ctx.databaseManager().updatePasswordHash(authCtx.registeredPlayer()).join();
             if (ctx.handleDatabaseError(saveResult, authCtx.username(), authCtx.player(),
                     "Password change save failed for", authCtx.connectionOperation())) {
                 return false;
@@ -176,7 +184,7 @@ class ChangePasswordCommand extends AbstractPasswordCommand {
         disconnectDuplicateSessions(origin, authCtx.username(), playerIp);
 
         ctx.runIfConnectionCurrent(authCtx.connectionOperation(),
-                () -> authCtx.player().sendMessage(ctx.playerComponent(
+                () -> PlayerMessages.sendIfNotEmpty(authCtx.player(), ctx.playerComponent(
                         authCtx.player(), "auth.changepassword.success",
                         NamedTextColor.GREEN)));
         if (ctx.logger().isInfoEnabled()) {

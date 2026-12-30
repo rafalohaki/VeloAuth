@@ -242,4 +242,36 @@ class AuthTimeoutSchedulerTest {
         verify(player, never()).disconnect(any());
         verifyNoInteractions(messages, authCache, connectionManager);
     }
+
+    @Test
+    void staleReminderCallback_DoesNotErasePromptForNewerConnection() {
+        ReminderFixture fixture = new ReminderFixture(0);
+        ScheduledTask firstTask = mock(ScheduledTask.class);
+        ScheduledTask secondTask = mock(ScheduledTask.class);
+        when(fixture.reminderBuilder.schedule()).thenReturn(firstTask);
+        when(fixture.timeoutBuilder.schedule()).thenReturn(secondTask);
+
+        fixture.scheduler.schedule(fixture.player);
+        Consumer<ScheduledTask> firstCallback = fixture.callbacks.get(0);
+
+        // Second connection replaces the reminder and installs an account-specific prompt
+        fixture.scheduler.schedule(fixture.player);
+        Consumer<ScheduledTask> secondCallback = fixture.callbacks.get(1);
+        fixture.scheduler.useReminderPrompt(
+                fixture.playerUuid, "auth.account_exists", NamedTextColor.GREEN);
+
+        // Old reminder fires when player is temporarily inactive -> must NOT wipe new prompt
+        when(fixture.player.isActive()).thenReturn(false);
+        firstCallback.accept(firstTask);
+
+        // New reminder fires for active player -> must still use the login-specific prompt
+        when(fixture.player.isActive()).thenReturn(true);
+        secondCallback.accept(secondTask);
+
+        org.mockito.ArgumentCaptor<Component> sent =
+                org.mockito.ArgumentCaptor.forClass(Component.class);
+        verify(fixture.player).sendMessage(sent.capture());
+        assertEquals("Your account already exists! Use /login <password>",
+                PlainTextComponentSerializer.plainText().serialize(sent.getValue()));
+    }
 }

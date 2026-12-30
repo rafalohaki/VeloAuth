@@ -110,4 +110,36 @@ class DatabaseConfigTest {
         start.await();
         return dao.insertPlayerIfAbsent(player);
     }
+
+    @Test
+    void jdbcUrlBuilder_normalizesLeadingAmpersandConnectionParameters() {
+        String mysqlUrl = JdbcUrlBuilder.build(
+                DatabaseType.MYSQL, "db.example", 3306, "veloauth",
+                " &useSSL=true&serverTimezone=UTC ", null);
+        assertEquals("jdbc:mysql://db.example:3306/veloauth?useSSL=true&serverTimezone=UTC", mysqlUrl);
+
+        String pgUrl = JdbcUrlBuilder.build(
+                DatabaseType.POSTGRESQL, "db.example", 5432, "veloauth",
+                "&applicationName=VeloAuth", null);
+        assertEquals(
+                "jdbc:postgresql://db.example:5432/veloauth?applicationName=VeloAuth&ssl=true&sslmode=require&prepareThreshold=0",
+                pgUrl);
+    }
+
+    @Test
+    void hikariConfigParams_preservesLongMaxLifetimeAboveIntMaxValue() {
+        long thirtyDaysMs = 30L * 24 * 60 * 60 * 1000;
+        HikariConfigParams params = HikariConfigParams.builder()
+                .storageType("MYSQL")
+                .hostname("localhost")
+                .port(3306)
+                .database("veloauth")
+                .user("user")
+                .password("pass")
+                .connectionPoolSize(5)
+                .maxLifetime(thirtyDaysMs)
+                .build();
+
+        assertEquals(thirtyDaysMs, params.maxLifetime());
+    }
 }

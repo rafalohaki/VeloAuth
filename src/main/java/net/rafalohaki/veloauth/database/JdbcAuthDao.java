@@ -93,7 +93,10 @@ final class JdbcAuthDao {
                 "UPDATE AUTH SET LOGINIP = ?, LOGINDATE = ? WHERE LOWERCASENICKNAME = ?",
                 "UPDATE AUTH SET CONFLICT_MODE = ?, CONFLICT_TIMESTAMP = ?, ORIGINAL_NICKNAME = ?"
                         + " WHERE LOWERCASENICKNAME = ?",
-                "SELECT COUNT(*) FROM AUTH WHERE IP = ?"),
+                "SELECT COUNT(*) FROM AUTH WHERE IP = ?",
+                "UPDATE AUTH SET HASH = ? WHERE LOWERCASENICKNAME = ?",
+                "UPDATE AUTH SET TOTPTOKEN = ? WHERE LOWERCASENICKNAME = ?",
+                "UPDATE AUTH SET PREMIUMUUID = ?, PRESERVE_UUID = ? WHERE LOWERCASENICKNAME = ?"),
         QUOTED(
                 "SELECT \"NICKNAME\", \"LOWERCASENICKNAME\", \"HASH\", \"IP\", \"LOGINIP\", \"UUID\", \"REGDATE\","
                         + " \"LOGINDATE\", \"PREMIUMUUID\", \"PRESERVE_UUID\", \"TOTPTOKEN\", \"ISSUEDTIME\","
@@ -111,7 +114,10 @@ final class JdbcAuthDao {
                 "UPDATE \"AUTH\" SET \"LOGINIP\" = ?, \"LOGINDATE\" = ? WHERE \"LOWERCASENICKNAME\" = ?",
                 "UPDATE \"AUTH\" SET \"CONFLICT_MODE\" = ?, \"CONFLICT_TIMESTAMP\" = ?,"
                         + " \"ORIGINAL_NICKNAME\" = ? WHERE \"LOWERCASENICKNAME\" = ?",
-                "SELECT COUNT(*) FROM \"AUTH\" WHERE \"IP\" = ?");
+                "SELECT COUNT(*) FROM \"AUTH\" WHERE \"IP\" = ?",
+                "UPDATE \"AUTH\" SET \"HASH\" = ? WHERE \"LOWERCASENICKNAME\" = ?",
+                "UPDATE \"AUTH\" SET \"TOTPTOKEN\" = ? WHERE \"LOWERCASENICKNAME\" = ?",
+                "UPDATE \"AUTH\" SET \"PREMIUMUUID\" = ?, \"PRESERVE_UUID\" = ? WHERE \"LOWERCASENICKNAME\" = ?");
         private final String selectPlayer;
         private final String insertPlayer;
         private final String updatePlayer;
@@ -119,7 +125,11 @@ final class JdbcAuthDao {
         private final String updateLoginData;
         private final String markNicknameConflict;
         private final String countByIp;
+        private final String updatePasswordHash;
+        private final String updateTotpToken;
+        private final String updatePremiumBinding;
 
+        @SuppressWarnings("java:S107")
         SqlDialect(
                 String selectPlayer,
                 String insertPlayer,
@@ -127,7 +137,10 @@ final class JdbcAuthDao {
                 String deletePlayer,
                 String updateLoginData,
                 String markNicknameConflict,
-                String countByIp) {
+                String countByIp,
+                String updatePasswordHash,
+                String updateTotpToken,
+                String updatePremiumBinding) {
             this.selectPlayer = selectPlayer;
             this.insertPlayer = insertPlayer;
             this.updatePlayer = updatePlayer;
@@ -135,6 +148,9 @@ final class JdbcAuthDao {
             this.updateLoginData = updateLoginData;
             this.markNicknameConflict = markNicknameConflict;
             this.countByIp = countByIp;
+            this.updatePasswordHash = updatePasswordHash;
+            this.updateTotpToken = updateTotpToken;
+            this.updatePremiumBinding = updatePremiumBinding;
         }
     }
 
@@ -182,12 +198,25 @@ final class JdbcAuthDao {
         }
 
         try (Connection connection = openConnection()) {
+            boolean previousAutoCommit = connection.getAutoCommit();
             connection.setAutoCommit(false);
-            if (permit.isCancelled()) {
-                connection.rollback();
-                return DatabaseManager.RegistrationResult.CANCELLED;
+            try {
+                if (permit.isCancelled()) {
+                    connection.rollback();
+                    return DatabaseManager.RegistrationResult.CANCELLED;
+                }
+                return executeRegistrationTransaction(connection, player, permit);
+            } finally {
+                restoreAutoCommitQuietly(connection, previousAutoCommit);
             }
-            return executeRegistrationTransaction(connection, player, permit);
+        }
+    }
+
+    private static void restoreAutoCommitQuietly(Connection connection, boolean previousAutoCommit) {
+        try {
+            connection.setAutoCommit(previousAutoCommit);
+        } catch (SQLException _) {
+            // Preserve the transaction result or primary failure when restoring auto-commit fails.
         }
     }
 
@@ -310,8 +339,57 @@ final class JdbcAuthDao {
     }
 
     /**
-     * Marks an existing row as in nickname conflict. Never inserts: an account deleted meanwhile
-     * must stay deleted.
+     * Updates only {@code HASH} on an existing AUTH row. Never inserts: an account deleted
+     * concurrently must stay deleted.
+     *
+     * @return {@code true} when a row was updated, {@code false} when the account no longer exists
+     */
+    public boolean updatePasswordHash(RegisteredPlayer player) throws SQLException {
+        Objects.requireNonNull(player, PLAYER_MUST_NOT_BE_NULL);
+        try (Connection connection = openConnection();
+                PreparedStatement statement = connection.prepareStatement(sql.updatePasswordHash)) {
+            statement.setString(1, player.getHash());
+            statement.setString(2, player.getLowercaseNickname());
+            return statement.executeUpdate() > 0;
+        }
+    }
+
+    /**
+     * Updates only {@code TOTPTOKEN} on an existing AUTH row. Never inserts: an account deleted
+     * concurrently must stay deleted.
+     *
+     * @return {@code true} when a row was updated, {@code false} when the account no longer exists
+     */
+    public boolean updateTotpToken(RegisteredPlayer player) throws SQLException {
+        Objects.requireNonNull(player, PLAYER_MUST_NOT_BE_NULL);
+        try (Connection connection = openConnection();
+                PreparedStatement statement = connection.prepareStatement(sql.updateTotpToken)) {
+            statement.setString(1, player.getTotpToken());
+            statement.setString(2, player.getLowercaseNickname());
+            return statement.executeUpdate() > 0;
+        }
+    }
+
+    /**
+     * Updates only {@code PREMIUMUUID} and {@code PRESERVE_UUID} on an existing AUTH row.
+     * Never inserts: an account deleted concurrently must stay deleted.
+     *
+     * @return {@code true} when a row was updated, {@code false} when the account no longer exists
+     */
+    public boolean updatePremiumBinding(RegisteredPlayer player) throws SQLException {
+        Objects.requireNonNull(player, PLAYER_MUST_NOT_BE_NULL);
+        try (Connection connection = openConnection();
+                PreparedStatement statement = connection.prepareStatement(sql.updatePremiumBinding)) {
+            statement.setString(1, player.getPremiumUuid());
+            statement.setBoolean(2, player.isPreserveUuid());
+            statement.setString(3, player.getLowercaseNickname());
+            return statement.executeUpdate() > 0;
+        }
+    }
+
+    /**
+     * Updates conflict tracking columns on an existing AUTH row. Never inserts: an account
+     * deleted meanwhile must stay deleted.
      *
      * @return {@code true} when a row was updated, {@code false} when the account no longer exists
      */

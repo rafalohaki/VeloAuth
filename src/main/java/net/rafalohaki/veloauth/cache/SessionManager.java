@@ -8,6 +8,7 @@ import org.slf4j.Marker;
 import org.slf4j.MarkerFactory;
 
 import java.time.Duration;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -36,7 +37,7 @@ class SessionManager {
      * cache is at capacity; no explicit guard needed.
      */
     void startSession(UUID uuid, String nickname, String ip) {
-        if (uuid == null || nickname == null) {
+        if (uuid == null || nickname == null || ip == null) {
             return;
         }
         AuthCache.ActiveSession session = new AuthCache.ActiveSession(uuid, nickname, ip);
@@ -93,7 +94,7 @@ class SessionManager {
             }
             return null;
         }
-        if (!session.getIp().equals(currentIp)) {
+        if (!Objects.equals(session.getIp(), currentIp)) {
             if (logger.isWarnEnabled()) {
                 logger.warn(SECURITY_MARKER, messages.get("security.session.ip.mismatch"),
                         uuid, session.getIp(), currentIp);

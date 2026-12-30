@@ -16,7 +16,7 @@ public record HikariConfigParams(
         String user,
         String password,
         int connectionPoolSize,
-        int maxLifetime,
+        long maxLifetime,
         String connectionParameters,
         Settings.PostgreSQLSettings postgreSQLSettings,
         boolean debugEnabled) {
@@ -33,7 +33,7 @@ public record HikariConfigParams(
         private String user;
         private String password;
         private int connectionPoolSize;
-        private int maxLifetime;
+        private long maxLifetime;
         private String connectionParameters;
         private Settings.PostgreSQLSettings postgreSQLSettings;
         private boolean debugEnabled;
@@ -45,7 +45,7 @@ public record HikariConfigParams(
         public Builder user(String user) { this.user = user; return this; }
         public Builder password(String password) { this.password = password; return this; }
         public Builder connectionPoolSize(int v) { this.connectionPoolSize = v; return this; }
-        public Builder maxLifetime(int v) { this.maxLifetime = v; return this; }
+        public Builder maxLifetime(long v) { this.maxLifetime = v; return this; }
         public Builder connectionParameters(String v) { this.connectionParameters = v; return this; }
         public Builder postgreSQLSettings(Settings.PostgreSQLSettings v) { this.postgreSQLSettings = v; return this; }
         public Builder debugEnabled(boolean v) { this.debugEnabled = v; return this; }

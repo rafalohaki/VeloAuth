@@ -1,12 +1,17 @@
 package net.rafalohaki.veloauth.listener;
 
 import com.velocitypowered.api.event.EventTask;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.mojang.brigadier.tree.RootCommandNode;
+import com.velocitypowered.api.command.CommandSource;
 import com.velocitypowered.api.event.command.CommandExecuteEvent;
+import com.velocitypowered.api.event.command.PlayerAvailableCommandsEvent;
 import com.velocitypowered.api.event.connection.LoginEvent;
 import com.velocitypowered.api.event.connection.PreLoginEvent;
 import com.velocitypowered.api.event.connection.DisconnectEvent;
 import com.velocitypowered.api.event.connection.PostLoginEvent;
 import com.velocitypowered.api.event.player.GameProfileRequestEvent;
+import com.velocitypowered.api.event.player.PlayerChatEvent;
 import com.velocitypowered.api.event.player.ServerConnectedEvent;
 import com.velocitypowered.api.event.player.ServerPreConnectEvent;
 import com.velocitypowered.api.proxy.InboundConnection;
@@ -1254,12 +1259,73 @@ class AuthListenerTest {
         when(player.getUsername()).thenReturn(username);
         when(player.getUniqueId()).thenReturn(verifiedPremiumUuid);
         when(player.getRemoteAddress()).thenReturn(address);
+        when(player.isOnlineMode()).thenReturn(true);
         LoginEvent loginEvent = new LoginEvent(player, "test-server-id");
 
         authListener.onLogin(loginEvent);
 
         assertFalse(loginEvent.getResult().isAllowed(),
                 "A failed UUID binding must never reach PostLogin/backend routing");
+    }
+
+    @Test
+    void onLogin_onlineModeWithoutAllowlistEntry_deniedFailClosed() {
+        String username = "EvictedBinding";
+        Player player = createTestPlayer(username, true, "192.0.2.44");
+        LoginEvent loginEvent = new LoginEvent(player, "test-server-id");
+
+        authListener.onLogin(loginEvent);
+
+        assertFalse(loginEvent.getResult().isAllowed(),
+                "Online-mode login without verified binding in allowlist must be denied fail-closed");
+    }
+
+    @Test
+    void onGameProfileRequest_floodgateAsyncFailure_deniedAtLoginEvent() {
+        String username = "AsyncFailure";
+        UUID verifiedPremiumUuid = UUID.randomUUID();
+        InetSocketAddress address = new InetSocketAddress("192.0.2.45", 25565);
+        InboundConnection connection = mock(InboundConnection.class);
+        when(connection.getRemoteAddress()).thenReturn(address);
+        when(settings.isFloodgateIntegrationEnabled()).thenReturn(true);
+        GameProfile originalProfile = new GameProfile(verifiedPremiumUuid, username, List.of());
+        when(databaseManager.reconcileVerifiedPremiumProfile(username, verifiedPremiumUuid))
+                .thenReturn(CompletableFuture.failedFuture(new RuntimeException("boom")));
+        GameProfileRequestEvent profileEvent = new GameProfileRequestEvent(connection, originalProfile, true);
+
+        await(authListener.onGameProfileRequest(profileEvent));
+
+        Player player = createTestPlayer(username, true, "192.0.2.45");
+        when(player.getRemoteAddress()).thenReturn(address);
+        LoginEvent loginEvent = new LoginEvent(player, "test-server-id");
+        authListener.onLogin(loginEvent);
+
+        assertFalse(loginEvent.getResult().isAllowed());
+    }
+
+    @Test
+    void onPlayerChat_UnauthenticatedDenied_AuthenticatedAndOnlineModeAllowed() {
+        Player unauth = createTestPlayer("UnauthChatter", false, "127.0.0.1");
+        activateConnection(unauth);
+        PlayerChatEvent unauthEvent = new PlayerChatEvent(unauth, "secretPasswordWithoutSlash");
+        authListener.onPlayerChat(unauthEvent);
+        assertFalse(unauthEvent.getResult().isAllowed());
+        verify(unauth).sendMessage(argThat((Component c) ->
+                PLAIN_TEXT.serialize(c).contains(messages.get("auth.must_login"))));
+
+        Player auth = createTestPlayer("AuthChatter", false, "127.0.0.2");
+        activateConnection(auth);
+        when(authCache.isPlayerAuthorized(auth.getUniqueId(), "127.0.0.2")).thenReturn(true);
+        when(authCache.hasActiveSession(auth.getUniqueId(), "AuthChatter", "127.0.0.2")).thenReturn(true);
+        PlayerChatEvent authEvent = new PlayerChatEvent(auth, "hello world");
+        authListener.onPlayerChat(authEvent);
+        assertTrue(authEvent.getResult().isAllowed());
+
+        Player online = createTestPlayer("PremiumChatter", true, "127.0.0.3");
+        activateConnection(online);
+        PlayerChatEvent onlineEvent = new PlayerChatEvent(online, "hello premium");
+        authListener.onPlayerChat(onlineEvent);
+        assertTrue(onlineEvent.getResult().isAllowed());
     }
 
     @Test
@@ -1514,6 +1580,71 @@ class AuthListenerTest {
         CommandExecuteEvent uninitEvent = new CommandExecuteEvent(player, "login secret");
         authListener.onCommandExecute(uninitEvent);
         assertFalse(uninitEvent.getResult().isAllowed());
+    }
+
+    @Test
+    void onAvailableCommands_UnauthenticatedPlayer_PrunesNonAuthCommands() throws Exception {
+        Player player = createTestPlayer("Attacker", false, "127.0.0.1");
+        activateConnection(player);
+        RootCommandNode<CommandSource> root = sampleCommandTree();
+
+        authListener.onAvailableCommands(new PlayerAvailableCommandsEvent(player, root));
+
+        List<String> visible = root.getChildren().stream().map(com.mojang.brigadier.tree.CommandNode::getName).toList();
+        assertTrue(visible.containsAll(List.of("login", "log", "l", "register", "reg", "logout")));
+        for (String hidden : List.of("lpv", "velocity", "server", "unregister", "vauth", "changepassword", "2fa")) {
+            assertFalse(visible.contains(hidden), "Expected hidden command: " + hidden);
+        }
+    }
+
+    @Test
+    void onAvailableCommands_PendingTotpLogin_KeepsTwoFactorCommands() throws Exception {
+        Player player = createTestPlayer("TwoFactorUser", false, "127.0.0.1");
+        activateConnection(player);
+        PendingTotpStore pendingStore = new PendingTotpStore(Duration.ofSeconds(60), null);
+        setPluginField("pendingTotpStore", pendingStore);
+        RegisteredPlayer row = new RegisteredPlayer();
+        row.setNickname("TwoFactorUser");
+        row.setUuid(player.getUniqueId().toString());
+        pendingStore.put(PendingTotpState.forLogin(player.getUniqueId(), row, "127.0.0.1"));
+        RootCommandNode<CommandSource> root = sampleCommandTree();
+
+        authListener.onAvailableCommands(new PlayerAvailableCommandsEvent(player, root));
+
+        List<String> visible = root.getChildren().stream().map(com.mojang.brigadier.tree.CommandNode::getName).toList();
+        assertTrue(visible.containsAll(List.of("login", "register", "logout", "2fa", "totp", "twofa")));
+        assertFalse(visible.contains("lpv"));
+        assertFalse(visible.contains("unregister"));
+    }
+
+    @Test
+    void onAvailableCommands_AuthorizedAndOnlineMode_KeepsAllCommands() throws Exception {
+        Player offlineAuth = createTestPlayer("LoggedIn", false, "127.0.0.1");
+        activateConnection(offlineAuth);
+        when(authCache.isPlayerAuthorized(offlineAuth.getUniqueId(), "127.0.0.1")).thenReturn(true);
+        when(authCache.hasActiveSession(offlineAuth.getUniqueId(), "LoggedIn", "127.0.0.1")).thenReturn(true);
+        RootCommandNode<CommandSource> offlineRoot = sampleCommandTree();
+        authListener.onAvailableCommands(new PlayerAvailableCommandsEvent(offlineAuth, offlineRoot));
+        assertNotNull(offlineRoot.getChild("lpv"));
+        assertNotNull(offlineRoot.getChild("unregister"));
+
+        Player onlinePlayer = createTestPlayer("PremiumAdmin", true, "127.0.0.2");
+        activateConnection(onlinePlayer);
+        RootCommandNode<CommandSource> onlineRoot = sampleCommandTree();
+        authListener.onAvailableCommands(new PlayerAvailableCommandsEvent(onlinePlayer, onlineRoot));
+        assertNotNull(onlineRoot.getChild("velocity"));
+        assertNotNull(onlineRoot.getChild("vauth"));
+    }
+
+    private static RootCommandNode<CommandSource> sampleCommandTree() {
+        RootCommandNode<CommandSource> root = new RootCommandNode<>();
+        for (String name : List.of(
+                "login", "log", "l", "register", "reg", "logout",
+                "2fa", "totp", "twofa",
+                "lpv", "velocity", "server", "unregister", "vauth", "changepassword")) {
+            root.addChild(LiteralArgumentBuilder.<CommandSource>literal(name).build());
+        }
+        return root;
     }
 
     private static Player createTestPlayer(String username, boolean onlineMode, String address) {

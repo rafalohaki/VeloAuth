@@ -87,11 +87,15 @@ public final class TotpService {
     }
 
     private static int parseCode(String code) {
-        try {
-            return Integer.parseInt(code);
-        } catch (NumberFormatException _) {
-            return INVALID_CODE;
+        int value = 0;
+        for (int i = 0; i < code.length(); i++) {
+            char c = code.charAt(i);
+            if (c < '0' || c > '9') {
+                return INVALID_CODE;
+            }
+            value = value * 10 + (c - '0');
         }
+        return value;
     }
 
     private static byte[] decodeSecret(String secretBase32) {

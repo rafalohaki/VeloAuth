@@ -348,7 +348,7 @@ final class VeloAuthStartup {
                         .user(plugin.settings.getDatabaseUser())
                         .password(plugin.settings.getDatabasePassword())
                         .connectionPoolSize(plugin.settings.getDatabaseConnectionPoolSize())
-                        .maxLifetime((int) plugin.settings.getDatabaseMaxLifetimeMillis())
+                        .maxLifetime(plugin.settings.getDatabaseMaxLifetimeMillis())
                         .connectionParameters(plugin.settings.getDatabaseConnectionParameters())
                         .postgreSQLSettings(plugin.settings.getPostgreSQLSettings())
                         .debugEnabled(plugin.settings.isDebugEnabled())

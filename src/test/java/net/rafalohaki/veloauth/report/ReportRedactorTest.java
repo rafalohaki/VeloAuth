@@ -373,4 +373,32 @@ class ReportRedactorTest {
         // The comment is preserved as-is (it's documentation, not a live secret)
         assertTrue(result.contains("# password: example-doc-password"), () -> "Comment was modified: " + result);
     }
+
+    @Test
+    void redact_dollarSignsAndBackslashesInNonSecretValues_doNotCrashAndArePreserved() {
+        String config = """
+                database:
+                  password: "secret$1\\path"
+                  storage-path: "C:\\Users\\admin\\veloauth"
+                  connection-url: "jdbc:postgresql://u:p@host:5432/db?app=$1\\test&password=top$secret\\1"
+                motd: "Welcome $100 \\ server $2y$10$abcdef"
+                """;
+
+        String redactedConfig = ReportRedactor.redact(config);
+
+        assertFalse(redactedConfig.contains("secret$1\\path"));
+        assertFalse(redactedConfig.contains("top$secret\\1"));
+        assertTrue(redactedConfig.contains("storage-path: \"C:\\Users\\admin\\veloauth\""),
+                () -> "Windows path corrupted: " + redactedConfig);
+        assertTrue(redactedConfig.contains("motd: \"Welcome $100 \\ server $2y$10$abcdef\""),
+                () -> "Dollar/backslash value corrupted: " + redactedConfig);
+
+        String log = "INFO hash=$2y$10$abcdef path=C:\\Users\\admin\\veloauth token=abc$1\\def";
+        String redactedLog = ReportRedactor.redactLog(log);
+
+        assertFalse(redactedLog.contains("abc$1\\def"));
+        assertTrue(redactedLog.contains("hash=$2y$10$abcdef"), () -> "Log hash corrupted: " + redactedLog);
+        assertTrue(redactedLog.contains("path=C:\\Users\\admin\\veloauth"), () -> "Log path corrupted: " + redactedLog);
+        assertTrue(redactedLog.contains("token=<redacted>"), () -> "Log token not redacted: " + redactedLog);
+    }
 }

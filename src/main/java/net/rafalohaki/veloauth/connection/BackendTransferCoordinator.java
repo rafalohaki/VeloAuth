@@ -5,10 +5,10 @@ import net.rafalohaki.veloauth.cache.AuthCache;
 import net.rafalohaki.veloauth.config.Settings;
 import net.rafalohaki.veloauth.i18n.Messages;
 import net.rafalohaki.veloauth.model.CachedAuthUser;
+import net.rafalohaki.veloauth.util.PlayerAddressUtils;
 import net.rafalohaki.veloauth.util.VirtualThreadExecutorProvider;
 import org.slf4j.Logger;
 
-import java.net.InetSocketAddress;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -62,7 +62,7 @@ final class BackendTransferCoordinator {
             return;
         }
         UUID playerUuid = player.getUniqueId();
-        String playerIp = getPlayerIp(player);
+        String playerIp = PlayerAddressUtils.getPlayerIp(player);
         CachedAuthUser cachedUser = authCache.getAuthorizedPlayer(playerUuid);
 
         if (!isVerifiedForAutoTransfer(player, state, cachedUser, playerUuid, playerIp)) {
@@ -138,13 +138,5 @@ final class BackendTransferCoordinator {
             logger.warn("Auto-transfer: failed to transfer player {} to backend",
                     player.getUsername());
         }
-    }
-
-    private String getPlayerIp(Player player) {
-        var address = player.getRemoteAddress();
-        if (address instanceof InetSocketAddress inetAddress) {
-            return inetAddress.getAddress().getHostAddress();
-        }
-        return "unknown";
     }
 }

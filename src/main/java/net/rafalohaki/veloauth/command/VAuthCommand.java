@@ -1,5 +1,7 @@
 package net.rafalohaki.veloauth.command;
 
+import net.rafalohaki.veloauth.util.PlayerMessages;
+
 import com.velocitypowered.api.command.CommandSource;
 import com.velocitypowered.api.command.SimpleCommand;
 import com.velocitypowered.api.proxy.Player;
@@ -9,8 +11,10 @@ import net.rafalohaki.veloauth.audit.AuditLogService;
 import net.rafalohaki.veloauth.config.Settings;
 import net.rafalohaki.veloauth.model.RegisteredPlayer;
 import net.rafalohaki.veloauth.util.PlayerAddressUtils;
+import net.rafalohaki.veloauth.util.UuidUtils;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CompletionException;
 import net.rafalohaki.veloauth.database.DatabaseManager;
@@ -52,7 +56,7 @@ class VAuthCommand implements SimpleCommand {
             return;
         }
 
-        String subcommand = args[0].toLowerCase();
+        String subcommand = args[0].toLowerCase(Locale.ROOT);
 
         switch (subcommand) {
             case "reload" -> ctx.runAsyncCommand(
@@ -65,7 +69,7 @@ class VAuthCommand implements SimpleCommand {
             case "2fa-remove" -> handleTwoFactorRemoveCommand(source, args);
             case "report" -> handleReportCommand(source);
             default -> {
-                source.sendMessage(ctx.messages().component(
+                PlayerMessages.sendIfNotEmpty(source, ctx.messages().component(
                         "admin.unknown_command", NamedTextColor.RED, subcommand));
                 sendAdminHelp(source);
             }
@@ -100,7 +104,7 @@ class VAuthCommand implements SimpleCommand {
         disconnectAfterTwoFactorRemoval(nickname);
         emitAdminAudit(source, nickname, registered);
 
-        source.sendMessage(ctx.messages().component(
+        PlayerMessages.sendIfNotEmpty(source, ctx.messages().component(
                 "admin.2fa.remove.success", NamedTextColor.GREEN, nickname));
     }
 
@@ -113,12 +117,12 @@ class VAuthCommand implements SimpleCommand {
 
         RegisteredPlayer registered = lookup.player();
         if (registered == null) {
-            source.sendMessage(ctx.messages().component(
+            PlayerMessages.sendIfNotEmpty(source, ctx.messages().component(
                     "admin.2fa.remove.not_found", NamedTextColor.RED, nickname));
             return null;
         }
         if (registered.getTotpToken() == null || registered.getTotpToken().isBlank()) {
-            source.sendMessage(ctx.messages().component(
+            PlayerMessages.sendIfNotEmpty(source, ctx.messages().component(
                     "admin.2fa.remove.not_enabled", NamedTextColor.YELLOW, nickname));
             return null;
         }
@@ -143,7 +147,7 @@ class VAuthCommand implements SimpleCommand {
 
     private boolean saveTwoFactorRemoval(
             CommandSource source, String nickname, RegisteredPlayer registered) {
-        var saveResult = ctx.databaseManager().savePlayer(registered).join();
+        var saveResult = ctx.databaseManager().updateTotpToken(registered, true).join();
         if (ctx.handleDatabaseError(saveResult, source, nickname, "Admin 2fa-remove save")) {
             return false;
         }
@@ -185,10 +189,10 @@ class VAuthCommand implements SimpleCommand {
     private void handleReloadCommand(CommandSource source) {
         boolean success = ctx.plugin().reloadConfig();
         if (success) {
-            source.sendMessage(ctx.messages().component("admin.reload.success", NamedTextColor.GREEN));
+            PlayerMessages.sendIfNotEmpty(source, ctx.messages().component("admin.reload.success", NamedTextColor.GREEN));
             sendLocalizedReloadWarning(source, ctx.settings().getPendingRestartChanges());
         } else {
-            source.sendMessage(ctx.messages().component("admin.reload.failed", NamedTextColor.RED));
+            PlayerMessages.sendIfNotEmpty(source, ctx.messages().component("admin.reload.failed", NamedTextColor.RED));
         }
     }
 
@@ -198,18 +202,18 @@ class VAuthCommand implements SimpleCommand {
             ctx.runAsyncCommand(source, () -> processSinglePlayerCacheReset(source, nickname), ERROR_DATABASE_QUERY);
         } else {
             ctx.authCache().clearAll();
-            source.sendMessage(ctx.messages().component("admin.cache_reset.success", NamedTextColor.GREEN));
+            PlayerMessages.sendIfNotEmpty(source, ctx.messages().component("admin.cache_reset.success", NamedTextColor.GREEN));
         }
     }
 
     private void handleReportCommand(CommandSource source) {
         Settings.OperationSettings operationSettings = ctx.settings().captureOperationSettings();
         if (!operationSettings.report().enabled()) {
-            source.sendMessage(ctx.messages().component("admin.report.disabled", NamedTextColor.RED));
+            PlayerMessages.sendIfNotEmpty(source, ctx.messages().component("admin.report.disabled", NamedTextColor.RED));
             return;
         }
-        source.sendMessage(ctx.messages().component("admin.report.generating", NamedTextColor.YELLOW));
-        source.sendMessage(ctx.messages().component("admin.report.warning", NamedTextColor.YELLOW));
+        PlayerMessages.sendIfNotEmpty(source, ctx.messages().component("admin.report.generating", NamedTextColor.YELLOW));
+        PlayerMessages.sendIfNotEmpty(source, ctx.messages().component("admin.report.warning", NamedTextColor.YELLOW));
         ctx.runAsyncCommand(
                 source, () -> processReport(source, operationSettings), ERROR_REPORT_FAILED);
     }
@@ -217,17 +221,17 @@ class VAuthCommand implements SimpleCommand {
     private void processReport(CommandSource source, Settings.OperationSettings operationSettings) {
         net.rafalohaki.veloauth.report.ReportService reportService = ctx.reportService();
         if (reportService == null) {
-            source.sendMessage(ctx.messages().component(
+            PlayerMessages.sendIfNotEmpty(source, ctx.messages().component(
                     ERROR_REPORT_FAILED, NamedTextColor.RED, "report service not initialized"));
             return;
         }
         net.rafalohaki.veloauth.report.ReportService.ReportResult result =
                 reportService.generateAndUpload(operationSettings);
         if (result.success()) {
-            source.sendMessage(ctx.messages().component(
+            PlayerMessages.sendIfNotEmpty(source, ctx.messages().component(
                     "admin.report.success", NamedTextColor.GREEN, result.url()));
         } else {
-            source.sendMessage(ctx.messages().component(
+            PlayerMessages.sendIfNotEmpty(source, ctx.messages().component(
                     ERROR_REPORT_FAILED, NamedTextColor.RED, result.error()));
         }
     }
@@ -241,7 +245,7 @@ class VAuthCommand implements SimpleCommand {
 
     private void sendMessages(CommandSource source, NamedTextColor color, String... keys) {
         for (String key : keys) {
-            source.sendMessage(ctx.messages().component(key, color));
+            PlayerMessages.sendIfNotEmpty(source, ctx.messages().component(key, color));
         }
     }
 
@@ -273,18 +277,18 @@ class VAuthCommand implements SimpleCommand {
             return;
         }
 
-        source.sendMessage(ctx.messages().component("admin.conflicts.header", NamedTextColor.YELLOW));
+        PlayerMessages.sendIfNotEmpty(source, ctx.messages().component("admin.conflicts.header", NamedTextColor.YELLOW));
 
         if (conflicts.isEmpty()) {
-            source.sendMessage(ctx.messages().component("admin.conflicts.none", NamedTextColor.GREEN));
+            PlayerMessages.sendIfNotEmpty(source, ctx.messages().component("admin.conflicts.none", NamedTextColor.GREEN));
             return;
         }
 
-        source.sendMessage(ctx.messages().component(
+        PlayerMessages.sendIfNotEmpty(source, ctx.messages().component(
                 "admin.conflicts.found", NamedTextColor.YELLOW, conflicts.size()));
 
         for (int i = 0; i < conflicts.size(); i++) {
-            source.sendMessage(ValidationUtils.createWarningComponent(
+            PlayerMessages.sendIfNotEmpty(source, ValidationUtils.createWarningComponent(
                     buildConflictInfo(conflicts.get(i), i + 1)));
         }
 
@@ -332,20 +336,24 @@ class VAuthCommand implements SimpleCommand {
 
         UUID playerUuid = playerLookup.playerUuid();
         if (playerUuid == null) {
-            source.sendMessage(ctx.messages().component(
+            PlayerMessages.sendIfNotEmpty(source, ctx.messages().component(
                     "admin.cache_reset.player_not_found", NamedTextColor.RED, nickname));
             return;
         }
 
         if (ctx.authCache().findAuthorizedPlayer(playerUuid).isEmpty()) {
-            source.sendMessage(ctx.messages().component(
+            PlayerMessages.sendIfNotEmpty(source, ctx.messages().component(
                     "admin.cache_reset.player_not_found", NamedTextColor.RED, nickname));
             return;
         }
 
         ctx.authCache().removeAuthorizedPlayer(playerUuid);
         ctx.authCache().endSession(playerUuid);
-        source.sendMessage(ctx.messages().component(
+        var pendingStore = ctx.pendingTotpStore();
+        if (pendingStore != null) {
+            pendingStore.invalidate(playerUuid);
+        }
+        PlayerMessages.sendIfNotEmpty(source, ctx.messages().component(
                 "admin.cache_reset.player", NamedTextColor.GREEN, nickname));
     }
 
@@ -390,7 +398,7 @@ class VAuthCommand implements SimpleCommand {
         statsMessage.append(ctx.messages().get("admin.stats.database_cache", dbCacheSize)).append("\n");
         statsMessage.append(ctx.messages().get("admin.stats.database_status", (Object) dbStatus));
 
-        source.sendMessage(ValidationUtils.createWarningComponent(statsMessage.toString()));
+        PlayerMessages.sendIfNotEmpty(source, ValidationUtils.createWarningComponent(statsMessage.toString()));
     }
 
     private PlayerLookupResult resolvePlayerUuid(CommandSource source, String nickname) {
@@ -411,19 +419,19 @@ class VAuthCommand implements SimpleCommand {
             return new PlayerLookupResult(null, false);
         }
 
-        try {
-            return new PlayerLookupResult(UUID.fromString(registeredPlayer.getUuid()), false);
-        } catch (IllegalArgumentException _) {
-            source.sendMessage(ctx.messages().component("admin.uuid_invalid", NamedTextColor.RED));
+        UUID playerUuid = UuidUtils.parseUuidSafely(registeredPlayer.getUuid());
+        if (playerUuid == null) {
+            PlayerMessages.sendIfNotEmpty(source, ctx.messages().component("admin.uuid_invalid", NamedTextColor.RED));
             return new PlayerLookupResult(null, true);
         }
+        return new PlayerLookupResult(playerUuid, false);
     }
 
     private void sendLocalizedReloadWarning(CommandSource source, java.util.Set<String> pendingChanges) {
         if (pendingChanges.isEmpty()) {
             return;
         }
-        source.sendMessage(ctx.messages().component(
+        PlayerMessages.sendIfNotEmpty(source, ctx.messages().component(
                 RELOAD_WARNING_KEY,
                 NamedTextColor.YELLOW,
                 String.join(", ", pendingChanges)));

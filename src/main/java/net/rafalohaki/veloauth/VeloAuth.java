@@ -116,7 +116,7 @@ public class VeloAuth {
                 
         if (logger.isDebugEnabled()) {
             logger.debug("VeloAuth konstruktor - Java {}, Velocity API {}",
-                    System.getProperty("java.version"),
+                    Runtime.version(),
                     server.getVersion().getVersion());
         }
     }
@@ -151,7 +151,7 @@ public class VeloAuth {
     private void logEnvironment() {
         if (logger.isDebugEnabled()) {
             logger.debug("Java: {}, Virtual Threads: {}",
-                    System.getProperty("java.version"),
+                    Runtime.version(),
                     Thread.currentThread().isVirtual() ? "Available" : "Unavailable");
         }
     }
@@ -384,7 +384,7 @@ public class VeloAuth {
         if (activeSettings == null || activeMessages == null) {
             return;
         }
-        player.sendMessage(PlayerMessages.playerMessage(
+        PlayerMessages.sendIfNotEmpty(player, PlayerMessages.playerMessage(
                 player, activeSettings, activeMessages,
                 "update.available", NamedTextColor.YELLOW,
                 release.latestVersion(), getVersion(), ModrinthVersionClient.PROJECT_URL));

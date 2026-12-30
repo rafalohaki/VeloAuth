@@ -48,6 +48,8 @@
         <exclude name="ControlStatementBraces"/>
         <!-- Fields near their usage can be more readable -->
         <exclude name="FieldDeclarationsShouldBeAtStartOfClass"/>
+        <!-- C89-style uninitialized declarations at block start conflict with modern Java minimal variable scope -->
+        <exclude name="LocalVariableDeclarationShouldBeAtStartOfBlock"/>
     </rule>
 
     <!-- Design -->

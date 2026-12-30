@@ -80,6 +80,8 @@ public final class SettingsValidator {
         }
         requireRange(settings.getDatabasePort(), 1, 65535,
                 "Database port must be in range 1-65535");
+        requireAtLeast(settings.getDatabaseMaxLifetimeMillis(), 0,
+                "database.max-lifetime-millis must be >= 0");
     }
 
     static void validateCache(Settings settings) {
@@ -391,7 +393,7 @@ public final class SettingsValidator {
         }
     }
 
-    private static void requireAtLeast(int value, int minimum, String message) {
+    private static void requireAtLeast(long value, long minimum, String message) {
         if (value < minimum) {
             throw new IllegalArgumentException(message);
         }

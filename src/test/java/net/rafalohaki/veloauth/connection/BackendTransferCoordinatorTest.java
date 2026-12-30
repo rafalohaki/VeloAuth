@@ -91,4 +91,16 @@ class BackendTransferCoordinatorTest {
         verify(lifecycle, never()).startConnectionIfCurrent(any(), any(), any());
         verify(lifecycle, never()).finishIfCurrent(any(), anyBoolean());
     }
+
+    @Test
+    void autoTransfer_UnresolvedRemoteAddress_DoesNotThrowNullPointerException() {
+        when(player.getUniqueId()).thenReturn(state.playerId());
+        when(player.getUsername()).thenReturn("UnresolvedPlayer");
+        when(player.getRemoteAddress())
+                .thenReturn(InetSocketAddress.createUnresolved("unresolvable.invalid", 25565));
+
+        coordinator.autoTransferFromAuthServerToBackend(player);
+
+        verify(lifecycle, never()).scheduleOwnedTask(any(), any(), anyLong(), any(), any());
+    }
 }

@@ -1,5 +1,7 @@
 package net.rafalohaki.veloauth.connection;
 
+import net.rafalohaki.veloauth.util.PlayerMessages;
+
 import com.velocitypowered.api.proxy.ConnectionRequestBuilder;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
@@ -94,7 +96,7 @@ final class BackendTransferAttempt {
             return BackendTransferOutcome.REJECTED;
         }
 
-        player.sendMessage(playerMessage(
+        PlayerMessages.sendIfNotEmpty(player, playerMessage(
                 player, settings, messages, "connection.connecting", NamedTextColor.YELLOW));
         if (logger.isDebugEnabled()) {
             logger.debug(messages.get(

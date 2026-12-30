@@ -93,7 +93,7 @@ public final class DatabaseErrorHandler {
                                       String operation, Logger logger, Messages messages) {
         return handleErrorCore(result, identifier, operation, logger,
                 () -> messages.component(DEFAULT_ERROR_KEY, NamedTextColor.RED),
-                source::sendMessage);
+                message -> PlayerMessages.sendIfNotEmpty(source, message));
     }
 
     /**
@@ -113,7 +113,7 @@ public final class DatabaseErrorHandler {
                                              String errorKey) {
         return handleErrorCore(result, player.getUsername(), operation, logger,
                 () -> playerMessage(player, settings, messages, errorKey, NamedTextColor.RED),
-                player::sendMessage);
+                message -> PlayerMessages.sendIfNotEmpty(player, message));
     }
 
     /**

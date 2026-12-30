@@ -115,7 +115,9 @@ final class PremiumLoginDecider {
         if (existingPlayer == null) {
             return false;
         }
-        if (result.premium() && existingPlayer.getPremiumUuid() == null && presentsSignedKey(event)) {
+        String existingPremiumUuid = existingPlayer.getPremiumUuid();
+        boolean missingPremiumUuid = existingPremiumUuid == null || existingPremiumUuid.isBlank();
+        if (result.premium() && missingPremiumUuid && presentsSignedKey(event)) {
             // A signed-key client on a nick with a password account: the Mojang handshake decides.
             // The password owner keeps the account and is told about the conflict.
             logger.info(SECURITY_MARKER,

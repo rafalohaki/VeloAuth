@@ -1,13 +1,18 @@
 package net.rafalohaki.veloauth.listener;
 
+import net.rafalohaki.veloauth.util.PlayerMessages;
+
 import com.velocitypowered.api.event.EventTask;
 import com.velocitypowered.api.event.Subscribe;
+import com.mojang.brigadier.tree.CommandNode;
 import com.velocitypowered.api.event.command.CommandExecuteEvent;
+import com.velocitypowered.api.event.command.PlayerAvailableCommandsEvent;
 import com.velocitypowered.api.event.connection.DisconnectEvent;
 import com.velocitypowered.api.event.connection.LoginEvent;
 import com.velocitypowered.api.event.connection.PostLoginEvent;
 import com.velocitypowered.api.event.connection.PreLoginEvent;
 import com.velocitypowered.api.event.player.GameProfileRequestEvent;
+import com.velocitypowered.api.event.player.PlayerChatEvent;
 import com.velocitypowered.api.event.player.ServerConnectedEvent;
 import com.velocitypowered.api.event.player.ServerPreConnectEvent;
 import com.velocitypowered.api.proxy.InboundConnection;
@@ -43,6 +48,7 @@ import jakarta.inject.Inject;
 import java.net.InetAddress;
 import java.net.SocketAddress;
 import java.time.Duration;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
@@ -76,8 +82,8 @@ public class AuthListener {
             .expireAfterWrite(PENDING_LOGIN_TTL)
             .build();
 
-    /** Fail-secure hand-off from GameProfileRequestEvent to LoginEvent. */
-    private final Cache<String, Boolean> rejectedProfileBindings = Caffeine.newBuilder()
+    /** Fail-closed allowlist hand-off from GameProfileRequestEvent to LoginEvent. */
+    private final Cache<String, Boolean> verifiedProfileBindings = Caffeine.newBuilder()
             .maximumSize(10_000)
             .expireAfterWrite(PENDING_LOGIN_TTL)
             .build();
@@ -340,17 +346,36 @@ public class AuthListener {
             return null;
         }
 
+        String bindingKey = profileBindingKey(event.getUsername(), event.getConnection());
+        verifiedProfileBindings.invalidate(bindingKey);
         UUID verifiedPremiumUuid = event.getOriginalProfile().getId();
-        if (verifiedPremiumUuid == null || isBedrockProfile(verifiedPremiumUuid, floodgateSettings)) {
+        if (verifiedPremiumUuid == null) {
+            logger.error(PREMIUM_MARKER,
+                    "Missing Mojang-verified UUID for {} - login will be denied",
+                    event.getUsername());
+            return null;
+        }
+        if (isBedrockProfile(verifiedPremiumUuid, floodgateSettings)) {
+            verifiedProfileBindings.put(bindingKey, Boolean.TRUE);
             return null;
         }
 
-        String bindingKey = profileBindingKey(event.getUsername(), event.getConnection());
         CompletableFuture<Void> reconciliation = isFloodgatePreLoginAsync(
                 event.getUsername(), floodgateSettings)
-                .thenCompose(floodgatePlayer -> Boolean.TRUE.equals(floodgatePlayer)
-                        ? CompletableFuture.completedFuture(null)
-                        : reconcileVerifiedProfile(event, verifiedPremiumUuid, bindingKey));
+                .thenCompose(floodgatePlayer -> {
+                    if (Boolean.TRUE.equals(floodgatePlayer)) {
+                        verifiedProfileBindings.put(bindingKey, Boolean.TRUE);
+                        return CompletableFuture.completedFuture(null);
+                    }
+                    return reconcileVerifiedProfile(event, verifiedPremiumUuid, bindingKey);
+                })
+                .exceptionally(throwable -> {
+                    verifiedProfileBindings.invalidate(bindingKey);
+                    logger.error(PREMIUM_MARKER,
+                            "Unexpected error reconciling Mojang-verified profile for {} - login will be denied",
+                            event.getUsername(), throwable);
+                    return null;
+                });
         return EventTask.resumeWhenComplete(reconciliation);
     }
 
@@ -360,7 +385,7 @@ public class AuthListener {
                 .handle((dbResult, throwable) -> {
                     if (throwable != null || dbResult == null || dbResult.isDatabaseError()
                             || dbResult.getValue() == null) {
-                        rejectedProfileBindings.put(bindingKey, Boolean.TRUE);
+                        verifiedProfileBindings.invalidate(bindingKey);
                         logger.error(PREMIUM_MARKER,
                                 "Unable to bind Mojang-verified profile for {} - login will be denied",
                                 event.getUsername(), throwable);
@@ -370,7 +395,7 @@ public class AuthListener {
                     DatabaseManager.PremiumProfileBinding binding = dbResult.getValue();
                     authCache.addPremiumPlayer(event.getUsername(), binding.verifiedPremiumUuid());
                     event.setGameProfile(event.getOriginalProfile().withId(binding.backendUuid()));
-                    rejectedProfileBindings.invalidate(bindingKey);
+                    verifiedProfileBindings.put(bindingKey, Boolean.TRUE);
                     return null;
                 });
     }
@@ -406,8 +431,9 @@ public class AuthListener {
         }
 
         String profileBindingKey = profileBindingKey(playerName, player);
-        if (rejectedProfileBindings.getIfPresent(profileBindingKey) != null) {
-            rejectedProfileBindings.invalidate(profileBindingKey);
+        Settings.PremiumSettings premiumSettings = settings.captureOperationSettings().premium();
+        if (premiumSettings.isCheckEnabled() && player.isOnlineMode()
+                && verifiedProfileBindings.asMap().remove(profileBindingKey) == null) {
             logger.warn(SECURITY_MARKER,
                     "Denying {} because the Mojang profile could not be safely bound to AUTH.UUID",
                     playerName);
@@ -441,7 +467,7 @@ public class AuthListener {
         Player player = event.getPlayer();
         UUID playerUuid = player.getUniqueId();
 
-        rejectedProfileBindings.invalidate(profileBindingKey(player.getUsername(), player));
+        verifiedProfileBindings.invalidate(profileBindingKey(player.getUsername(), player));
 
         boolean allowUnownedCleanup = allowsUnownedDisconnectCleanup(event, player);
         if (!connectionLifecycleRegistry.retire(
@@ -632,7 +658,43 @@ public class AuthListener {
                         "Blocked unauthenticated command attempt by {}", player.getUsername());
             }
             if (player.isActive()) {
-                player.sendMessage(playerMessage(
+                PlayerMessages.sendIfNotEmpty(player, playerMessage(
+                        player, settings, messages, "auth.must_login", NamedTextColor.RED));
+            }
+        });
+    }
+
+    /**
+     * Blocks proxy chat for unauthenticated players so external auth servers or expired sessions
+     * cannot relay spam or accidentally leak plaintext passwords typed without a leading slash.
+     */
+    // setResult is deprecated in Velocity for signed-chat warnings, but remains the only API
+    // to block unauthenticated proxy chat; authenticated players are never modified.
+    @SuppressWarnings("deprecation")
+    @Subscribe(priority = Short.MAX_VALUE)
+    public void onPlayerChat(PlayerChatEvent event) {
+        Player player = event.getPlayer();
+        if (!plugin.isInitialized()) {
+            event.setResult(PlayerChatEvent.ChatResult.denied());
+            return;
+        }
+        Operation operation = connectionLifecycleRegistry.capture(player);
+        if (operation == null) {
+            event.setResult(PlayerChatEvent.ChatResult.denied());
+            return;
+        }
+        if (isAllowedToExecuteCommands(player)) {
+            return;
+        }
+        event.setResult(PlayerChatEvent.ChatResult.denied());
+        connectionLifecycleRegistry.runIfCurrent(operation, () -> {
+            if (logger.isDebugEnabled()) {
+                // Never log raw chat text — players can mistype passwords without a slash.
+                logger.debug(SECURITY_MARKER,
+                        "Blocked unauthenticated chat message by {}", player.getUsername());
+            }
+            if (player.isActive()) {
+                PlayerMessages.sendIfNotEmpty(player, playerMessage(
                         player, settings, messages, "auth.must_login", NamedTextColor.RED));
             }
         });
@@ -686,11 +748,42 @@ public class AuthListener {
         if (!"verify".equals(subcommand)) {
             return false;
         }
+        return hasPendingTotpLogin(player);
+    }
+
+    private boolean hasPendingTotpLogin(Player player) {
         PendingTotpStore pendingStore = plugin.getPendingTotpStore();
         return pendingStore != null
                 && pendingStore.get(player.getUniqueId())
                         .filter(state -> state.kind() == PendingTotpState.Kind.LOGIN)
                         .isPresent();
+    }
+
+    /**
+     * Hides non-authentication commands from the client command tree until the player is
+     * authorized, complementing {@link #onCommandExecute(CommandExecuteEvent)} with reduced
+     * tab-completion reconnaissance. Runs last so commands registered by other plugins are pruned.
+     */
+    @Subscribe(priority = Short.MIN_VALUE)
+    public void onAvailableCommands(PlayerAvailableCommandsEvent event) {
+        Player player = event.getPlayer();
+        boolean initializedAndCurrent = plugin.isInitialized()
+                && connectionLifecycleRegistry.capture(player) != null;
+        if (initializedAndCurrent && isAllowedToExecuteCommands(player)) {
+            return;
+        }
+        boolean allowTwoFactor = initializedAndCurrent && hasPendingTotpLogin(player);
+        List<String> toRemove = event.getRootNode().getChildren().stream()
+                .map(CommandNode::getName)
+                .filter(name -> !initializedAndCurrent || !isVisiblePreAuthCommand(name, allowTwoFactor))
+                .toList();
+        toRemove.forEach(event.getRootNode()::removeChildByName);
+    }
+
+    private boolean isVisiblePreAuthCommand(String name, boolean allowTwoFactor) {
+        String label = name.toLowerCase(Locale.ROOT);
+        return PRE_AUTH_ALLOWED_COMMANDS.contains(label)
+                || (allowTwoFactor && TWO_FACTOR_COMMANDS.contains(label));
     }
 
     private static int findWhitespaceIndex(String text, int start) {
@@ -877,7 +970,7 @@ public class AuthListener {
 
         event.setResult(ServerPreConnectEvent.ServerResult.denied());
         connectionLifecycleRegistry.runIfCurrent(operation, () -> {
-            player.sendMessage(playerMessage(
+            PlayerMessages.sendIfNotEmpty(player, playerMessage(
                     player, settings, messages, "auth.must_login", NamedTextColor.RED));
 
             if (!checks.uuidMatches()) {
@@ -919,7 +1012,7 @@ public class AuthListener {
                 logger.debug(AUTH_MARKER, messages.get("player.connected.backend"),
                         player.getUsername(), serverName);
             }
-            player.sendMessage(playerMessage(
+            PlayerMessages.sendIfNotEmpty(player, playerMessage(
                     player, settings, messages, "general.welcome.full", NamedTextColor.GREEN));
         });
     }
@@ -961,7 +1054,7 @@ public class AuthListener {
         AtomicReference<String> username = new AtomicReference<>();
         if (!connectionLifecycleRegistry.runIfCurrent(operation, () -> {
             username.set(player.getUsername());
-            player.sendMessage(playerMessage(player, settings, messages, "auth.header", NamedTextColor.GOLD));
+            PlayerMessages.sendIfNotEmpty(player, playerMessage(player, settings, messages, "auth.header", NamedTextColor.GOLD));
         })) {
             return;
         }
@@ -973,7 +1066,7 @@ public class AuthListener {
                     logger.error("Error sending auth prompt for {}", username.get(), e);
                     // The player must never sit on the auth server without instructions -
                     // fall back to the generic prompt when the lookup itself failed.
-                    connectionLifecycleRegistry.runIfCurrent(operation, () -> player.sendMessage(
+                    connectionLifecycleRegistry.runIfCurrent(operation, () -> PlayerMessages.sendIfNotEmpty(player,
                             playerMessage(player, settings, messages, "auth.prompt.generic", NamedTextColor.YELLOW)));
                     return null;
                 });
@@ -981,17 +1074,17 @@ public class AuthListener {
 
     private void sendAuthPrompt(Player player, DbResult<RegisteredPlayer> dbResult) {
         if (dbResult.isDatabaseError()) {
-            player.sendMessage(playerMessage(player, settings, messages, "auth.prompt.generic", NamedTextColor.YELLOW));
+            PlayerMessages.sendIfNotEmpty(player, playerMessage(player, settings, messages, "auth.prompt.generic", NamedTextColor.YELLOW));
             return;
         }
 
         RegisteredPlayer registeredPlayer = dbResult.getValue();
         if (registeredPlayer != null) {
-            player.sendMessage(playerMessage(player, settings, messages, "auth.account_exists", NamedTextColor.GREEN));
+            PlayerMessages.sendIfNotEmpty(player, playerMessage(player, settings, messages, "auth.account_exists", NamedTextColor.GREEN));
             plugin.getAuthTimeoutScheduler().useReminderPrompt(
                     player.getUniqueId(), "auth.account_exists", NamedTextColor.GREEN);
         } else {
-            player.sendMessage(playerMessage(player, settings, messages, "auth.first_time", NamedTextColor.AQUA));
+            PlayerMessages.sendIfNotEmpty(player, playerMessage(player, settings, messages, "auth.first_time", NamedTextColor.AQUA));
             plugin.getAuthTimeoutScheduler().useReminderPrompt(
                     player.getUniqueId(), "auth.first_time", NamedTextColor.AQUA);
         }

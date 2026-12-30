@@ -246,6 +246,9 @@ public final class DatabaseConfig {
         } catch (IOException | SecurityException e) {
             throw new SQLException("Failed to create local database directory", e);
         }
+        if (DatabaseType.fromName(storageType) == DatabaseType.H2 && database != null) {
+            H2DatabaseUpgrader.upgradeIfNeeded(localDataDirectory, database);
+        }
     }
 
     /** Whether a HikariCP DataSource is configured. */

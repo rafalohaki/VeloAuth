@@ -348,7 +348,7 @@ public class RegisteredPlayer {
      * @param totpToken TOTP token
      */
     public void setTotpToken(String totpToken) {
-        this.totpToken = totpToken;
+        this.totpToken = (totpToken == null || totpToken.isBlank()) ? null : totpToken;
     }
 
     /**

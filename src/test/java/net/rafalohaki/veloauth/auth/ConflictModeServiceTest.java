@@ -54,7 +54,7 @@ class ConflictModeServiceTest {
     @BeforeEach
     void setUp() {
         service = new ConflictModeService(databaseManager, TTL_HOURS);
-        when(databaseManager.savePlayerKeepingSession(any(RegisteredPlayer.class)))
+        when(databaseManager.clearConflictMode(any(RegisteredPlayer.class)))
                 .thenReturn(CompletableFuture.completedFuture(DbResult.success(true)));
     }
 
@@ -123,7 +123,7 @@ class ConflictModeServiceTest {
 
         assertFalse(player.getConflictMode(), "Conflict flag must be cleared in memory");
         assertEquals(0L, player.getConflictTimestamp(), "Conflict timestamp must be reset");
-        verify(databaseManager).savePlayerKeepingSession(player);
+        verify(databaseManager).clearConflictMode(player);
     }
 
     @Test
@@ -132,7 +132,7 @@ class ConflictModeServiceTest {
 
         assertTrue(service.clearIfPresent(player, "login").join());
 
-        verify(databaseManager, never()).savePlayerKeepingSession(any(RegisteredPlayer.class));
+        verify(databaseManager, never()).clearConflictMode(any(RegisteredPlayer.class));
     }
 
     @Test
@@ -145,7 +145,7 @@ class ConflictModeServiceTest {
                 mock(Settings.class), new Messages());
         try {
             authCache.addAuthorizedPlayer(uuid, CachedAuthUser.fromRegisteredPlayer(player, false));
-            when(databaseManager.savePlayerKeepingSession(any(RegisteredPlayer.class)))
+            when(databaseManager.clearConflictMode(any(RegisteredPlayer.class)))
                     .thenReturn(CompletableFuture.completedFuture(DbResult.success(true)));
             when(databaseManager.savePlayer(any(RegisteredPlayer.class)))
                     .thenAnswer(invocation -> {
@@ -166,14 +166,14 @@ class ConflictModeServiceTest {
     void clearIfPresent_NullPlayer_NoOpNoSave() {
         assertTrue(service.clearIfPresent(null, "login").join());
 
-        verify(databaseManager, never()).savePlayerKeepingSession(any(RegisteredPlayer.class));
+        verify(databaseManager, never()).clearConflictMode(any(RegisteredPlayer.class));
     }
 
     @Test
     void clearIfPresent_SaveFailsTwice_RestoresConflictState() {
         RegisteredPlayer player = inConflict(true, System.currentTimeMillis());
         long originalTimestamp = player.getConflictTimestamp();
-        when(databaseManager.savePlayerKeepingSession(any(RegisteredPlayer.class)))
+        when(databaseManager.clearConflictMode(any(RegisteredPlayer.class)))
                 .thenReturn(CompletableFuture.failedFuture(new RuntimeException("connection lost")));
 
         boolean cleared = service.clearIfPresent(player, "login").join();
@@ -181,13 +181,13 @@ class ConflictModeServiceTest {
         assertFalse(cleared);
         assertTrue(player.getConflictMode(), "Failed persistence must restore the security flag");
         assertEquals(originalTimestamp, player.getConflictTimestamp());
-        verify(databaseManager, times(2)).savePlayerKeepingSession(player);
+        verify(databaseManager, times(2)).clearConflictMode(player);
     }
 
     @Test
     void clearIfPresent_DbResultErrorThenSuccess_RetriesAndReportsSuccess() {
         RegisteredPlayer player = inConflict(true, System.currentTimeMillis());
-        when(databaseManager.savePlayerKeepingSession(any(RegisteredPlayer.class)))
+        when(databaseManager.clearConflictMode(any(RegisteredPlayer.class)))
                 .thenReturn(CompletableFuture.completedFuture(DbResult.databaseError("database.error")))
                 .thenReturn(CompletableFuture.completedFuture(DbResult.success(true)));
 
@@ -196,7 +196,7 @@ class ConflictModeServiceTest {
         assertTrue(cleared);
         assertFalse(player.getConflictMode());
         assertEquals(0L, player.getConflictTimestamp());
-        verify(databaseManager, times(2)).savePlayerKeepingSession(player);
+        verify(databaseManager, times(2)).clearConflictMode(player);
     }
 
     // ==================== helpers ====================

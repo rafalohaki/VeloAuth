@@ -27,8 +27,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class DatabaseMigrationDatabaseIT {
 
-    private static final UUID HISTORICAL_UUID =
-            UUID.fromString("11111111-1111-4111-8111-111111111111");
+    private static final UUID HISTORICAL_UUID = UUID.nameUUIDFromBytes(
+            "OfflinePlayer:legacycandidate".getBytes(java.nio.charset.StandardCharsets.UTF_8));
     private static final UUID OFFLINE_UUID =
             UUID.fromString("22222222-2222-4222-8222-222222222222");
     private static final UUID MISMATCH_BACKEND_UUID =

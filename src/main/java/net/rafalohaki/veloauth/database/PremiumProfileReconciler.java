@@ -156,15 +156,26 @@ final class PremiumProfileReconciler {
         UUID storedPremiumUuid = parseUuid(player.getPremiumUuid());
         boolean pendingLegacyBinding = isPendingLegacyPremiumBinding(
                 player, backendUuid, storedPremiumUuid);
-        if (storedPremiumUuid != null && !storedPremiumUuid.equals(verifiedPremiumUuid)
-                && !pendingLegacyBinding) {
+        if (isIdentityMismatch(backendUuid, storedPremiumUuid, verifiedPremiumUuid, pendingLegacyBinding)) {
             logger.error(PREMIUM_MARKER,
-                    "Verified Mojang UUID mismatch for AUTH row {}: stored premium identity differs from handshake",
+                    "Verified Mojang UUID mismatch for AUTH row {}: stored identity differs from handshake",
                     username);
             return genericDatabaseErrorResult();
         }
         return persistVerifiedBinding(player, username, verifiedPremiumUuid,
                 backendUuid, storedPremiumUuid, pendingLegacyBinding);
+    }
+
+    private static boolean isIdentityMismatch(
+            UUID backendUuid, UUID storedPremiumUuid, UUID verifiedPremiumUuid,
+            boolean pendingLegacyBinding) {
+        if (pendingLegacyBinding) {
+            return false;
+        }
+        if (storedPremiumUuid != null) {
+            return !storedPremiumUuid.equals(verifiedPremiumUuid);
+        }
+        return !backendUuid.equals(verifiedPremiumUuid);
     }
 
     /**
@@ -186,6 +197,7 @@ final class PremiumProfileReconciler {
             requiresSave = true;
         }
         boolean preserveBackendUuid = (player.isPreserveUuid() || pendingLegacyBinding)
+                && backendUuid.version() == 3
                 && !backendUuid.equals(verifiedPremiumUuid);
         if (player.isPreserveUuid() != preserveBackendUuid) {
             player.setPreserveUuid(preserveBackendUuid);
@@ -225,12 +237,9 @@ final class PremiumProfileReconciler {
         if (player.getHash() != null && !player.getHash().isBlank()) {
             return false;
         }
-        if (player.isPreserveUuid()) {
-            return storedPremiumUuid == null || storedPremiumUuid.equals(backendUuid);
-        }
-        // Recovery path for an operator who already started an older VeloAuth build against
-        // LimboAuth before this marker existed. LimboAuth's default save-uuid flow stores the
-        // deterministic offline UUID in both UUID columns after /premium.
+        // Only deterministic OfflinePlayer:<nick> (v3) rows qualify as pending legacy LimboAuth
+        // bindings. Standard Mojang v4 UUIDs must never bypass storedPremiumUuid mismatch checks,
+        // even if PRESERVE_UUID was previously set, to prevent nickname-recycle takeover.
         UUID expectedOfflineUuid = UUID.nameUUIDFromBytes(
                 ("OfflinePlayer:" + player.getNickname()).getBytes(StandardCharsets.UTF_8));
         return backendUuid.equals(expectedOfflineUuid)

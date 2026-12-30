@@ -140,6 +140,17 @@ class SessionManagerTest {
         }
     }
 
+    @Test
+    void startSession_NullIp_IsIgnoredWithoutThrowingOnLookup() {
+        SessionManager manager = new SessionManager(10, 15, messages);
+        UUID uuid = UUID.randomUUID();
+
+        manager.startSession(uuid, "NullIpPlayer", null);
+
+        assertEquals(0, manager.size(), "Sessions without a client IP must not be stored");
+        assertFalse(manager.hasActiveSession(uuid, "NullIpPlayer", "127.0.0.1"));
+    }
+
     @FunctionalInterface
     private interface ThrowingIntConsumer {
         void accept(int index) throws Exception;

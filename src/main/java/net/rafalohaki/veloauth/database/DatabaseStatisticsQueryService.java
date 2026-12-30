@@ -49,19 +49,20 @@ final class DatabaseStatisticsQueryService {
     }
 
     CompletableFuture<Integer> getTotalPremiumAccounts() {
-        String whereClause = quotedColumn(PREMIUM_UUID_COLUMN) + " IS NOT NULL OR ("
+        String premiumUuid = quotedColumn(PREMIUM_UUID_COLUMN);
+        String whereClause = "(" + premiumUuid + " IS NOT NULL AND TRIM(" + premiumUuid + ") <> '') OR ("
                 + missingPasswordHashClause() + ")";
         return supplyCount(buildCountQuery(whereClause), "Error getting total premium accounts");
     }
 
     private String hasPasswordHashClause() {
         String hashColumn = quotedColumn(HASH_COLUMN);
-        return hashColumn + " IS NOT NULL AND " + hashColumn + " <> ''";
+        return hashColumn + " IS NOT NULL AND TRIM(" + hashColumn + ") <> ''";
     }
 
     private String missingPasswordHashClause() {
         String hashColumn = quotedColumn(HASH_COLUMN);
-        return hashColumn + " IS NULL OR " + hashColumn + " = ''";
+        return hashColumn + " IS NULL OR TRIM(" + hashColumn + ") = ''";
     }
 
     private CompletableFuture<Integer> supplyCount(String sql, String errorMessage) {

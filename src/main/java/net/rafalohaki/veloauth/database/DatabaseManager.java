@@ -149,7 +149,7 @@ public class DatabaseManager {
                         () -> jdbcAuthDao, () -> playerDao, () -> premiumUuidDao),
                 playerCache,
                 this::runInOrmTransaction,
-                this::executePlayerSave,
+                this::executePremiumBindingUpdate,
                 this::isPlayerPremiumRuntime,
                 new PremiumProfileReconciler.Reporting(messages, logger, failureLogger)
         );
@@ -644,8 +644,73 @@ public class DatabaseManager {
      * @return {@code true} when a row was updated, {@code false} when the account no longer exists
      */
     public CompletableFuture<DbResult<Boolean>> markNicknameConflict(RegisteredPlayer player) {
-        return submitConnectedTask(() -> executeTargetedWrite(
-                "nickname conflict mark", player, jdbcAuthDao::markNicknameConflict));
+        if (player == null) {
+            return CompletableFuture.completedFuture(DbResult.success(false));
+        }
+        return submitConnectedTask(() -> executeTargetedUpdateAndInvalidate(
+                "nickname conflict mark", player, jdbcAuthDao::markNicknameConflict, false));
+    }
+
+    /**
+     * Updates only {@code HASH} on an existing AUTH row and revokes cached authorization.
+     * Never inserts, so an account deleted concurrently stays deleted.
+     */
+    public CompletableFuture<DbResult<Boolean>> updatePasswordHash(RegisteredPlayer player) {
+        if (player == null) {
+            return CompletableFuture.completedFuture(DbResult.success(false));
+        }
+        return submitConnectedTask(() -> executeTargetedUpdateAndInvalidate(
+                "password hash update", player, jdbcAuthDao::updatePasswordHash, true));
+    }
+
+    /**
+     * Updates only {@code TOTPTOKEN} on an existing AUTH row.
+     * Never inserts, so concurrent password/conflict changes are preserved and deleted accounts stay deleted.
+     */
+    public CompletableFuture<DbResult<Boolean>> updateTotpToken(
+            RegisteredPlayer player, boolean invalidateAuthorization) {
+        if (player == null) {
+            return CompletableFuture.completedFuture(DbResult.success(false));
+        }
+        return submitConnectedTask(() -> executeTargetedUpdateAndInvalidate(
+                "totp token update", player, jdbcAuthDao::updateTotpToken, invalidateAuthorization));
+    }
+
+    /**
+     * Clears only conflict columns on an existing AUTH row without rewriting unrelated columns
+     * or resurrecting deleted accounts.
+     */
+    public CompletableFuture<DbResult<Boolean>> clearConflictMode(RegisteredPlayer player) {
+        if (player == null) {
+            return CompletableFuture.completedFuture(DbResult.success(false));
+        }
+        return submitConnectedTask(() -> executeTargetedUpdateAndInvalidate(
+                "conflict mode clear", player, jdbcAuthDao::markNicknameConflict, false));
+    }
+
+    private DbResult<Boolean> executePremiumBindingUpdate(
+            RegisteredPlayer player, boolean invalidateAuthorization) {
+        return executeTargetedUpdateAndInvalidate(
+                "premium binding update", player, jdbcAuthDao::updatePremiumBinding,
+                invalidateAuthorization);
+    }
+
+    private DbResult<Boolean> executeTargetedUpdateAndInvalidate(
+            String operation, RegisteredPlayer player, TargetedWrite write,
+            boolean invalidateAuthorization) {
+        try {
+            boolean updated = write.execute(player);
+            // Always invalidate playerCache: when updated is true the cached row is stale,
+            // and when updated is false the row was concurrently deleted behind the cache.
+            playerCache.invalidate(player.getLowercaseNickname());
+            if (updated && invalidateAuthorization) {
+                notifyAuthCacheOfUpdate(player);
+            }
+            return DbResult.success(updated);
+        } catch (SQLException e) {
+            logDatabaseOperationFailure(operation, player.getNickname(), e);
+            return genericDatabaseErrorResult();
+        }
     }
 
     /**
@@ -726,7 +791,11 @@ public class DatabaseManager {
     private DbResult<Boolean> executeTargetedWrite(
             String operation, RegisteredPlayer player, TargetedWrite write) {
         try {
-            return DbResult.success(write.execute(player));
+            boolean updated = write.execute(player);
+            if (!updated) {
+                playerCache.invalidate(player.getLowercaseNickname());
+            }
+            return DbResult.success(updated);
         } catch (SQLException e) {
             logDatabaseOperationFailure(operation, player.getNickname(), e);
             return genericDatabaseErrorResult();
@@ -1041,15 +1110,15 @@ public class DatabaseManager {
         // Primary: premiumUuid is the authoritative premium marker (set only by
         // reconcileVerifiedPremiumProfile after Mojang verification, never by offline auth).
         String premiumUuid = player.getPremiumUuid();
-        if (premiumUuid != null && !premiumUuid.isEmpty()) {
+        if (premiumUuid != null && !premiumUuid.isBlank()) {
             return true;
         }
 
-        // Fallback: LimboAuth compatibility — premium players have null/empty hash.
+        // Fallback: LimboAuth compatibility — premium players have null/blank hash.
         // Keeps isPlayerPremiumRuntime consistent with getTotalPremiumAccounts() SQL:
-        //   PREMIUMUUID IS NOT NULL OR HASH IS NULL OR HASH = ''
+        //   (PREMIUMUUID IS NOT NULL AND TRIM(PREMIUMUUID) <> '') OR (HASH IS NULL OR TRIM(HASH) = '')
         String hash = player.getHash();
-        return hash == null || hash.isEmpty();
+        return hash == null || hash.isBlank();
     }
 
     static void logRuntimeDetection(String nickname, boolean isPremium, String hash) {

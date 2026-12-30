@@ -82,7 +82,7 @@ class JdbcAuthDaoDatabaseIT {
     }
 
     @Test
-    @SuppressWarnings("PMD.UnitTestContainsTooManyAsserts")
+    @SuppressWarnings({"PMD.UnitTestContainsTooManyAsserts", "PMD.ControlFlowInTest"}) // try/finally releases the DB lock even on assertion failure.
     void insertPlayerIfAbsentTimeoutDuringBlockedInsertShouldRollbackWithoutCreatingRow()
             throws Exception {
         String nickname = uniqueNickname("Cancel");

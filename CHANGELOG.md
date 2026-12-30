@@ -4,6 +4,56 @@ All notable user-visible changes to VeloAuth are documented in this file.
 
 ## [Unreleased]
 
+## [1.6.6] - 2026-12-30
+
+### Added
+
+- Allow disabling individual messages in `messages_*.properties` by setting their value to empty
+  (for example `connection.connecting=`) without sending blank lines in chat (#114).
+
+### Security
+
+- Block proxy chat for unauthenticated players (`PlayerChatEvent`) so mistyped passwords without a
+  leading slash cannot leak, and hide non-authentication commands from client tab-completion
+  (`PlayerAvailableCommandsEvent`) until authorization completes.
+- Switch the `GameProfileRequestEvent` to `LoginEvent` premium profile binding hand-off to a
+  fail-closed allowlist (`verifiedProfileBindings`) so unexpected reconciliation failures always
+  deny login.
+- Enforce strict ASCII `0`–`9` digits in TOTP verification (`TotpService`), serialize `/2fa`
+  subcommands per player with connection command locks (`TwoFactorCommand`), and reject `null` IP
+  addresses in `SessionManager`.
+
+### Changed
+
+- Replace unbounded per-event virtual thread creation in `AuditLogService` with a bounded
+  single-writer queue (capacity 4096) and graceful shutdown drain so connection floods cannot
+  exhaust the database pool.
+- Update bundled dependencies and build tooling: H2 2.6.260, SQLite JDBC 3.55.0.0, HikariCP 7.1.0,
+  Mockito 5.25.0, Maven Wrapper 3.10.3, `maven-enforcer-plugin` 3.8.0, `maven-surefire-plugin`
+  3.7.0, `jacoco-maven-plugin` 0.8.16, PMD 7.31.0, and `osv-scanner-action` v2.8.1 (with grouped
+  Dependabot updates).
+
+### Fixed
+
+- Fix `MVStoreException` (`The write format 2 is smaller than the supported format 3`) and schema
+  incompatibilities when migrating local H2 databases from LimboAuth v1/v2 or older H2 versions:
+  automatically detects legacy MVStore format 1/2 files and uppercase `PUBLIC.AUTH` schemas,
+  creates a `.bak` backup, converts data in place to H2 2.6.x with row-count verification and
+  rollback on failure, and relaxes legacy `AUTH.HASH NOT NULL` constraints across H2, SQLite,
+  MySQL/MariaDB, and PostgreSQL (see `docs/migration-limboauth.md`).
+- Restore JDBC `autoCommit` state in `finally` inside `JdbcAuthDao.insertPlayerIfAbsent`, normalize
+  leading `?`/`&` in `database.connection-parameters`, widen `database.max-lifetime-millis` from
+  `int` to `long` to prevent overflow truncation, and validate `>= 0`.
+- Quote regex replacements in `ReportRedactor` so `$` and `\` in Windows paths, BCrypt hashes, or
+  MOTD text never crash `/vauth report`, and cap tail reads in `LogReader` with `readNBytes`.
+- Handle `null` database UUID rows gracefully in `/unregister` and `/vauth cache-reset`, normalize
+  `/vauth` subcommands with `Locale.ROOT`, unwrap `CompletionException` in `CommandHelper` async
+  timeout/overload handling, and validate passwords against the captured policy snapshot.
+- Complete single-flight futures in `ExternalLookupGate` on `Error` so follower threads cannot hang,
+  guard `AuthTimeoutScheduler` reminder cleanup and cancel existing timers when rescheduled with
+  `<= 0`, use safe player IP resolution in `BackendTransferCoordinator`, and treat blank database
+  UUID strings consistently in `NicknameConflictResolver`.
+
 ## [1.6.5] - 2026-12-24
 
 ### Security
