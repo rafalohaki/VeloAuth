@@ -27,6 +27,8 @@ import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.jar.JarFile;
 
@@ -255,7 +257,7 @@ final class H2LegacyDriverProvider {
         try (InputStream body = response.body()) {
             requireSuccessfulStatus(response);
             requireAllowedLength(response);
-            copyBounded(body, temporary);
+            copyWithDeadline(body, temporary);
         }
     }
 
@@ -288,16 +290,45 @@ final class H2LegacyDriverProvider {
         }
     }
 
-    private void copyBounded(InputStream body, Path temporary) throws IOException {
+    /**
+     * Copies with a total deadline. {@code HttpRequest.timeout} covers only the response headers,
+     * so a repository that stalls mid-body must not be able to block proxy startup.
+     */
+    private void copyWithDeadline(InputStream body, Path temporary) throws IOException {
         long deadlineNanos = System.nanoTime() + requestTimeout.toNanos();
+        CompletableFuture<Void> watchdog = CompletableFuture.runAsync(() -> closeQuietly(body),
+                CompletableFuture.delayedExecutor(requestTimeout.toNanos(), TimeUnit.NANOSECONDS));
+        IOException failure = null;
+        try {
+            copyBounded(body, temporary);
+        } catch (IOException e) {
+            failure = e;
+        } finally {
+            watchdog.cancel(false);
+        }
+        // A read released by the watchdog may fail or look like the end of the file.
+        if (System.nanoTime() - deadlineNanos >= 0L) {
+            throw new IOException("Timed out while downloading legacy H2 driver", failure);
+        }
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
+    private static void closeQuietly(InputStream body) {
+        try {
+            body.close();
+        } catch (IOException _) {
+            // Closing only releases the blocked read; the caller reports the timeout.
+        }
+    }
+
+    private static void copyBounded(InputStream body, Path temporary) throws IOException {
         long totalBytes = 0L;
         byte[] buffer = new byte[COPY_BUFFER_BYTES];
         try (OutputStream out = Files.newOutputStream(temporary)) {
             int read;
             while ((read = body.read(buffer)) != -1) {
-                if (System.nanoTime() > deadlineNanos) {
-                    throw new IOException("Timed out while downloading legacy H2 driver");
-                }
                 totalBytes += read;
                 if (totalBytes > MAX_JAR_BYTES) {
                     throw new IOException("Legacy H2 driver exceeded maximum allowed size");

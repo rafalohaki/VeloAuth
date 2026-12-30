@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
@@ -24,6 +25,7 @@ import java.util.jar.JarOutputStream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class H2LegacyDriverProviderTest {
@@ -135,6 +137,42 @@ class H2LegacyDriverProviderTest {
                 assertTrue(ex.getMessage().contains("maximum allowed size"), ex.getMessage());
             }
         } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void resolveJar_stalledDownloadFailsInsteadOfBlockingStartup() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/h2.jar", exchange -> {
+            exchange.sendResponseHeaders(200, 1024);
+            exchange.getResponseBody().write(new byte[16]);
+            exchange.getResponseBody().flush();
+            try {
+                release.await();
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+            }
+            exchange.close();
+        });
+        server.start();
+        try {
+            Path cacheDir = tempDir.resolve("cache");
+            URI uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/h2.jar");
+            H2LegacyDriverProvider provider = new H2LegacyDriverProvider(
+                    cacheDir, null, false, Duration.ofSeconds(1), LOGGER, DB_MARKER);
+
+            IOException ex = assertTimeoutPreemptively(Duration.ofSeconds(15), () ->
+                    assertThrows(IOException.class, () ->
+                            provider.resolveJar(H2LegacyDriverProvider.LegacyH2Format.FORMAT_2, uri)));
+
+            assertTrue(ex.getMessage().contains("Timed out"), ex.getMessage());
+            try (var files = Files.list(cacheDir)) {
+                assertEquals(0L, files.count(), "A failed download must not leave files behind");
+            }
+        } finally {
+            release.countDown();
             server.stop(0);
         }
     }
