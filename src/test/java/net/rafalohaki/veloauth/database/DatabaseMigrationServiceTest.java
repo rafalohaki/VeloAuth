@@ -21,6 +21,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 
 class DatabaseMigrationServiceTest {
 
@@ -302,6 +306,36 @@ class DatabaseMigrationServiceTest {
         assertTrue(manager.initialize().join());
         assertEquals(afterFirstInit, selectAllAuth(),
                 "Repeated initialization after cleanup must be a row-for-row no-op");
+    }
+
+    @Test
+    void markLegacyRows_skipsAccountRegisteredAgainByAnotherProxyDuringTheUpgrade() throws Exception {
+        assertTrue(manager.initialize().join());
+        UUID replacedUuid = UUID.nameUUIDFromBytes(
+                "OfflinePlayer:replaced".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        UUID untouchedUuid = UUID.nameUUIDFromBytes(
+                "OfflinePlayer:untouched".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        insertAuth("replaced", null, replacedUuid, null, null, 11L, 22L);
+        insertAuth("untouched", null, untouchedUuid, null, null, 33L, 44L);
+
+        try (Connection connection = DriverManager.getConnection(config.getJdbcUrl())) {
+            Connection interleaved = mock(Connection.class, delegatesTo(connection));
+            doAnswer(call -> {
+                // The other proxy stores a new password account between the SELECT and the UPDATE.
+                try (Connection otherProxy = DriverManager.getConnection(config.getJdbcUrl());
+                     PreparedStatement register = otherProxy.prepareStatement(
+                             "UPDATE AUTH SET HASH = 'new-password-hash' WHERE LOWERCASENICKNAME = 'replaced'")) {
+                    register.executeUpdate();
+                }
+                return connection.prepareStatement(call.getArgument(0));
+            }).when(interleaved).prepareStatement(startsWith("UPDATE"));
+
+            new DatabaseMigrationService(config).markLegacyPremiumRowsForUuidPreservation(interleaved, "`");
+        }
+
+        assertFalse(selectAuth("replaced").preserveUuid(),
+                "A new password account must not be treated as an imported premium account");
+        assertTrue(selectAuth("untouched").preserveUuid(), "Other legacy accounts must still be marked");
     }
 
     @Test

@@ -180,8 +180,8 @@ class DatabaseMigrationService {
     // Safe: every interpolated fragment is a compile-time constant identifier passed through
     // quoteIdentifier for the active dialect; all row values are bound via '?' placeholders.
     @SuppressWarnings("java:S2077")
-    private MigrationResult markLegacyPremiumRowsForUuidPreservation(java.sql.Connection connection,
-                                                                      String quote) throws SQLException {
+    MigrationResult markLegacyPremiumRowsForUuidPreservation(java.sql.Connection connection,
+                                                              String quote) throws SQLException {
         String authTable = quoteIdentifier(quote, AUTH_TABLE);
         String lowercaseNickname = quoteIdentifier(quote, "LOWERCASENICKNAME");
         String nicknameCol = quoteIdentifier(quote, "NICKNAME");
@@ -189,18 +189,20 @@ class DatabaseMigrationService {
         String hash = quoteIdentifier(quote, "HASH");
         String premiumUuid = quoteIdentifier(quote, COLUMN_PREMIUM_UUID);
         String uuidCol = quoteIdentifier(quote, "UUID");
-        String selectSql = "SELECT " + lowercaseNickname + ", " + nicknameCol + ", " + uuidCol
-                + " FROM " + authTable
-                + " WHERE (" + hash + " IS NULL OR TRIM(" + hash + ") = ?)"
+        String predicate = "(" + hash + " IS NULL OR TRIM(" + hash + ") = ?)"
                 + " AND (" + preserveUuid + " IS NULL OR " + preserveUuid + " = ?)"
                 + " AND (" + premiumUuid + " IS NULL OR TRIM(" + premiumUuid + ") = ? OR " + premiumUuid + " = " + uuidCol + ")"
                 + " AND " + uuidCol + " LIKE ?";
+        String selectSql = "SELECT " + lowercaseNickname + ", " + nicknameCol + ", " + uuidCol
+                + " FROM " + authTable + " WHERE " + predicate;
         List<String> eligible = collectOfflineV3LegacyCandidates(connection, selectSql);
         if (eligible.isEmpty()) {
             return new MigrationResult(0, 0);
         }
+        // Another proxy on the same database may have replaced the row since the SELECT, for
+        // example with a new password account, so the UPDATE checks the same conditions again.
         String updateSql = "UPDATE " + authTable + " SET " + preserveUuid + " = ?"
-                + " WHERE " + lowercaseNickname + " = ?";
+                + " WHERE " + lowercaseNickname + " = ? AND " + predicate;
         int marked = markEligibleRowsInBatches(connection, updateSql, eligible);
         return new MigrationResult(eligible.size(), marked);
     }
@@ -214,6 +216,7 @@ class DatabaseMigrationService {
             for (String key : eligible) {
                 update.setBoolean(1, true);
                 update.setString(2, key);
+                bindLegacyPredicate(update, 3);
                 update.addBatch();
                 batchCount++;
                 if (batchCount >= MIGRATION_BATCH_SIZE) {
@@ -226,6 +229,14 @@ class DatabaseMigrationService {
             }
         }
         return marked;
+    }
+
+    private static void bindLegacyPredicate(java.sql.PreparedStatement statement, int firstIndex)
+            throws SQLException {
+        statement.setString(firstIndex, "");
+        statement.setBoolean(firstIndex + 1, false);
+        statement.setString(firstIndex + 2, "");
+        statement.setString(firstIndex + 3, UUID_V3_LIKE_PATTERN);
     }
 
     private static int countUpdatedRows(int[] results, int expectedBatchSize) {
@@ -248,10 +259,7 @@ class DatabaseMigrationService {
                                                           String selectSql) throws SQLException {
         List<String> eligible = new ArrayList<>();
         try (java.sql.PreparedStatement statement = connection.prepareStatement(selectSql)) {
-            statement.setString(1, "");
-            statement.setBoolean(2, false);
-            statement.setString(3, "");
-            statement.setString(4, UUID_V3_LIKE_PATTERN);
+            bindLegacyPredicate(statement, 1);
             try (java.sql.ResultSet rs = statement.executeQuery()) {
                 while (rs.next()) {
                     String lowerNick = rs.getString(1);
