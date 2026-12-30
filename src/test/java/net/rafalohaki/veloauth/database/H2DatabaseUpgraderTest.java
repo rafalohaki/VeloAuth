@@ -3,6 +3,8 @@ package net.rafalohaki.veloauth.database;
 import net.rafalohaki.veloauth.i18n.Messages;
 import net.rafalohaki.veloauth.model.RegisteredPlayer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
@@ -440,9 +442,9 @@ class H2DatabaseUpgraderTest {
 
         try (ExclusiveDatabaseFile source = lockCurrent(dbFile)) {
             assertThrows(IOException.class, () -> source.replaceWith(tempDir.resolve("missing"), ".bak"));
-            assertEquals("original", Files.readString(dbFile));
-            assertFalse(Files.exists(tempDir.resolve("swap.mv.db.bak")));
         }
+        assertEquals("original", Files.readString(dbFile));
+        assertFalse(Files.exists(tempDir.resolve("swap.mv.db.bak")));
         try (ExclusiveDatabaseFile source = lockCurrent(dbFile)) {
             Path backup = source.replaceWith(replacement, ".bak");
             assertEquals("original", Files.readString(backup));
@@ -451,6 +453,7 @@ class H2DatabaseUpgraderTest {
     }
 
     @Test
+    @DisabledOnOs(value = OS.WINDOWS, disabledReason = "Windows itself refuses to replace a locked file")
     void replaceWith_leavesFileUpgradedByAnotherProxyAlone() throws Exception {
         Path dbFile = Files.writeString(tempDir.resolve("race.mv.db"), "original");
         Path replacement = Files.writeString(tempDir.resolve("replacement"), "upgraded by this proxy");

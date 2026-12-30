@@ -677,9 +677,17 @@ final class H2DatabaseUpgrader {
         return value != null && SAFE_IDENTIFIER.matcher(value).matches();
     }
 
-    static OptionalInt readMvStoreFormat(Path mvDbFile) {
+    static OptionalInt readMvStoreFormat(Path mvDbFile) throws SQLException {
         byte[] header = new byte[MVSTORE_HEADER_BYTES];
-        int bytesRead = readHeaderBytes(mvDbFile, header);
+        int bytesRead;
+        try {
+            bytesRead = readHeaderBytes(mvDbFile, header);
+        } catch (IOException e) {
+            // Windows blocks reads of a locked file. Skipping the upgrade here could start VeloAuth
+            // with an empty account table once the other proxy releases the file.
+            throw new SQLException("Cannot read H2 database " + mvDbFile + ", it may be in use. "
+                    + "Stop any other proxy or tool using this database first: " + e.getMessage(), e);
+        }
         if (bytesRead <= 0) {
             return OptionalInt.empty();
         }
@@ -691,7 +699,7 @@ final class H2DatabaseUpgrader {
         return winner == null ? OptionalInt.empty() : OptionalInt.of(winner.format());
     }
 
-    private static int readHeaderBytes(Path file, byte[] buffer) {
+    private static int readHeaderBytes(Path file, byte[] buffer) throws IOException {
         int totalRead = 0;
         try (InputStream input = Files.newInputStream(file)) {
             while (totalRead < buffer.length) {
@@ -701,8 +709,6 @@ final class H2DatabaseUpgrader {
                 }
                 totalRead += read;
             }
-        } catch (IOException _) {
-            return -1;
         }
         return totalRead;
     }
