@@ -380,14 +380,7 @@ class TwoFactorCommandSecurityTest {
                 .thenReturn(authenticated);
         when(context.validateAndAuthenticatePlayer(player, "2fa verify (setup)", operation))
                 .thenReturn(authenticated);
-        org.mockito.Mockito.doAnswer(invocation -> {
-            invocation.getArgument(2, Runnable.class).run();
-            return null;
-        }).when(context).runAsyncCommand(
-                any(Player.class),
-                any(ConnectionLifecycleRegistry.Operation.class),
-                any(Runnable.class),
-                anyString());
+        runAsyncInline(context);
         return context;
     }
 

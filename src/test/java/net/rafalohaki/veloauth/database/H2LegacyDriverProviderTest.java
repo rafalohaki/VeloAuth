@@ -1,5 +1,6 @@
 package net.rafalohaki.veloauth.database;
 
+import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import net.rafalohaki.veloauth.util.BoundedIo;
 import org.junit.jupiter.api.Test;
@@ -59,86 +60,68 @@ class H2LegacyDriverProviderTest {
     @Test
     void resolveJar_rejectsHttpErrorAndLeavesCacheClean() throws Exception {
         AtomicInteger hits = new AtomicInteger();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/h2.jar", exchange -> {
+
+        IOException ex = downloadFailure(H2LegacyDriverProvider.LegacyH2Format.FORMAT_2, exchange -> {
             hits.incrementAndGet();
             exchange.sendResponseHeaders(404, -1);
             exchange.close();
         });
-        server.start();
-        try {
-            Path cacheDir = tempDir.resolve("cache");
-            URI uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/h2.jar");
-            try (HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()) {
-                H2LegacyDriverProvider provider = new H2LegacyDriverProvider(
-                        cacheDir, client, false, Duration.ofSeconds(5), LOGGER, DB_MARKER);
 
-                IOException ex = assertThrows(IOException.class, () ->
-                        provider.resolveJar(H2LegacyDriverProvider.LegacyH2Format.FORMAT_2, uri));
-
-                assertEquals(1, hits.get());
-                assertTrue(ex.getMessage().contains("HTTP 404"), ex.getMessage());
-                assertTrue(ex.getMessage().contains(H2LegacyDriverProvider.LegacyH2Format.FORMAT_2.defaultUri().toString()),
-                        ex.getMessage());
-                assertFalse(Files.exists(cacheDir.resolve("h2-2.1.214.jar")));
-            }
-        } finally {
-            server.stop(0);
-        }
+        assertEquals(1, hits.get());
+        assertTrue(ex.getMessage().contains("HTTP 404"), ex.getMessage());
+        assertTrue(ex.getMessage().contains(H2LegacyDriverProvider.LegacyH2Format.FORMAT_2.defaultUri().toString()),
+                ex.getMessage());
     }
 
     @Test
     void resolveJar_rejectsTamperedPayloadWithSha256Mismatch() throws Exception {
         byte[] fakeJar = buildFakeJarBytes(true);
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/h2.jar", exchange -> {
+
+        IOException ex = downloadFailure(H2LegacyDriverProvider.LegacyH2Format.FORMAT_2, exchange -> {
             exchange.sendResponseHeaders(200, fakeJar.length);
             try (OutputStream out = exchange.getResponseBody()) {
                 out.write(fakeJar);
             }
         });
+
+        assertTrue(ex.getMessage().contains("SHA-256"), ex.getMessage());
+    }
+
+    @Test
+    void resolveJar_rejectsOversizedDeclaredContentLength() throws Exception {
+        IOException ex = downloadFailure(H2LegacyDriverProvider.LegacyH2Format.FORMAT_1, exchange -> {
+            exchange.getResponseHeaders().add("Content-Length", String.valueOf(16L * 1024 * 1024));
+            exchange.sendResponseHeaders(200, 0);
+            exchange.close();
+        });
+
+        assertTrue(ex.getMessage().contains("maximum allowed size"), ex.getMessage());
+    }
+
+    /** Downloads from a local server with the given answer and expects a failure that leaves no files. */
+    private IOException downloadFailure(H2LegacyDriverProvider.LegacyH2Format format, HttpHandler answer)
+            throws IOException {
+        Path cacheDir = tempDir.resolve("cache");
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/h2.jar", answer);
         server.start();
-        try {
-            Path cacheDir = tempDir.resolve("cache");
+        try (HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()) {
             URI uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/h2.jar");
-            try (HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()) {
-                H2LegacyDriverProvider provider = new H2LegacyDriverProvider(
-                        cacheDir, client, false, Duration.ofSeconds(5), LOGGER, DB_MARKER);
+            H2LegacyDriverProvider provider = new H2LegacyDriverProvider(
+                    cacheDir, client, false, Duration.ofSeconds(5), LOGGER, DB_MARKER);
 
-                IOException ex = assertThrows(IOException.class, () ->
-                        provider.resolveJar(H2LegacyDriverProvider.LegacyH2Format.FORMAT_2, uri));
+            IOException failure = assertThrows(IOException.class, () -> provider.resolveJar(format, uri));
 
-                assertTrue(ex.getMessage().contains("SHA-256"), ex.getMessage());
-                assertFalse(Files.exists(cacheDir.resolve("h2-2.1.214.jar")));
-            }
+            assertNoFiles(cacheDir);
+            return failure;
         } finally {
             server.stop(0);
         }
     }
 
-    @Test
-    void resolveJar_rejectsOversizedDeclaredContentLength() throws Exception {
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/huge.jar", exchange -> {
-            exchange.getResponseHeaders().add("Content-Length", String.valueOf(16L * 1024 * 1024));
-            exchange.sendResponseHeaders(200, 0);
-            exchange.close();
-        });
-        server.start();
-        try {
-            Path cacheDir = tempDir.resolve("cache");
-            URI uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/huge.jar");
-            try (HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()) {
-                H2LegacyDriverProvider provider = new H2LegacyDriverProvider(
-                        cacheDir, client, false, Duration.ofSeconds(5), LOGGER, DB_MARKER);
-
-                IOException ex = assertThrows(IOException.class, () ->
-                        provider.resolveJar(H2LegacyDriverProvider.LegacyH2Format.FORMAT_1, uri));
-
-                assertTrue(ex.getMessage().contains("maximum allowed size"), ex.getMessage());
-            }
-        } finally {
-            server.stop(0);
+    private static void assertNoFiles(Path cacheDir) throws IOException {
+        try (var files = Files.list(cacheDir)) {
+            assertEquals(0L, files.count(), "A failed download must not leave files behind");
         }
     }
 
@@ -169,9 +152,7 @@ class H2LegacyDriverProviderTest {
                             provider.resolveJar(H2LegacyDriverProvider.LegacyH2Format.FORMAT_2, uri)));
 
             assertTrue(ex.getMessage().contains("timed out"), ex.getMessage());
-            try (var files = Files.list(cacheDir)) {
-                assertEquals(0L, files.count(), "A failed download must not leave files behind");
-            }
+            assertNoFiles(cacheDir);
         } finally {
             release.countDown();
             server.stop(0);

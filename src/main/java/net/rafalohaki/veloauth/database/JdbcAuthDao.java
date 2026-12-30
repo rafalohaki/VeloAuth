@@ -109,19 +109,14 @@ final class JdbcAuthDao {
                     "ISSUEDTIME" = ?, "CONFLICT_MODE" = ?, "CONFLICT_TIMESTAMP" = ?, "ORIGINAL_NICKNAME" = ?\
                     """ + OF_PLAYER);
             deletePlayer = dialect.apply("DELETE FROM \"AUTH\"" + OF_PLAYER);
-            updateLoginData = dialect.apply("""
-                    UPDATE "AUTH" SET "LOGINIP" = ?, "LOGINDATE" = ?""" + OF_PLAYER);
-            markNicknameConflict = dialect.apply("""
-                    UPDATE "AUTH" SET "CONFLICT_MODE" = ?, "CONFLICT_TIMESTAMP" = ?, "ORIGINAL_NICKNAME" = ?"""
-                    + OF_PLAYER);
-            countByIp = dialect.apply("""
-                    SELECT COUNT(*) FROM "AUTH" WHERE "IP" = ?""");
-            updatePasswordHash = dialect.apply("""
-                    UPDATE "AUTH" SET "HASH" = ?""" + OF_SAME_REGISTRATION);
-            updateTotpToken = dialect.apply("""
-                    UPDATE "AUTH" SET "TOTPTOKEN" = ?""" + OF_SAME_REGISTRATION);
-            updatePremiumBinding = dialect.apply("""
-                    UPDATE "AUTH" SET "PREMIUMUUID" = ?, "PRESERVE_UUID" = ?""" + OF_SAME_REGISTRATION);
+            updateLoginData = dialect.apply("UPDATE \"AUTH\" SET \"LOGINIP\" = ?, \"LOGINDATE\" = ?" + OF_PLAYER);
+            markNicknameConflict = dialect.apply("UPDATE \"AUTH\" SET \"CONFLICT_MODE\" = ?, "
+                    + "\"CONFLICT_TIMESTAMP\" = ?, \"ORIGINAL_NICKNAME\" = ?" + OF_PLAYER);
+            countByIp = dialect.apply("SELECT COUNT(*) FROM \"AUTH\" WHERE \"IP\" = ?");
+            updatePasswordHash = dialect.apply("UPDATE \"AUTH\" SET \"HASH\" = ?" + OF_SAME_REGISTRATION);
+            updateTotpToken = dialect.apply("UPDATE \"AUTH\" SET \"TOTPTOKEN\" = ?" + OF_SAME_REGISTRATION);
+            updatePremiumBinding = dialect.apply("UPDATE \"AUTH\" SET \"PREMIUMUUID\" = ?, \"PRESERVE_UUID\" = ?"
+                    + OF_SAME_REGISTRATION);
         }
     }
 

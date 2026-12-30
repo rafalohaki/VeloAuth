@@ -13,7 +13,6 @@ import java.io.OutputStream;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.channels.FileChannel;
-import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -372,7 +371,7 @@ class H2DatabaseUpgraderTest {
         byte[] before = Files.readAllBytes(dbFile);
 
         try (FileChannel channel = FileChannel.open(dbFile, StandardOpenOption.READ, StandardOpenOption.WRITE);
-             FileLock _ = channel.lock()) {
+             var _ = channel.lock()) {
             SQLException ex = assertThrows(SQLException.class, () ->
                     H2DatabaseUpgrader.upgradeIfNeeded(dbFile, _ -> {
                         throw new AssertionError("Driver loader must not run while the database is in use");
@@ -412,7 +411,7 @@ class H2DatabaseUpgraderTest {
         public static void main(String[] args) throws Exception {
             try (FileChannel channel = FileChannel.open(
                     Path.of(args[0]), StandardOpenOption.READ, StandardOpenOption.WRITE);
-                 FileLock _ = channel.lock()) {
+                 var _ = channel.lock()) {
                 System.out.print('L');
                 System.out.flush();
                 // Keeps the lock until the test ends this process or goes away itself.
