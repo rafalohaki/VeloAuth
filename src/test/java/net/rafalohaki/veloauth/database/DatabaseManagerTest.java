@@ -884,6 +884,38 @@ class DatabaseManagerTest {
     }
 
     @Test
+    void findPlayerForAuthentication_seesPasswordChangedByAnotherProxy() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        save(player("OtherProxy", "$2a$10$offlinehashvalueofflinehashvalueofflinehashval", null));
+        assertNotNull(manager.findPlayerByNickname("OtherProxy").join().getValue(), "The row must be cached");
+
+        String changedHash = "$2a$10$changedhashvaluechangedhashvaluechangedhashva";
+        setRawColumn("OtherProxy", "HASH", changedHash);
+
+        assertEquals(changedHash,
+                manager.findPlayerForAuthentication("OtherProxy").join().getValue().getHash(),
+                "The old password must stop working at once");
+        assertEquals(changedHash, manager.findPlayerByNickname("OtherProxy").join().getValue().getHash(),
+                "The fresh row must replace the cached one");
+    }
+
+    @Test
+    void findPlayerForAuthentication_accountDeletedByAnotherProxy_isGoneFromCache() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        save(player("GoneElsewhere", "$2a$10$offlinehashvalueofflinehashvalueofflinehashval", null));
+        assertNotNull(manager.findPlayerByNickname("GoneElsewhere").join().getValue(), "The row must be cached");
+        try (Connection connection = DriverManager.getConnection(manager.getConfig().getJdbcUrl());
+             PreparedStatement delete = connection.prepareStatement(
+                     "DELETE FROM AUTH WHERE LOWERCASENICKNAME = ?")) {
+            delete.setString(1, "goneelsewhere");
+            assertEquals(1, delete.executeUpdate());
+        }
+
+        assertNull(manager.findPlayerForAuthentication("GoneElsewhere").join().getValue());
+        assertNull(manager.findPlayerByNickname("GoneElsewhere").join().getValue());
+    }
+
+    @Test
     void updateLoginData_doesNotReinsertDeletedRow() throws Exception {
         assertTrue(manager.initialize().join(), "Database should initialize");
         save(player("DeletedLoginData",

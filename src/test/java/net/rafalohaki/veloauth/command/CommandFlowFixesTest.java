@@ -1668,6 +1668,11 @@ class CommandFlowFixesTest {
         }
 
         @Override
+        public CompletableFuture<DbResult<RegisteredPlayer>> findPlayerForAuthentication(String nickname) {
+            return findPlayerByNickname(nickname);
+        }
+
+        @Override
         public CompletableFuture<DbResult<Boolean>> savePlayer(RegisteredPlayer player) {
             CompletableFuture<DbResult<Boolean>> result = recordSave();
             Runnable hook = onSaveInvalidatingAuthorization;

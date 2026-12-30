@@ -48,8 +48,9 @@ All notable user-visible changes to VeloAuth are documented in this file.
   they can log in again.
 - Allow `/unregister` to delete an account whose stored UUID is missing or damaged.
 - Never serve a password or 2FA change that the database did not store, or an older row read while
-  the account was being updated. Changes made on another proxy or directly in the database are now
-  visible within one minute.
+  the account was being updated. `/login`, `/register`, `/changepassword` and `/2fa` always read the
+  account from the database, so a password changed on another proxy works everywhere at once and the
+  old one stops working. Other checks see such changes within one minute.
 - On networks with several proxies, a password, 2FA or premium change started for an account that was
   deleted meanwhile no longer changes a new account registered under the same nickname.
 - Wait up to 5 seconds for queued audit events when the proxy stops, and log a warning when a slow

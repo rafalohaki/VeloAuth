@@ -86,7 +86,7 @@ class CommandContextOwnershipTest {
         TestValidationSettings settings = new TestValidationSettings(dataDirectory, 6, 32);
         authCache = mock(AuthCache.class);
         databaseManager = mock(DatabaseManager.class);
-        when(databaseManager.findPlayerByNickname(anyString()))
+        when(databaseManager.findPlayerForAuthentication(anyString()))
                 .thenReturn(CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
         pendingTotpStore = new PendingTotpStore(
                 Duration.ofSeconds(300), mock(AuditLogService.class));
@@ -107,7 +107,7 @@ class CommandContextOwnershipTest {
         UUID connectionUuid = UUID.randomUUID();
         activate(connectionUuid, "SharedName", true);
         RegisteredPlayer ownerRow = passwordRow("SharedName", offlineUuid("SharedName"));
-        when(databaseManager.findPlayerByNickname("SharedName")).thenReturn(
+        when(databaseManager.findPlayerForAuthentication("SharedName")).thenReturn(
                 CompletableFuture.completedFuture(DatabaseManager.DbResult.success(ownerRow)));
         when(authCache.isPlayerAuthorized(connectionUuid, TEST_IP)).thenReturn(true);
         when(authCache.hasActiveSession(connectionUuid, "SharedName", TEST_IP)).thenReturn(true);
@@ -127,7 +127,7 @@ class CommandContextOwnershipTest {
         UUID connectionUuid = UUID.randomUUID();
         activate(connectionUuid, "SharedName", true);
         RegisteredPlayer ownerRow = passwordRow("SharedName", offlineUuid("SharedName"));
-        when(databaseManager.findPlayerByNickname("SharedName")).thenReturn(
+        when(databaseManager.findPlayerForAuthentication("SharedName")).thenReturn(
                 CompletableFuture.completedFuture(DatabaseManager.DbResult.success(ownerRow)));
         when(authCache.isPlayerAuthorized(connectionUuid, TEST_IP)).thenReturn(true);
         when(authCache.hasActiveSession(connectionUuid, "SharedName", TEST_IP)).thenReturn(true);
@@ -151,7 +151,7 @@ class CommandContextOwnershipTest {
         assertNotEquals(rowUuid, connectionUuid);
         activate(connectionUuid, "caseowner", false);
         RegisteredPlayer ownerRow = passwordRow("CaseOwner", rowUuid);
-        when(databaseManager.findPlayerByNickname("caseowner")).thenReturn(
+        when(databaseManager.findPlayerForAuthentication("caseowner")).thenReturn(
                 CompletableFuture.completedFuture(DatabaseManager.DbResult.success(ownerRow)));
         ConnectionLifecycleRegistry.Operation operation = context.captureConnectionOperation(player);
         assertNotNull(operation);
@@ -169,7 +169,7 @@ class CommandContextOwnershipTest {
         activate(connectionUuid, "PremiumOwner", true);
         RegisteredPlayer premiumRow = passwordRow("PremiumOwner", UUID.randomUUID());
         premiumRow.setPremiumUuid(connectionUuid.toString());
-        when(databaseManager.findPlayerByNickname("PremiumOwner")).thenReturn(
+        when(databaseManager.findPlayerForAuthentication("PremiumOwner")).thenReturn(
                 CompletableFuture.completedFuture(DatabaseManager.DbResult.success(premiumRow)));
         ConnectionLifecycleRegistry.Operation operation = context.captureConnectionOperation(player);
         assertNotNull(operation);
@@ -187,7 +187,7 @@ class CommandContextOwnershipTest {
         activate(connectionUuid, "MigratedOwner", true);
         RegisteredPlayer migratedRow = passwordRow("MigratedOwner", UUID.randomUUID());
         migratedRow.setPreserveUuid(true);
-        when(databaseManager.findPlayerByNickname("MigratedOwner")).thenReturn(
+        when(databaseManager.findPlayerForAuthentication("MigratedOwner")).thenReturn(
                 CompletableFuture.completedFuture(DatabaseManager.DbResult.success(migratedRow)));
         ConnectionLifecycleRegistry.Operation operation = context.captureConnectionOperation(player);
         assertNotNull(operation);

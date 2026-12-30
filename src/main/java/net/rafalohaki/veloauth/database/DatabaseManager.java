@@ -381,6 +381,26 @@ public class DatabaseManager {
     }
 
     /**
+     * Reads the row from the database even when it is cached. For commands that check a password or
+     * a 2FA code: after a change made on another proxy, the old password must stop working at once
+     * and the new one must be accepted.
+     */
+    public CompletableFuture<DbResult<RegisteredPlayer>> findPlayerForAuthentication(String nickname) {
+        String normalizedNickname = normalizeNickname(nickname);
+        CompletableFuture<DbResult<RegisteredPlayer>> earlyExit = validateLookupPreconditions(normalizedNickname);
+        if (earlyExit != null) {
+            return earlyExit;
+        }
+        return submitConnectedTask(() -> {
+            DbResult<RegisteredPlayer> result = queryAndCachePlayer(normalizedNickname, nickname, false);
+            if (!result.isDatabaseError() && result.getValue() == null) {
+                invalidateCachedPlayer(normalizedNickname);
+            }
+            return result;
+        });
+    }
+
+    /**
      * Enhanced player lookup with premium detection.
      */
     public CompletableFuture<DbResult<RegisteredPlayer>> findPlayerWithRuntimeDetection(String nickname) {

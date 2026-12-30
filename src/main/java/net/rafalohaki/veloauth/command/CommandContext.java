@@ -222,7 +222,7 @@ class CommandContext {
             Consumer<Component> messageSender) {
         DatabaseManager.DbResult<RegisteredPlayer> dbResult;
         try {
-            dbResult = databaseManager.findPlayerByNickname(username).join();
+            dbResult = databaseManager.findPlayerForAuthentication(username).join();
         } catch (CompletionException e) {
             logger.error(DB_MARKER, "Database error during {} for player {}", commandName, username, e);
             messageSender.accept(playerComponent(
