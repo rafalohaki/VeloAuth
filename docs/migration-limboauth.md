@@ -19,7 +19,7 @@ changes automatically. Always test the exact lineage on a database and backend-p
 Players who previously used LimboAuth's `/premium` keep the historical `AUTH.UUID` exposed to
 backend servers, while the Mojang-verified UUID is stored separately in `AUTH.PREMIUMUUID`.
 `AUTH.PRESERVE_UUID`, `AUTH.HASH` nullability relaxation (for LimboAuth's `HASH NOT NULL`
-constraint), and supporting indexes are applied automatically and idempotently; schema provenance
+constraint), and supporting indexes are applied automatically and idempotently. Schema provenance
 version 2 is recorded only after the required backfill succeeds. Passwordless rows with a distinct
 existing premium UUID and ordinary hashed accounts are not auto-marked. No manual UUID rewrite is
 required. This is still a database migration: keep the previous 1.4 JAR/config and an
