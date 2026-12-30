@@ -29,7 +29,7 @@ public class AuditLogService {
     private static final int MAX_DETAILS_LENGTH = 512;
     private static final int MAX_QUEUE_CAPACITY = 4096;
     private static final long DROP_WARNING_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(30);
-    private static final long SHUTDOWN_JOIN_MILLIS = 2000L;
+    private static final long SHUTDOWN_JOIN_MILLIS = 5000L;
     private static final long POLL_TIMEOUT_MILLIS = 200L;
 
     private final AuditLogDao dao;
@@ -110,29 +110,43 @@ public class AuditLogService {
     }
 
     /**
-     * Stops accepting new audit events and briefly waits for queued rows to drain.
+     * Stops accepting new audit events and waits up to {@link #SHUTDOWN_JOIN_MILLIS} for queued
+     * rows to drain. Events that a slow database did not store by then are reported in the log.
      */
     public void shutdown() {
+        shutdown(SHUTDOWN_JOIN_MILLIS);
+    }
+
+    /** @return number of accepted events that were not stored in time */
+    int shutdown(long waitMillis) {
         Thread thread;
         lifecycleLock.lock();
         try {
             if (!shutdownRequested.compareAndSet(false, true)) {
-                return;
+                return 0;
             }
             thread = writerThread;
         } finally {
             lifecycleLock.unlock();
         }
         if (thread == null) {
-            return;
+            return 0;
         }
         // Do not interrupt an in-flight JDBC write; the writer exits promptly after draining
         // because idle polls time out every POLL_TIMEOUT_MILLIS.
         try {
-            thread.join(SHUTDOWN_JOIN_MILLIS);
+            thread.join(waitMillis);
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
         }
+        if (!thread.isAlive()) {
+            return 0;
+        }
+        // The row being written right now is no longer in the queue.
+        int unsaved = queue.size() + 1;
+        logger.warn(AUDIT_MARKER,
+                "The database was too slow during shutdown: up to {} audit events may be missing", unsaved);
+        return unsaved;
     }
 
     /**

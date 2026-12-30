@@ -680,6 +680,48 @@ class DatabaseManagerTest {
     }
 
     @Test
+    void targetedUpdates_doNotChangeAnAccountRegisteredAgainUnderTheSameNickname() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        save(player("Recycled", "old-owner-hash", null));
+        RegisteredPlayer staleRow = manager.findPlayerByNickname("Recycled").join().getValue();
+        assertTrue(manager.deletePlayer("Recycled").join().getValue());
+        RegisteredPlayer newOwner = player("Recycled", "new-owner-hash", null);
+        newOwner.setRegDate(staleRow.getRegDate() + 1L);
+        assertTrue(manager.registerPlayerIfAbsent(newOwner).join().getValue());
+
+        staleRow.setHash("old-owner-new-password");
+        staleRow.setTotpToken("OLDOWNERSECRET12");
+        staleRow.setPremiumUuid(UUID.randomUUID().toString());
+
+        assertFalse(manager.updatePasswordHash(staleRow).join().getValue());
+        assertFalse(manager.updateTotpToken(staleRow, true).join().getValue());
+        assertFalse(new JdbcAuthDao(manager.getConfig()).updatePremiumBinding(staleRow));
+        RegisteredPlayer stored = manager.findPlayerByNickname("Recycled").join().getValue();
+        assertEquals("new-owner-hash", stored.getHash(), "The new owner must keep their password");
+        assertNull(stored.getTotpToken());
+        assertNull(stored.getPremiumUuid());
+    }
+
+    @Test
+    void targetedUpdates_workForImportedAccountWithoutRegistrationDate() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        save(player("NoRegDate", "hash-v1", null));
+        try (Connection connection = DriverManager.getConnection(manager.getConfig().getJdbcUrl());
+             PreparedStatement clear = connection.prepareStatement(
+                     "UPDATE AUTH SET REGDATE = NULL WHERE LOWERCASENICKNAME = 'noregdate'")) {
+            assertEquals(1, clear.executeUpdate());
+        }
+        manager.clearCache();
+        RegisteredPlayer imported = manager.findPlayerByNickname("NoRegDate").join().getValue();
+        imported.setHash("hash-v2");
+        imported.setTotpToken("NEWSECRET1234567");
+
+        assertTrue(manager.updatePasswordHash(imported).join().getValue());
+        assertTrue(manager.updateTotpToken(imported, false).join().getValue());
+        assertTrue(new JdbcAuthDao(manager.getConfig()).updatePremiumBinding(imported));
+    }
+
+    @Test
     void reconcileVerifiedPremiumProfile_passwordAccountStaysWithItsOwner() {
         assertTrue(manager.initialize().join(), "Database should initialize");
         String hash = "$2a$10$offlinehashvalueofflinehashvalueofflinehashval";

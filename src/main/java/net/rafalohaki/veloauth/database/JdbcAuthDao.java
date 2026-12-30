@@ -77,6 +77,10 @@ final class JdbcAuthDao {
      * The six fixed statements of this DAO. Every identifier is a compile-time constant and every
      * value is bound through a {@code ?} placeholder. PostgreSQL receives quoted identifiers, the
      * other databases bare ones.
+     * <p>
+     * Password, TOTP and premium updates also compare REGDATE. A row read earlier (possibly from
+     * the cache) must not change an account that was deleted and registered again under the same
+     * nickname. Rows without a registration date are read as 0, hence the COALESCE.
      */
     private enum SqlDialect {
         UNQUOTED(
@@ -94,9 +98,10 @@ final class JdbcAuthDao {
                 "UPDATE AUTH SET CONFLICT_MODE = ?, CONFLICT_TIMESTAMP = ?, ORIGINAL_NICKNAME = ?"
                         + " WHERE LOWERCASENICKNAME = ?",
                 "SELECT COUNT(*) FROM AUTH WHERE IP = ?",
-                "UPDATE AUTH SET HASH = ? WHERE LOWERCASENICKNAME = ?",
-                "UPDATE AUTH SET TOTPTOKEN = ? WHERE LOWERCASENICKNAME = ?",
-                "UPDATE AUTH SET PREMIUMUUID = ?, PRESERVE_UUID = ? WHERE LOWERCASENICKNAME = ?"),
+                "UPDATE AUTH SET HASH = ? WHERE LOWERCASENICKNAME = ? AND COALESCE(REGDATE, 0) = ?",
+                "UPDATE AUTH SET TOTPTOKEN = ? WHERE LOWERCASENICKNAME = ? AND COALESCE(REGDATE, 0) = ?",
+                "UPDATE AUTH SET PREMIUMUUID = ?, PRESERVE_UUID = ? WHERE LOWERCASENICKNAME = ?"
+                        + " AND COALESCE(REGDATE, 0) = ?"),
         QUOTED(
                 "SELECT \"NICKNAME\", \"LOWERCASENICKNAME\", \"HASH\", \"IP\", \"LOGINIP\", \"UUID\", \"REGDATE\","
                         + " \"LOGINDATE\", \"PREMIUMUUID\", \"PRESERVE_UUID\", \"TOTPTOKEN\", \"ISSUEDTIME\","
@@ -115,9 +120,11 @@ final class JdbcAuthDao {
                 "UPDATE \"AUTH\" SET \"CONFLICT_MODE\" = ?, \"CONFLICT_TIMESTAMP\" = ?,"
                         + " \"ORIGINAL_NICKNAME\" = ? WHERE \"LOWERCASENICKNAME\" = ?",
                 "SELECT COUNT(*) FROM \"AUTH\" WHERE \"IP\" = ?",
-                "UPDATE \"AUTH\" SET \"HASH\" = ? WHERE \"LOWERCASENICKNAME\" = ?",
-                "UPDATE \"AUTH\" SET \"TOTPTOKEN\" = ? WHERE \"LOWERCASENICKNAME\" = ?",
-                "UPDATE \"AUTH\" SET \"PREMIUMUUID\" = ?, \"PRESERVE_UUID\" = ? WHERE \"LOWERCASENICKNAME\" = ?");
+                "UPDATE \"AUTH\" SET \"HASH\" = ? WHERE \"LOWERCASENICKNAME\" = ? AND COALESCE(\"REGDATE\", 0) = ?",
+                "UPDATE \"AUTH\" SET \"TOTPTOKEN\" = ? WHERE \"LOWERCASENICKNAME\" = ?"
+                        + " AND COALESCE(\"REGDATE\", 0) = ?",
+                "UPDATE \"AUTH\" SET \"PREMIUMUUID\" = ?, \"PRESERVE_UUID\" = ? WHERE \"LOWERCASENICKNAME\" = ?"
+                        + " AND COALESCE(\"REGDATE\", 0) = ?");
         private final String selectPlayer;
         private final String insertPlayer;
         private final String updatePlayer;
@@ -343,6 +350,7 @@ final class JdbcAuthDao {
      * concurrently must stay deleted.
      *
      * @return {@code true} when a row was updated, {@code false} when the account no longer exists
+     *         or was replaced by a new registration
      */
     public boolean updatePasswordHash(RegisteredPlayer player) throws SQLException {
         Objects.requireNonNull(player, PLAYER_MUST_NOT_BE_NULL);
@@ -350,6 +358,7 @@ final class JdbcAuthDao {
                 PreparedStatement statement = connection.prepareStatement(sql.updatePasswordHash)) {
             statement.setString(1, player.getHash());
             statement.setString(2, player.getLowercaseNickname());
+            statement.setLong(3, player.getRegDate());
             return statement.executeUpdate() > 0;
         }
     }
@@ -359,6 +368,7 @@ final class JdbcAuthDao {
      * concurrently must stay deleted.
      *
      * @return {@code true} when a row was updated, {@code false} when the account no longer exists
+     *         or was replaced by a new registration
      */
     public boolean updateTotpToken(RegisteredPlayer player) throws SQLException {
         Objects.requireNonNull(player, PLAYER_MUST_NOT_BE_NULL);
@@ -366,6 +376,7 @@ final class JdbcAuthDao {
                 PreparedStatement statement = connection.prepareStatement(sql.updateTotpToken)) {
             statement.setString(1, player.getTotpToken());
             statement.setString(2, player.getLowercaseNickname());
+            statement.setLong(3, player.getRegDate());
             return statement.executeUpdate() > 0;
         }
     }
@@ -375,6 +386,7 @@ final class JdbcAuthDao {
      * Never inserts: an account deleted concurrently must stay deleted.
      *
      * @return {@code true} when a row was updated, {@code false} when the account no longer exists
+     *         or was replaced by a new registration
      */
     public boolean updatePremiumBinding(RegisteredPlayer player) throws SQLException {
         Objects.requireNonNull(player, PLAYER_MUST_NOT_BE_NULL);
@@ -383,6 +395,7 @@ final class JdbcAuthDao {
             statement.setString(1, player.getPremiumUuid());
             statement.setBoolean(2, player.isPreserveUuid());
             statement.setString(3, player.getLowercaseNickname());
+            statement.setLong(4, player.getRegDate());
             return statement.executeUpdate() > 0;
         }
     }

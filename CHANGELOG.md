@@ -51,6 +51,10 @@ All notable user-visible changes to VeloAuth are documented in this file.
 - Never serve a password or 2FA change that the database did not store, or an older row read while
   the account was being updated. Changes made on another proxy or directly in the database are now
   visible within one minute.
+- On networks with several proxies, a password, 2FA or premium change started for an account that was
+  deleted meanwhile no longer changes a new account registered under the same nickname.
+- Wait up to 5 seconds for queued audit events when the proxy stops, and log a warning when a slow
+  database did not store all of them.
 - Fix `MVStoreException` (`The write format 2 is smaller than the supported format 3`) and schema
   incompatibilities when migrating local H2 databases from LimboAuth v1/v2 or older H2 versions:
   automatically detects legacy MVStore format 1/2 files and uppercase `PUBLIC.AUTH` schemas,

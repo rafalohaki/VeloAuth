@@ -109,6 +109,27 @@ class AuditLogServiceTest {
     }
 
     @Test
+    void shutdown_reportsEventsASlowDatabaseDidNotStoreInTime() throws InterruptedException {
+        java.util.concurrent.CountDownLatch writing = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        AuditLogDao slowDao = org.mockito.Mockito.mock(AuditLogDao.class, call -> {
+            writing.countDown();
+            release.await(5, TimeUnit.SECONDS);
+            return org.mockito.Answers.RETURNS_DEFAULTS.answer(call);
+        });
+        AuditLogService service = new AuditLogService(slowDao, true, 4);
+        service.save(AuditEventType.LOGIN_OK, "first", "127.0.0.1");
+        assertTrue(writing.await(2, TimeUnit.SECONDS), "The writer should be busy with the first event");
+        service.save(AuditEventType.LOGIN_OK, "second", "127.0.0.1");
+
+        try {
+            assertEquals(2, service.shutdown(50L));
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
     void shutdown_beforeFirstSavePreventsWriterStartupAndSubsequentSaves() {
         AuditLogService service = new AuditLogService(dao, true, 4);
 
