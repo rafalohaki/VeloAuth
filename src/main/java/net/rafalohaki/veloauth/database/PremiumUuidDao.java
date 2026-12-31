@@ -79,24 +79,6 @@ public class PremiumUuidDao {
     }
 
     /**
-     * Znajduje wpis premium UUID po UUID.
-     *
-     * @param uuid UUID do wyszukania
-     * @return Optional z PremiumUuid jeśli znaleziono
-     */
-    public Optional<PremiumUuid> findByUuid(UUID uuid) {
-        if (uuid == null) {
-            return Optional.empty();
-        }
-        try {
-            return findByUuidStrict(uuid);
-        } catch (SQLException e) {
-            logFailOpenLookupFailure("uuid", uuid, e);
-            return Optional.empty();
-        }
-    }
-
-    /**
      * Zapisuje lub aktualizuje wpis premium UUID.
      * Obsługuje zmiany nickname - jeśli UUID istnieje z innym nickname, aktualizuje.
      * Używa transakcji dla atomowości i zapobiegania race conditions.
@@ -227,20 +209,6 @@ public class PremiumUuidDao {
 
         } catch (SQLException e) {
             logger.error(DB_MARKER, "Error cleaning up expired premium UUID entries", e);
-            return 0;
-        }
-    }
-
-    /**
-     * Zwraca liczbę wszystkich wpisów w tabeli.
-     *
-     * @return Liczba wpisów
-     */
-    public long getTotalCount() {
-        try {
-            return dao.countOf();
-        } catch (SQLException e) {
-            logger.error(DB_MARKER, "Error counting premium UUID entries", e);
             return 0;
         }
     }

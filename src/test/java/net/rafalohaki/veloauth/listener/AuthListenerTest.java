@@ -1,16 +1,22 @@
 package net.rafalohaki.veloauth.listener;
 
 import com.velocitypowered.api.event.EventTask;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.mojang.brigadier.tree.RootCommandNode;
+import com.velocitypowered.api.command.CommandSource;
 import com.velocitypowered.api.event.command.CommandExecuteEvent;
+import com.velocitypowered.api.event.command.PlayerAvailableCommandsEvent;
 import com.velocitypowered.api.event.connection.LoginEvent;
 import com.velocitypowered.api.event.connection.PreLoginEvent;
 import com.velocitypowered.api.event.connection.DisconnectEvent;
 import com.velocitypowered.api.event.connection.PostLoginEvent;
 import com.velocitypowered.api.event.player.GameProfileRequestEvent;
+import com.velocitypowered.api.event.player.PlayerChatEvent;
 import com.velocitypowered.api.event.player.ServerConnectedEvent;
 import com.velocitypowered.api.event.player.ServerPreConnectEvent;
 import com.velocitypowered.api.proxy.InboundConnection;
 import com.velocitypowered.api.proxy.Player;
+import com.velocitypowered.api.proxy.crypto.IdentifiedKey;
 import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
 import com.velocitypowered.api.proxy.server.ServerInfo;
@@ -30,6 +36,7 @@ import net.rafalohaki.veloauth.connection.AuthTimeoutScheduler;
 import net.rafalohaki.veloauth.database.DatabaseManager;
 import net.rafalohaki.veloauth.i18n.Messages;
 import net.rafalohaki.veloauth.model.RegisteredPlayer;
+import net.rafalohaki.veloauth.testsupport.PrivateMembers;
 import org.bstats.velocity.Metrics;
 import org.geysermc.floodgate.api.FloodgateApi;
 import org.junit.jupiter.api.AfterEach;
@@ -45,7 +52,6 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.slf4j.Logger;
 
-import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
@@ -77,9 +83,11 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -687,7 +695,7 @@ class AuthListenerTest {
         AuthTimeoutScheduler timeoutScheduler = mock(AuthTimeoutScheduler.class);
         setPluginField("authTimeoutScheduler", timeoutScheduler);
         activateConnection(player);
-        org.mockito.Mockito.doThrow(new IllegalStateException("controlled transfer cleanup failure"))
+        doThrow(new IllegalStateException("controlled transfer cleanup failure"))
                 .when(connectionManager).clearTransferState(player);
 
         authListener.onDisconnect(new DisconnectEvent(
@@ -747,7 +755,7 @@ class AuthListenerTest {
     void onPostLogin_TransferPublicationFailureRetiresAndDisconnectsReplacement() {
         UUID playerUuid = UUID.randomUUID();
         Player player = player(playerUuid, "FailedPublicationPlayer", "192.0.2.76");
-        org.mockito.Mockito.doThrow(new IllegalStateException("controlled task cancellation failure"))
+        doThrow(new IllegalStateException("controlled task cancellation failure"))
                 .when(connectionManager).beginTransferSession(player);
 
         authListener.onPostLogin(new PostLoginEvent(player));
@@ -1066,7 +1074,7 @@ class AuthListenerTest {
         authListener.onServerConnected(new ServerConnectedEvent(player, authServer, null));
 
         ArgumentCaptor<Component> componentCaptor = ArgumentCaptor.forClass(Component.class);
-        verify(player, org.mockito.Mockito.times(2)).sendMessage(componentCaptor.capture());
+        verify(player, times(2)).sendMessage(componentCaptor.capture());
         String fallback = PLAIN_TEXT.serialize(componentCaptor.getAllValues().get(1));
         assertTrue(fallback.contains("/login") && fallback.contains("/register"),
                 "A failed DB lookup must still leave the player with usable instructions, got: "
@@ -1254,12 +1262,139 @@ class AuthListenerTest {
         when(player.getUsername()).thenReturn(username);
         when(player.getUniqueId()).thenReturn(verifiedPremiumUuid);
         when(player.getRemoteAddress()).thenReturn(address);
+        when(player.isOnlineMode()).thenReturn(true);
         LoginEvent loginEvent = new LoginEvent(player, "test-server-id");
 
         authListener.onLogin(loginEvent);
 
         assertFalse(loginEvent.getResult().isAllowed(),
                 "A failed UUID binding must never reach PostLogin/backend routing");
+    }
+
+    @Test
+    void onLogin_verifiedPlayerRenamedByAnotherPlugin_isAllowedOnce() {
+        UUID premiumUuid = UUID.randomUUID();
+        InetSocketAddress address = new InetSocketAddress("192.0.2.46", 25565);
+        requestProfile("RealName", premiumUuid, address, DatabaseManager.DbResult.success(
+                DatabaseManager.PremiumProfileBinding.standard(premiumUuid)));
+
+        assertTrue(loginAs("FancyNick", address), "1.6.5 accepted players renamed by another plugin");
+        assertFalse(loginAs("FancyNick", address), "A binding must not be reusable");
+    }
+
+    @Test
+    void onLogin_renamedPlayerWithFailedBinding_isDenied() {
+        InetSocketAddress address = new InetSocketAddress("192.0.2.47", 25565);
+        requestProfile("RealName", UUID.randomUUID(), address,
+                DatabaseManager.DbResult.databaseError("database.error"));
+
+        assertFalse(loginAs("FancyNick", address));
+    }
+
+    @Test
+    void onLogin_renamedPlayerWithFailedBinding_cannotUseResultOfInterruptedLogin() {
+        UUID interruptedUuid = UUID.randomUUID();
+        InetSocketAddress address = new InetSocketAddress("192.0.2.48", 25565);
+        requestProfile("Interrupted", interruptedUuid, address, DatabaseManager.DbResult.success(
+                DatabaseManager.PremiumProfileBinding.standard(interruptedUuid)));
+        requestProfile("RealName", UUID.randomUUID(), address,
+                DatabaseManager.DbResult.databaseError("database.error"));
+
+        assertFalse(loginAs("FancyNick", address));
+    }
+
+    private void requestProfile(String username, UUID premiumUuid, InetSocketAddress address,
+                                DatabaseManager.DbResult<DatabaseManager.PremiumProfileBinding> result) {
+        InboundConnection connection = mock(InboundConnection.class);
+        when(connection.getRemoteAddress()).thenReturn(address);
+        when(databaseManager.reconcileVerifiedPremiumProfile(username, premiumUuid))
+                .thenReturn(CompletableFuture.completedFuture(result));
+        await(authListener.onGameProfileRequest(new GameProfileRequestEvent(
+                connection, new GameProfile(premiumUuid, username, List.of()), true)));
+    }
+
+    private boolean loginAs(String username, InetSocketAddress address) {
+        Player player = createTestPlayer(username, true, address.getAddress().getHostAddress());
+        when(player.getRemoteAddress()).thenReturn(address);
+        LoginEvent event = new LoginEvent(player, "test-server-id");
+        authListener.onLogin(event);
+        return event.getResult().isAllowed();
+    }
+
+    @Test
+    void onLogin_onlineModeWithoutAllowlistEntry_deniedFailClosed() {
+        String username = "EvictedBinding";
+        Player player = createTestPlayer(username, true, "192.0.2.44");
+        LoginEvent loginEvent = new LoginEvent(player, "test-server-id");
+
+        authListener.onLogin(loginEvent);
+
+        assertFalse(loginEvent.getResult().isAllowed(),
+                "Online-mode login without verified binding in allowlist must be denied fail-closed");
+    }
+
+    @Test
+    void onGameProfileRequest_floodgateAsyncFailure_deniedAtLoginEvent() {
+        String username = "AsyncFailure";
+        UUID verifiedPremiumUuid = UUID.randomUUID();
+        InetSocketAddress address = new InetSocketAddress("192.0.2.45", 25565);
+        InboundConnection connection = mock(InboundConnection.class);
+        when(connection.getRemoteAddress()).thenReturn(address);
+        when(settings.isFloodgateIntegrationEnabled()).thenReturn(true);
+        GameProfile originalProfile = new GameProfile(verifiedPremiumUuid, username, List.of());
+        when(databaseManager.reconcileVerifiedPremiumProfile(username, verifiedPremiumUuid))
+                .thenReturn(CompletableFuture.failedFuture(new RuntimeException("boom")));
+        GameProfileRequestEvent profileEvent = new GameProfileRequestEvent(connection, originalProfile, true);
+
+        await(authListener.onGameProfileRequest(profileEvent));
+
+        Player player = createTestPlayer(username, true, "192.0.2.45");
+        when(player.getRemoteAddress()).thenReturn(address);
+        LoginEvent loginEvent = new LoginEvent(player, "test-server-id");
+        authListener.onLogin(loginEvent);
+
+        assertFalse(loginEvent.getResult().isAllowed());
+    }
+
+    @Test
+    void onPlayerChat_UnauthenticatedDenied_AuthenticatedAndOnlineModeAllowed() {
+        Player unauth = createTestPlayer("UnauthChatter", false, "127.0.0.1");
+        activateConnection(unauth);
+        PlayerChatEvent unauthEvent = new PlayerChatEvent(unauth, "secretPasswordWithoutSlash");
+        authListener.onPlayerChat(unauthEvent);
+        assertFalse(unauthEvent.getResult().isAllowed());
+        verify(unauth).sendMessage(argThat((Component c) ->
+                PLAIN_TEXT.serialize(c).contains(messages.get("auth.must_login"))));
+
+        Player auth = createTestPlayer("AuthChatter", false, "127.0.0.2");
+        activateConnection(auth);
+        when(authCache.isPlayerAuthorized(auth.getUniqueId(), "127.0.0.2")).thenReturn(true);
+        when(authCache.hasActiveSession(auth.getUniqueId(), "AuthChatter", "127.0.0.2")).thenReturn(true);
+        PlayerChatEvent authEvent = new PlayerChatEvent(auth, "hello world");
+        authListener.onPlayerChat(authEvent);
+        assertTrue(authEvent.getResult().isAllowed());
+
+        Player online = createTestPlayer("PremiumChatter", true, "127.0.0.3");
+        activateConnection(online);
+        PlayerChatEvent onlineEvent = new PlayerChatEvent(online, "hello premium");
+        authListener.onPlayerChat(onlineEvent);
+        assertTrue(onlineEvent.getResult().isAllowed());
+    }
+
+    @Test
+    void onPlayerChat_signedLegacyClientIsDisconnectedWithLoginMessage() {
+        Player player = createTestPlayer("SignedChatter", false, "127.0.0.4");
+        activateConnection(player);
+        IdentifiedKey key = mock(IdentifiedKey.class);
+        when(key.getKeyRevision()).thenReturn(IdentifiedKey.Revision.LINKED_V2);
+        when(player.getIdentifiedKey()).thenReturn(key);
+        PlayerChatEvent event = new PlayerChatEvent(player, "secretPasswordWithoutSlash");
+
+        authListener.onPlayerChat(event);
+
+        assertFalse(event.getResult().isAllowed());
+        verify(player).disconnect(argThat((Component c) ->
+                PLAIN_TEXT.serialize(c).contains(messages.get("auth.must_login"))));
     }
 
     @Test
@@ -1375,9 +1510,7 @@ class AuthListenerTest {
     }
 
     private void setPluginInitialized(boolean value) throws Exception {
-        Field initializedField = VeloAuth.class.getDeclaredField("initialized");
-        initializedField.setAccessible(true);
-        initializedField.set(plugin, value);
+        PrivateMembers.write(VeloAuth.class, plugin, "initialized", value);
     }
 
     @Test
@@ -1407,7 +1540,7 @@ class AuthListenerTest {
             authListener.onCommandExecute(event);
             assertFalse(event.getResult().isAllowed(), "Expected denied for command: " + command);
         }
-        verify(player, org.mockito.Mockito.times(blockedCommands.size())).sendMessage(argThat((Component component) ->
+        verify(player, times(blockedCommands.size())).sendMessage(argThat((Component component) ->
                 PLAIN_TEXT.serialize(component).contains(messages.get("auth.must_login"))));
     }
 
@@ -1516,6 +1649,71 @@ class AuthListenerTest {
         assertFalse(uninitEvent.getResult().isAllowed());
     }
 
+    @Test
+    void onAvailableCommands_UnauthenticatedPlayer_PrunesNonAuthCommands() throws Exception {
+        Player player = createTestPlayer("Attacker", false, "127.0.0.1");
+        activateConnection(player);
+        RootCommandNode<CommandSource> root = sampleCommandTree();
+
+        authListener.onAvailableCommands(new PlayerAvailableCommandsEvent(player, root));
+
+        List<String> visible = root.getChildren().stream().map(com.mojang.brigadier.tree.CommandNode::getName).toList();
+        assertTrue(visible.containsAll(List.of("login", "log", "l", "register", "reg", "logout")));
+        for (String hidden : List.of("lpv", "velocity", "server", "unregister", "vauth", "changepassword", "2fa")) {
+            assertFalse(visible.contains(hidden), "Expected hidden command: " + hidden);
+        }
+    }
+
+    @Test
+    void onAvailableCommands_PendingTotpLogin_KeepsTwoFactorCommands() throws Exception {
+        Player player = createTestPlayer("TwoFactorUser", false, "127.0.0.1");
+        activateConnection(player);
+        PendingTotpStore pendingStore = new PendingTotpStore(Duration.ofSeconds(60), null);
+        setPluginField("pendingTotpStore", pendingStore);
+        RegisteredPlayer row = new RegisteredPlayer();
+        row.setNickname("TwoFactorUser");
+        row.setUuid(player.getUniqueId().toString());
+        pendingStore.put(PendingTotpState.forLogin(player.getUniqueId(), row, "127.0.0.1"));
+        RootCommandNode<CommandSource> root = sampleCommandTree();
+
+        authListener.onAvailableCommands(new PlayerAvailableCommandsEvent(player, root));
+
+        List<String> visible = root.getChildren().stream().map(com.mojang.brigadier.tree.CommandNode::getName).toList();
+        assertTrue(visible.containsAll(List.of("login", "register", "logout", "2fa", "totp", "twofa")));
+        assertFalse(visible.contains("lpv"));
+        assertFalse(visible.contains("unregister"));
+    }
+
+    @Test
+    void onAvailableCommands_AuthorizedAndOnlineMode_KeepsAllCommands() throws Exception {
+        Player offlineAuth = createTestPlayer("LoggedIn", false, "127.0.0.1");
+        activateConnection(offlineAuth);
+        when(authCache.isPlayerAuthorized(offlineAuth.getUniqueId(), "127.0.0.1")).thenReturn(true);
+        when(authCache.hasActiveSession(offlineAuth.getUniqueId(), "LoggedIn", "127.0.0.1")).thenReturn(true);
+        RootCommandNode<CommandSource> offlineRoot = sampleCommandTree();
+        authListener.onAvailableCommands(new PlayerAvailableCommandsEvent(offlineAuth, offlineRoot));
+        assertNotNull(offlineRoot.getChild("lpv"));
+        assertNotNull(offlineRoot.getChild("unregister"));
+
+        Player onlinePlayer = createTestPlayer("PremiumAdmin", true, "127.0.0.2");
+        activateConnection(onlinePlayer);
+        RootCommandNode<CommandSource> onlineRoot = sampleCommandTree();
+        authListener.onAvailableCommands(new PlayerAvailableCommandsEvent(onlinePlayer, onlineRoot));
+        assertNotNull(onlineRoot.getChild("velocity"));
+        assertNotNull(onlineRoot.getChild("vauth"));
+    }
+
+    private static RootCommandNode<CommandSource> sampleCommandTree() {
+        RootCommandNode<CommandSource> root = new RootCommandNode<>();
+        for (String name : List.of(
+                "login", "log", "l", "register", "reg", "logout",
+                "2fa", "totp", "twofa",
+                "lpv", "velocity", "server", "unregister", "vauth", "changepassword")) {
+            root.addChild(LiteralArgumentBuilder.<CommandSource>literal(name).build());
+        }
+        return root;
+    }
+
     private static Player createTestPlayer(String username, boolean onlineMode, String address) {
         Player player = activePlayer(UUID.randomUUID(), username, address);
         when(player.isOnlineMode()).thenReturn(onlineMode);
@@ -1523,9 +1721,7 @@ class AuthListenerTest {
     }
 
     private void setPluginField(String fieldName, Object value) throws Exception {
-        Field field = VeloAuth.class.getDeclaredField(fieldName);
-        field.setAccessible(true);
-        field.set(plugin, value);
+        PrivateMembers.write(VeloAuth.class, plugin, fieldName, value);
     }
 
 }

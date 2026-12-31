@@ -17,6 +17,7 @@ import net.rafalohaki.veloauth.config.Settings;
 import net.rafalohaki.veloauth.connection.ConnectionManager;
 import net.rafalohaki.veloauth.i18n.Messages;
 import net.rafalohaki.veloauth.model.CachedAuthUser;
+import net.rafalohaki.veloauth.testsupport.PrivateMembers;
 import org.bstats.velocity.Metrics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -28,7 +29,6 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.slf4j.Logger;
 
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
@@ -76,12 +76,11 @@ class ConnectionManagerLifecycleIntegrationTest {
     @Mock
     private Settings settings;
 
-    private Messages messages;
     private ConnectionManager connectionManager;
 
     @BeforeEach
     void setUp() {
-        messages = new Messages();
+        Messages messages = new Messages();
         messages.setLanguage("en");
 
         when(logger.isDebugEnabled()).thenReturn(false);
@@ -192,9 +191,7 @@ class ConnectionManagerLifecycleIntegrationTest {
         connectionManager.beginTransferSession(player);
         connectionManager.setForcedHostTarget(player, "backend");
         Object state = getMap("transferStates").get(playerUuid);
-        Field retryAttempts = state.getClass().getDeclaredField("retryAttempts");
-        retryAttempts.setAccessible(true); // NOPMD - test reflects on the private field to force retry exhaustion
-        ((java.util.concurrent.atomic.AtomicInteger) retryAttempts.get(state)).set(3);
+        ((java.util.concurrent.atomic.AtomicInteger) PrivateMembers.read(state.getClass(), state, "retryAttempts")).set(3);
 
         assertFalse(connectionManager.transferToBackend(player),
                 "Retry exhaustion should abort the current transfer");
@@ -992,9 +989,8 @@ class ConnectionManagerLifecycleIntegrationTest {
         connectionManager.setForcedHostTarget(oldPlayer, "forced");
         Object oldState = getMap("transferStates").get(playerUuid);
         Object backendSelector = getBackendSelector();
-        Method retrySelection = backendSelector.getClass().getDeclaredMethod(
+        Method retrySelection = PrivateMembers.method(backendSelector.getClass(),
                 "findAvailableBackendServerForRetryAsync", Player.class, oldState.getClass());
-        retrySelection.setAccessible(true);
 
         CompletableFuture<Optional<RegisteredServer>> selection =
                 (CompletableFuture<Optional<RegisteredServer>>) retrySelection.invoke(
@@ -1081,9 +1077,8 @@ class ConnectionManagerLifecycleIntegrationTest {
         connectionManager.beginTransferSession(oldPlayer);
         Object oldState = getMap("transferStates").get(playerUuid);
         Object backendSelector = getBackendSelector();
-        Method selectionMethod = backendSelector.getClass().getDeclaredMethod(
+        Method selectionMethod = PrivateMembers.method(backendSelector.getClass(),
                 "findAvailableBackendServerAsync", Player.class, oldState.getClass());
-        selectionMethod.setAccessible(true);
 
         CompletableFuture<Optional<RegisteredServer>> selection =
                 (CompletableFuture<Optional<RegisteredServer>>) selectionMethod.invoke(
@@ -1323,9 +1318,8 @@ class ConnectionManagerLifecycleIntegrationTest {
         connectionManager.setForcedHostTarget(player, "forced");
         Object state = getMap("transferStates").get(playerUuid);
         Object backendTransferCoordinator = getBackendTransferCoordinator();
-        Method scheduleRetry = backendTransferCoordinator.getClass()
-                .getDeclaredMethod("scheduleBackendWaitRetry", Player.class, state.getClass(), int.class);
-        scheduleRetry.setAccessible(true);
+        Method scheduleRetry = PrivateMembers.method(backendTransferCoordinator.getClass(),
+                "scheduleBackendWaitRetry", Player.class, state.getClass(), int.class);
         scheduleRetry.invoke(backendTransferCoordinator, player, state, 1);
 
         CompletableFuture<Void> callback = CompletableFuture.runAsync(
@@ -1354,14 +1348,13 @@ class ConnectionManagerLifecycleIntegrationTest {
 
         connectionManager.shutdown();
 
-        Method scheduleOwnedTask = ConnectionManager.class.getDeclaredMethod(
+        Method scheduleOwnedTask = PrivateMembers.method(ConnectionManager.class,
                 "scheduleOwnedTask",
                 state.getClass(),
                 AtomicReference.class,
                 long.class,
                 TimeUnit.class,
                 Runnable.class);
-        scheduleOwnedTask.setAccessible(true);
         scheduleOwnedTask.invoke(
                 connectionManager,
                 state,
@@ -1377,30 +1370,22 @@ class ConnectionManagerLifecycleIntegrationTest {
                 any(), org.mockito.ArgumentMatchers.<Consumer<ScheduledTask>>any());
     }
 
-    @SuppressWarnings("unchecked")
     private Map<UUID, Object> getMap(String fieldName) throws Exception {
-        Field field = ConnectionManager.class.getDeclaredField(fieldName);
-        field.setAccessible(true);
-        return (Map<UUID, Object>) field.get(connectionManager);
+        return PrivateMembers.read(ConnectionManager.class, connectionManager, fieldName);
     }
 
     private Player getStateOwner(UUID playerUuid) throws Exception {
         Object state = getMap("transferStates").get(playerUuid);
-        Method owner = state.getClass().getDeclaredMethod("owner");
-        owner.setAccessible(true);
+        Method owner = PrivateMembers.method(state.getClass(), "owner");
         return (Player) owner.invoke(state);
     }
 
     private Object getBackendSelector() throws Exception {
-        Field field = ConnectionManager.class.getDeclaredField("backendSelector");
-        field.setAccessible(true);
-        return field.get(connectionManager);
+        return PrivateMembers.read(ConnectionManager.class, connectionManager, "backendSelector");
     }
 
     private Object getBackendTransferCoordinator() throws Exception {
-        Field field = ConnectionManager.class.getDeclaredField("backendTransferCoordinator");
-        field.setAccessible(true);
-        return field.get(connectionManager);
+        return PrivateMembers.read(ConnectionManager.class, connectionManager, "backendTransferCoordinator");
     }
 
     private CancellationProbe cancellationProbe(Player probePlayer) throws Exception {
@@ -1455,12 +1440,11 @@ class ConnectionManagerLifecycleIntegrationTest {
         return new FallbackSelectionFixture(fallbackBackend, pendingPing);
     }
 
-    @SuppressWarnings("unchecked")
     private void putStateTask(UUID playerUuid, String fieldName, ScheduledTask task) throws Exception {
         Object state = getMap("transferStates").get(playerUuid);
-        Field field = state.getClass().getDeclaredField(fieldName);
-        field.setAccessible(true);
-        ((java.util.concurrent.atomic.AtomicReference<ScheduledTask>) field.get(state)).set(task);
+        java.util.concurrent.atomic.AtomicReference<ScheduledTask> reference =
+                PrivateMembers.read(state.getClass(), state, fieldName);
+        reference.set(task);
     }
 
     private record CancellationProbe(ScheduledTask task, ExecutorService executor) implements AutoCloseable {

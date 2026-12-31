@@ -66,6 +66,30 @@ class JdbcAuthDaoDatabaseIT {
 
     @Test
     @SuppressWarnings("PMD.UnitTestContainsTooManyAsserts")
+    void targetedUpdatesShouldChangeOnlyTheAccountThatWasRead() throws SQLException {
+        RegisteredPlayer owner = player(uniqueNickname("Target"), OWNER_HASH);
+        assertTrue(dao.insertPlayerIfAbsent(owner), "Registration should create the AUTH row");
+        RegisteredPlayer current = dao.findPlayerByLowercaseNickname(owner.getLowercaseNickname());
+        current.setHash(COMPETING_HASH);
+        current.setTotpToken("NEWSECRET1234567");
+
+        assertTrue(dao.updatePasswordHash(current), "The password of the current account should change");
+        assertTrue(dao.updateTotpToken(current), "The TOTP token of the current account should change");
+        assertTrue(dao.updatePremiumBinding(current), "The current account should accept a premium update");
+
+        RegisteredPlayer replaced = dao.findPlayerByLowercaseNickname(owner.getLowercaseNickname());
+        replaced.setRegDate(replaced.getRegDate() - 1L);
+        replaced.setHash(OWNER_HASH);
+        assertFalse(dao.updatePasswordHash(replaced), "A replaced account must not change the new password");
+        assertFalse(dao.updateTotpToken(replaced), "A replaced account must not change the new TOTP token");
+        assertFalse(dao.updatePremiumBinding(replaced), "A replaced account must not change the premium link");
+        assertEquals(COMPETING_HASH,
+                dao.findPlayerByLowercaseNickname(owner.getLowercaseNickname()).getHash(),
+                "The stored password must stay unchanged");
+    }
+
+    @Test
+    @SuppressWarnings("PMD.UnitTestContainsTooManyAsserts")
     void insertPlayerIfAbsentDuplicateShouldPreserveOriginalOwner() throws SQLException {
         String nickname = uniqueNickname("Owner");
         RegisteredPlayer owner = player(nickname, OWNER_HASH);
@@ -82,7 +106,7 @@ class JdbcAuthDaoDatabaseIT {
     }
 
     @Test
-    @SuppressWarnings("PMD.UnitTestContainsTooManyAsserts")
+    @SuppressWarnings({"PMD.UnitTestContainsTooManyAsserts", "PMD.ControlFlowInTest"}) // try/finally releases the DB lock even on assertion failure.
     void insertPlayerIfAbsentTimeoutDuringBlockedInsertShouldRollbackWithoutCreatingRow()
             throws Exception {
         String nickname = uniqueNickname("Cancel");

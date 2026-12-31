@@ -4,6 +4,98 @@ All notable user-visible changes to VeloAuth are documented in this file.
 
 ## [Unreleased]
 
+## [1.6.6] - 2026-12-30
+
+### Added
+
+- Allow disabling individual messages in `messages_*.properties` by setting their value to empty
+  (for example `connection.connecting=`) without sending blank lines in chat (#114).
+
+### Security
+
+- Remove more secrets from the public `/vauth report`: commented-out passwords, passwords continued
+  on the next lines (also when they are commented out), and driver options such as
+  `trustStorePassword`.
+- Block proxy chat for unauthenticated players (`PlayerChatEvent`) so mistyped passwords without a
+  leading slash cannot leak, and hide non-authentication commands from client tab-completion
+  (`PlayerAvailableCommandsEvent`) until authorization completes. Minecraft 1.19.1 and 1.19.2
+  clients that sign chat are disconnected with the login message, because Velocity cannot block
+  signed messages.
+- Deny login whenever the premium profile check at login did not finish, for example after an
+  unexpected error. Players renamed by another proxy plugin during login are still recognized.
+- Enforce strict ASCII `0`–`9` digits in TOTP verification (`TotpService`), serialize `/2fa`
+  subcommands per player with connection command locks (`TwoFactorCommand`), and reject `null` IP
+  addresses in `SessionManager`.
+
+### Changed
+
+- Replace unbounded per-event virtual thread creation in `AuditLogService` with a bounded
+  single-writer queue (capacity 4096) and graceful shutdown drain so connection floods cannot
+  exhaust the database pool.
+- Update bundled dependencies and build tooling: H2 2.6.260, SQLite JDBC 3.55.0.0, HikariCP 7.1.0,
+  Mockito 5.25.0, Maven Wrapper 3.10.3, `maven-enforcer-plugin` 3.8.0, `maven-surefire-plugin`
+  3.7.0, `jacoco-maven-plugin` 0.8.16, PMD 7.31.0, and `osv-scanner-action` v2.8.1 (with grouped
+  Dependabot updates).
+
+### Fixed
+
+- Keep players logged in while they stay on a game server. Previously an AFK or silent player lost
+  chat and commands after `cache.ttl-minutes` or `cache.session-timeout-minutes` (60 minutes by
+  default) and had to reconnect. Disconnecting still ends the session.
+- Keep the player logged in after their own `/changepassword`; other sessions of the account are
+  still disconnected.
+- `/vauth cache-reset` no longer blocks chat and commands of connected players, and it also clears
+  cached database rows. `/vauth cache-reset <player>` disconnects an online password player so
+  they can log in again.
+- Allow `/unregister` to delete an account whose stored UUID is missing or damaged.
+- Never serve a password or 2FA change that the database did not store, or an older row read while
+  the account was being updated. `/login`, `/register`, `/changepassword` and `/2fa` always read the
+  account from the database, so a password changed on another proxy works everywhere at once and the
+  old one stops working. Other checks see such changes within one minute.
+- On networks with several proxies, a password, 2FA or premium change started for an account that was
+  deleted meanwhile no longer changes a new account registered under the same nickname.
+- Wait up to 5 seconds for queued audit events when the proxy stops, and log a warning when a slow
+  database did not store all of them.
+- Fix `MVStoreException` (`The write format 2 is smaller than the supported format 3`) and schema
+  incompatibilities when migrating local H2 databases from LimboAuth v1/v2 or older H2 versions:
+  automatically detects legacy MVStore format 1/2 files and uppercase `PUBLIC.AUTH` schemas,
+  creates a `.bak` backup, converts data in place to H2 2.6.x with row-count verification and
+  rollback on failure, and relaxes legacy `AUTH.HASH NOT NULL` constraints across H2, SQLite,
+  MySQL/MariaDB, and PostgreSQL (see `docs/migration-limboauth.md`).
+- Recover LimboAuth accounts hidden by an empty table that VeloAuth 1.6.5 created in the same H2
+  file. If both tables contain accounts, VeloAuth keeps the current ones and logs a warning.
+- Refuse to convert an H2 database that another proxy still has open, and replace the file in one
+  step so an interrupted upgrade cannot leave the server without its database.
+- Do not overwrite an H2 database that another proxy converted at the same moment.
+- Keep audit log events that are recorded at the moment the proxy shuts down.
+- Keep custom indexes and triggers when relaxing `AUTH.HASH` in SQLite databases.
+- Log a warning when `database.connection-url` has no `user:pass@`. As before, only the database type
+  is taken from such a URL and the proxy connects to the address from the separate settings.
+- A Mojang-verified player whose account row holds an unrelated UUID that was never linked to a
+  premium profile now joins with their own Mojang UUID. The log shows both UUIDs. Players who already
+  joined as premium on an older version keep the UUID they had.
+- Use port 5432 for a PostgreSQL `connection-url` without a port instead of the MySQL default 3306,
+  log a warning when the URL has an unsupported prefix such as `jdbc:`, and accept IPv6 database
+  addresses.
+- Read unquoted `database.user`, `database.password`, `ssl-password`, `server-name`, `issuer` and
+  `language` values exactly as written. YAML turned a password such as `0123456` or `1e5` into a
+  different number.
+- Show Slovenian messages to players whose Minecraft language is Slovenian (`sl_si`).
+- Read `storage-type` and `language` correctly, and build database addresses correctly, on systems
+  with a Turkish or Arabic locale.
+- Restore JDBC `autoCommit` state in `finally` inside `JdbcAuthDao.insertPlayerIfAbsent`, normalize
+  leading `?`/`&` in `database.connection-parameters`, widen `database.max-lifetime-millis` from
+  `int` to `long` to prevent overflow truncation, and warn about negative values.
+- Quote regex replacements in `ReportRedactor` so `$` and `\` in Windows paths, BCrypt hashes, or
+  MOTD text never crash `/vauth report`, and cap tail reads in `LogReader` with `readNBytes`.
+- Handle `null` database UUID rows gracefully in `/vauth cache-reset`, normalize
+  `/vauth` subcommands with `Locale.ROOT`, unwrap `CompletionException` in `CommandHelper` async
+  timeout/overload handling, and validate passwords against the captured policy snapshot.
+- Complete single-flight futures in `ExternalLookupGate` on `Error` so follower threads cannot hang,
+  guard `AuthTimeoutScheduler` reminder cleanup and cancel existing timers when rescheduled with
+  `<= 0`, use safe player IP resolution in `BackendTransferCoordinator`, and treat blank database
+  UUID strings consistently in `NicknameConflictResolver`.
+
 ## [1.6.5] - 2026-12-24
 
 ### Security

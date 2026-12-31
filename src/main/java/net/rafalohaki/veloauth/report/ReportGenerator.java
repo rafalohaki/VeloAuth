@@ -59,7 +59,7 @@ final class ReportGenerator {
 
         appendSection(sb, "VeloAuth version", "v" + BuildConstants.VERSION);
         appendSection(sb, "Velocity version", plugin.getServer().getVersion().getVersion());
-        appendSection(sb, "Java version", System.getProperty("java.version"));
+        appendSection(sb, "Java version", Runtime.version().toString());
         appendSection(sb, "Online mode", String.valueOf(plugin.getServer().getConfiguration().isOnlineMode()));
         appendSection(sb, "Server count", String.valueOf(plugin.getServer().getAllServers().size()));
         appendSection(sb, "Players online", String.valueOf(plugin.getServer().getPlayerCount()));
@@ -117,7 +117,7 @@ final class ReportGenerator {
         List<McLogsClient.MetadataEntry> meta = new ArrayList<>();
         addVisible(meta, "veloauth_version", "v" + BuildConstants.VERSION, "VeloAuth");
         addVisible(meta, "velocity_version", server.getVersion().getVersion(), "Velocity");
-        addVisible(meta, "java_version", System.getProperty("java.version"), "Java");
+        addVisible(meta, "java_version", Runtime.version().toString(), "Java");
         addVisible(meta, "online_mode", server.getConfiguration().isOnlineMode(), "Online mode");
         addVisible(meta, "server_count", server.getAllServers().size(), "Servers");
         addVisible(meta, "players_online", server.getPlayerCount(), "Players online");

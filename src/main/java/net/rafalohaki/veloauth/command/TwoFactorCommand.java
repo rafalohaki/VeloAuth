@@ -1,5 +1,7 @@
 package net.rafalohaki.veloauth.command;
 
+import net.rafalohaki.veloauth.util.PlayerMessages;
+
 import com.velocitypowered.api.command.SimpleCommand;
 import com.velocitypowered.api.proxy.Player;
 import net.kyori.adventure.text.Component;
@@ -18,6 +20,7 @@ import net.rafalohaki.veloauth.util.PlayerAddressUtils;
 import org.slf4j.Marker;
 import org.slf4j.MarkerFactory;
 
+import java.net.InetAddress;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -117,14 +120,21 @@ class TwoFactorCommand implements SimpleCommand {
     private void dispatchSubcommand(
             Player player, String sub, String[] args,
             ConnectionLifecycleRegistry.Operation operation) {
-        switch (sub) {
-            case SUBCOMMAND_SETUP -> processSetup(player, operation);
-            case "verify" -> processVerify(player, args, operation);
-            case SUBCOMMAND_DISABLE -> processDisable(player, args, operation);
-            case "qr" -> processQr(player, operation);
-            case "status" -> processStatus(player, operation);
-            default -> sendIfCurrent(operation, () -> player.sendMessage(
-                    ctx.playerComponent(player, "2fa.usage", NamedTextColor.YELLOW)));
+        if (!ctx.beginConnectionCommand(player, operation)) {
+            return;
+        }
+        try {
+            switch (sub) {
+                case SUBCOMMAND_SETUP -> processSetup(player, operation);
+                case "verify" -> processVerify(player, args, operation);
+                case SUBCOMMAND_DISABLE -> processDisable(player, args, operation);
+                case "qr" -> processQr(player, operation);
+                case "status" -> processStatus(player, operation);
+                default -> sendIfCurrent(operation, () -> PlayerMessages.sendIfNotEmpty(player,
+                        ctx.playerComponent(player, "2fa.usage", NamedTextColor.YELLOW)));
+            }
+        } finally {
+            ctx.releaseCommandLock(operation.playerId(), operation);
         }
     }
 
@@ -165,22 +175,22 @@ class TwoFactorCommand implements SimpleCommand {
 
     private void sendSetupPanel(Player player, String nickname, String secret, String otpUri,
                                 Settings.TwoFactorSettings settings) {
-        player.sendMessage(ctx.playerComponent(
+        PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(
                 player, "2fa.setup.generated_header", NamedTextColor.GOLD));
-        player.sendMessage(ctx.playerComponent(
+        PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(
                 player, "2fa.setup.scan_instruction", NamedTextColor.YELLOW));
         if (settings.isQrLinkEnabled()) {
             sendQrLink(player, secret);
         }
-        player.sendMessage(ctx.playerComponent(
+        PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(
                 player, "2fa.setup.secret_label", NamedTextColor.YELLOW, secret));
-        player.sendMessage(ctx.playerComponent(
+        PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(
                 player, "2fa.setup.issuer_label", NamedTextColor.YELLOW, settings.getIssuer()));
-        player.sendMessage(ctx.playerComponent(
+        PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(
                 player, "2fa.setup.account_label", NamedTextColor.YELLOW, nickname));
-        player.sendMessage(ctx.playerComponent(
+        PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(
                 player, "2fa.setup.uri_label", NamedTextColor.YELLOW, otpUri));
-        player.sendMessage(ctx.playerComponent(
+        PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(
                 player, "2fa.setup.verify_prompt", NamedTextColor.GRAY));
     }
 
@@ -207,7 +217,7 @@ class TwoFactorCommand implements SimpleCommand {
                 .clickEvent(ClickEvent.openUrl(resolvedUrl))
                 .hoverEvent(HoverEvent.showText(ctx.playerComponent(
                         player, "2fa.setup.qr_link_hover", NamedTextColor.GRAY)));
-        player.sendMessage(label);
+        PlayerMessages.sendIfNotEmpty(player, label);
     }
 
     // ===== verify =====
@@ -227,17 +237,39 @@ class TwoFactorCommand implements SimpleCommand {
 
         Optional<PendingTotpState> pendingOpt = ctx.pendingTotpStore().get(player.getUniqueId());
         if (pendingOpt.isEmpty()) {
-            sendIfCurrent(operation, () -> player.sendMessage(ctx.playerComponent(
+            sendIfCurrent(operation, () -> PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(
                     player, "2fa.verify.no_pending", NamedTextColor.RED)));
             return;
         }
 
         PendingTotpState pending = pendingOpt.get();
+        if (rejectChangedIp(player, pending, operation)) {
+            return;
+        }
         if (pending.kind() == PendingTotpState.Kind.SETUP) {
             completeSetup(player, pending, code, operation);
         } else {
             completeLogin(player, pending, code, operation);
         }
+    }
+
+    private boolean rejectChangedIp(
+            Player player, PendingTotpState pending, ConnectionLifecycleRegistry.Operation operation) {
+        String currentIp = PlayerAddressUtils.getPlayerIp(player);
+        if (pending.ip() == null || pending.ip().equals(currentIp)) {
+            return false;
+        }
+        ctx.runIfConnectionCurrent(operation, () -> {
+            ctx.pendingTotpStore().invalidate(player.getUniqueId());
+            if (ctx.logger() != null && ctx.logger().isWarnEnabled()) {
+                ctx.logger().warn(AUTH_MARKER,
+                        "Invalidated pending 2FA state for {} due to IP mismatch ({} != {})",
+                        player.getUsername(), pending.ip(), currentIp);
+            }
+            PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(
+                    player, "2fa.verify.no_pending", NamedTextColor.RED));
+        });
+        return true;
     }
 
     private void completeSetup(
@@ -304,7 +336,7 @@ class TwoFactorCommand implements SimpleCommand {
             ctx.runIfConnectionCurrent(operation, () -> {
                 emit(AuditEventType.TWO_FACTOR_VERIFY_OK, dbPlayer.getNickname(),
                         PlayerAddressUtils.getPlayerIp(player), null);
-                player.sendMessage(ctx.playerComponent(
+                PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(
                         player, "2fa.verify.login_success", NamedTextColor.GREEN));
             });
         }
@@ -341,7 +373,7 @@ class TwoFactorCommand implements SimpleCommand {
             Player player, RegisteredPlayer dbPlayer, String code,
             ConnectionLifecycleRegistry.Operation operation) {
         if (!hasTotp(dbPlayer)) {
-            sendIfCurrent(operation, () -> player.sendMessage(ctx.playerComponent(
+            sendIfCurrent(operation, () -> PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(
                     player, "2fa.disable.not_enabled", NamedTextColor.YELLOW)));
             return false;
         }
@@ -382,7 +414,7 @@ class TwoFactorCommand implements SimpleCommand {
         // states that contract where the dereferences happen instead of two methods away.
         Objects.requireNonNull(dbPlayer, "dbPlayer");
         // The TOTP token is not part of CachedAuthUser: the player must stay authorized.
-        var saveResult = ctx.databaseManager().savePlayerKeepingSession(dbPlayer).join();
+        var saveResult = ctx.databaseManager().updateTotpToken(dbPlayer, false).join();
         if (!ctx.isConnectionCurrent(operation)) {
             return false;
         }
@@ -413,12 +445,12 @@ class TwoFactorCommand implements SimpleCommand {
             return;
         }
         if (!hasTotp(dbPlayer)) {
-            sendIfCurrent(operation, () -> player.sendMessage(ctx.playerComponent(
+            sendIfCurrent(operation, () -> PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(
                     player, "2fa.qr.not_enabled", NamedTextColor.YELLOW)));
             return;
         }
 
-        sendIfCurrent(operation, () -> player.sendMessage(
+        sendIfCurrent(operation, () -> PlayerMessages.sendIfNotEmpty(player,
                 ctx.playerComponent(player, "2fa.qr.warning", NamedTextColor.GOLD)));
     }
 
@@ -433,7 +465,7 @@ class TwoFactorCommand implements SimpleCommand {
                 "2fa.status.enabled", NamedTextColor.GREEN)) {
             return;
         }
-        sendIfCurrent(operation, () -> player.sendMessage(
+        sendIfCurrent(operation, () -> PlayerMessages.sendIfNotEmpty(player,
                 ctx.playerComponent(player, "2fa.status.disabled", NamedTextColor.GRAY)));
     }
 
@@ -446,7 +478,7 @@ class TwoFactorCommand implements SimpleCommand {
     private RegisteredPlayer loadAuthorizedPlayerOrNull(
             Player player, String opName, ConnectionLifecycleRegistry.Operation operation) {
         if (!CommandHelper.isPlayerFullyAuthorized(player, ctx.authCache())) {
-            sendIfCurrent(operation, () -> player.sendMessage(
+            sendIfCurrent(operation, () -> PlayerMessages.sendIfNotEmpty(player,
                     ctx.playerComponent(player, "auth.must_login", NamedTextColor.RED)));
             return null;
         }
@@ -456,7 +488,7 @@ class TwoFactorCommand implements SimpleCommand {
             return null;
         }
         if (authCtx.registeredPlayer() == null) {
-            sendIfCurrent(operation, () -> player.sendMessage(
+            sendIfCurrent(operation, () -> PlayerMessages.sendIfNotEmpty(player,
                     ctx.playerComponent(player, "auth.login.not_registered", NamedTextColor.RED)));
             return null;
         }
@@ -468,18 +500,24 @@ class TwoFactorCommand implements SimpleCommand {
         if (ctx.settings().getTwoFactorSettings().isEnabled()) {
             return false;
         }
-        sendIfCurrent(operation, () -> player.sendMessage(
+        sendIfCurrent(operation, () -> PlayerMessages.sendIfNotEmpty(player,
                 ctx.playerComponent(player, "2fa.disabled_in_config", NamedTextColor.YELLOW)));
         return true;
     }
 
     private boolean rejectBlockedTotpAttempt(
             Player player, ConnectionLifecycleRegistry.Operation operation) {
-        java.net.InetAddress address = PlayerAddressUtils.getPlayerAddress(player);
-        if (address == null || !ctx.authCache().isBlocked(address, player.getUsername())) {
+        InetAddress address = PlayerAddressUtils.getPlayerAddress(player);
+        if (address == null) {
             return false;
         }
-        sendIfCurrent(operation, () -> player.sendMessage(
+        if (ctx.rejectRateLimited(player, address, operation)) {
+            return true;
+        }
+        if (!ctx.authCache().isBlocked(address, player.getUsername())) {
+            return false;
+        }
+        sendIfCurrent(operation, () -> PlayerMessages.sendIfNotEmpty(player,
                 ctx.playerComponent(player, "security.brute_force.blocked", NamedTextColor.RED)));
         return true;
     }
@@ -492,13 +530,13 @@ class TwoFactorCommand implements SimpleCommand {
             Player player, String[] args, ConnectionLifecycleRegistry.Operation operation,
             Component usage) {
         if (args.length != 2) {
-            sendIfCurrent(operation, () -> player.sendMessage(usage));
+            sendIfCurrent(operation, () -> PlayerMessages.sendIfNotEmpty(player, usage));
             return null;
         }
         String code = args[1];
         if (!isWellFormedCode(code)) {
             sendIfCurrent(operation,
-                    () -> player.sendMessage(ctx.playerComponent(
+                    () -> PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(
                             player, "2fa.verify.invalid_format", NamedTextColor.RED)));
             return null;
         }
@@ -509,9 +547,13 @@ class TwoFactorCommand implements SimpleCommand {
             Player player, String nickname, long matchedWindow, String detailsPrefix,
             Component wrongCodeMessage, ConnectionLifecycleRegistry.Operation operation) {
         if (matchedWindow == TotpService.NO_WINDOW_MATCH) {
+            // Account the guess before the currency fence (matches LoginCommand) so disconnecting
+            // mid-verification cannot grant unlimited unthrottled TOTP guesses.
+            accountFailedTotpAttempt(player, nickname);
             ctx.runIfConnectionCurrent(operation, () -> {
-                recordFailedTotpAttempt(player, nickname, detailsPrefix + "-wrong-code");
-                player.sendMessage(wrongCodeMessage);
+                emit(AuditEventType.TWO_FACTOR_VERIFY_FAIL, nickname,
+                        PlayerAddressUtils.getPlayerIp(player), detailsPrefix + "-wrong-code");
+                PlayerMessages.sendIfNotEmpty(player, wrongCodeMessage);
             });
             return false;
         }
@@ -526,25 +568,30 @@ class TwoFactorCommand implements SimpleCommand {
             return false;
         }
         if (!consumed.get()) {
+            accountFailedTotpAttempt(player, nickname);
             ctx.runIfConnectionCurrent(operation, () -> {
-                recordFailedTotpAttempt(player, nickname, detailsPrefix + "-replay");
-                player.sendMessage(wrongCodeMessage);
+                emit(AuditEventType.TWO_FACTOR_VERIFY_FAIL, nickname,
+                        PlayerAddressUtils.getPlayerIp(player), detailsPrefix + "-replay");
+                PlayerMessages.sendIfNotEmpty(player, wrongCodeMessage);
             });
             return false;
         }
         return true;
     }
 
-    private void recordFailedTotpAttempt(Player player, String nickname, String details) {
-        ctx.authCache().registerFailedLogin(PlayerAddressUtils.getPlayerAddress(player), nickname);
-        emit(AuditEventType.TWO_FACTOR_VERIFY_FAIL, nickname,
-                PlayerAddressUtils.getPlayerIp(player), details);
+    private void accountFailedTotpAttempt(Player player, String nickname) {
+        InetAddress playerAddress = PlayerAddressUtils.getPlayerAddress(player);
+        ctx.authCache().registerFailedLogin(playerAddress, nickname);
+        IPRateLimiter limiter = ctx.ipRateLimiter();
+        if (playerAddress != null && limiter != null) {
+            limiter.incrementAttempts(playerAddress);
+        }
     }
 
     private void announceTotpChange(Player player, String nickname, AuditEventType type,
                                     String details, String messageKey, String logMessage) {
         emit(type, nickname, PlayerAddressUtils.getPlayerIp(player), details);
-        player.sendMessage(ctx.playerComponent(player, messageKey, NamedTextColor.GREEN));
+        PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(player, messageKey, NamedTextColor.GREEN));
         if (ctx.logger().isInfoEnabled()) {
             ctx.logger().info(AUTH_MARKER, logMessage, nickname,
                     PlayerAddressUtils.getPlayerIp(player));
@@ -558,7 +605,7 @@ class TwoFactorCommand implements SimpleCommand {
         if (!hasTotp(dbPlayer)) {
             return false;
         }
-        sendIfCurrent(operation, () -> player.sendMessage(ctx.playerComponent(
+        sendIfCurrent(operation, () -> PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(
                 player, messageKey, color)));
         return true;
     }
@@ -573,7 +620,8 @@ class TwoFactorCommand implements SimpleCommand {
             return false;
         }
         for (int i = 0; i < CODE_DIGITS; i++) {
-            if (!Character.isDigit(code.charAt(i))) {
+            char c = code.charAt(i);
+            if (c < '0' || c > '9') {
                 return false;
             }
         }

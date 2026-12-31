@@ -17,6 +17,7 @@ import net.rafalohaki.veloauth.listener.PreLoginHandler;
 import net.rafalohaki.veloauth.model.CachedAuthUser;
 import net.rafalohaki.veloauth.model.RegisteredPlayer;
 import net.rafalohaki.veloauth.premium.PremiumResolverService;
+import net.rafalohaki.veloauth.testsupport.PrivateMembers;
 import org.bstats.velocity.Metrics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -644,9 +645,7 @@ class AuthenticationFlowIntegrationTest {
     }
 
     private void setPluginInitialized(boolean value) throws Exception {
-        java.lang.reflect.Field field = net.rafalohaki.veloauth.VeloAuth.class.getDeclaredField("initialized");
-        field.setAccessible(true);
-        field.set(plugin, value);
+        PrivateMembers.write(net.rafalohaki.veloauth.VeloAuth.class, plugin, "initialized", value);
     }
 
     private void awaitPreLoginEvent(AuthListener authListener, PreLoginEvent event) {

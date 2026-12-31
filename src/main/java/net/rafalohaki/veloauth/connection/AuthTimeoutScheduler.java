@@ -1,5 +1,7 @@
 package net.rafalohaki.veloauth.connection;
 
+import net.rafalohaki.veloauth.util.PlayerMessages;
+
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.scheduler.ScheduledTask;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -92,6 +94,8 @@ public final class AuthTimeoutScheduler {
             scheduleReminderLocked(player, uuid);
             if (seconds > 0) {
                 scheduleKickLocked(player, uuid, seconds);
+            } else {
+                ScheduledTaskRegistry.cancel(pending, uuid);
             }
         } finally {
             lifecycleLock.unlock();
@@ -144,13 +148,14 @@ public final class AuthTimeoutScheduler {
         if (closed.get() || !player.isActive()
                 || isAuthorizedAndStillOnAuthServer(player)
                 || !connectionManager.isPlayerOnAuthServer(player)) {
-            reminders.remove(player.getUniqueId(), self);
-            reminderPrompts.remove(player.getUniqueId());
+            if (reminders.remove(player.getUniqueId(), self)) {
+                reminderPrompts.remove(player.getUniqueId());
+            }
             self.cancel();
             return;
         }
         ReminderPrompt prompt = reminderPrompts.getOrDefault(player.getUniqueId(), ReminderPrompt.GENERIC);
-        player.sendMessage(playerMessage(player, settings, messages, prompt.key(), prompt.color()));
+        PlayerMessages.sendIfNotEmpty(player, playerMessage(player, settings, messages, prompt.key(), prompt.color()));
     }
 
     /**

@@ -48,6 +48,7 @@ if grep -Eq '(^|[[:space:]])eval([[:space:]]|$)' "${VERIFIER}"; then
 fi
 
 FAKE_BUILDER="${TEMP_DIR}/fake-builder.sh"
+# shellcheck disable=SC2016 # The generated script must expand these variables, not this one.
 printf '%s\n' \
   '#!/usr/bin/env bash' \
   'set -euo pipefail' \

@@ -2,10 +2,10 @@ package net.rafalohaki.veloauth.cache;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import net.rafalohaki.veloauth.i18n.Messages;
+import net.rafalohaki.veloauth.testsupport.PrivateMembers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -101,18 +101,13 @@ class SessionManagerTest {
         }
     }
 
-    @SuppressWarnings("unchecked")
     private static Cache<UUID, AuthCache.ActiveSession> getActiveSessions(SessionManager sessionManager)
             throws Exception {
-        Field field = SessionManager.class.getDeclaredField("activeSessions");
-        field.setAccessible(true);
-        return (Cache<UUID, AuthCache.ActiveSession>) field.get(sessionManager);
+        return PrivateMembers.read(SessionManager.class, sessionManager, "activeSessions");
     }
 
     private static void setLastActivityTime(AuthCache.ActiveSession session, long timestamp) throws Exception {
-        Field field = AuthCache.ActiveSession.class.getDeclaredField("lastActivityTime");
-        field.setAccessible(true);
-        field.setLong(session, timestamp);
+        PrivateMembers.write(AuthCache.ActiveSession.class, session, "lastActivityTime", timestamp);
     }
 
     private static void runConcurrently(int taskCount, ThrowingIntConsumer action) throws Exception {
@@ -138,6 +133,17 @@ class SessionManagerTest {
                 future.get(5, TimeUnit.SECONDS);
             }
         }
+    }
+
+    @Test
+    void startSession_NullIp_IsIgnoredWithoutThrowingOnLookup() {
+        SessionManager manager = new SessionManager(10, 15, messages);
+        UUID uuid = UUID.randomUUID();
+
+        manager.startSession(uuid, "NullIpPlayer", null);
+
+        assertEquals(0, manager.size(), "Sessions without a client IP must not be stored");
+        assertFalse(manager.hasActiveSession(uuid, "NullIpPlayer", "127.0.0.1"));
     }
 
     @FunctionalInterface

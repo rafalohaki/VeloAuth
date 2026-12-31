@@ -43,11 +43,12 @@ If you only run a single backend server (Paper/Spigot/Folia) without a proxy, yo
 1. Stop the proxy and take restorable backups of the authentication database, backend player data,
    `config.yml`, `lang/`, and `velocity.toml`. Keep the previous 1.4 JAR and external-limbo profile.
 2. Test a copy first. Inventory passwordless legacy rows and distinguish the lineage-safe eligible
-   shape: `HASH` is null/blank and `PREMIUMUUID` is null or equal to `AUTH.UUID`. A passwordless row
+   shape: `HASH` is null/blank, `AUTH.UUID` is an offline (version 3) UUID, and `PREMIUMUUID` is
+   null/blank or equal to `AUTH.UUID`. A passwordless row
    with a different premium UUID is deliberately ineligible; hashed offline accounts are controls.
-3. Start 1.5 against the copy and review the `VA-1501 legacy UUID preservation candidates=...,
-   marked=...` log. Those per-run counts include only eligible rows whose `PRESERVE_UUID` is null or
-   false; an already-true eligible row is not an outstanding candidate on a rerun. The idempotent
+3. Start the new version against the copy and review the `VA-1501 legacy UUID preservation
+   marked=...` log. The per-run count includes only eligible rows whose `PRESERVE_UUID` is null or
+   false; an already-true eligible row is not counted again on a rerun. The idempotent
    backfill sets only `PRESERVE_UUID=true` and records schema provenance version 2 after success. It
    does not rewrite account UUIDs, hashes, IPs, TOTP values, registration dates or login dates.
 4. Existing configurations without `auth-server.mode` and freshly generated configurations both

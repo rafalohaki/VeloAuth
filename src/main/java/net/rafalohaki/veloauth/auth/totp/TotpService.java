@@ -87,11 +87,15 @@ public final class TotpService {
     }
 
     private static int parseCode(String code) {
-        try {
-            return Integer.parseInt(code);
-        } catch (NumberFormatException _) {
-            return INVALID_CODE;
+        int value = 0;
+        for (int i = 0; i < code.length(); i++) {
+            char c = code.charAt(i);
+            if (c < '0' || c > '9') {
+                return INVALID_CODE;
+            }
+            value = value * 10 + (c - '0');
         }
+        return value;
     }
 
     private static byte[] decodeSecret(String secretBase32) {
@@ -125,6 +129,7 @@ public final class TotpService {
      * Single-window code generator — RFC 6238 algorithm step.
      * Package-private so {@code TotpServiceTest} can pin the RFC test vectors.
      */
+    @SuppressWarnings("java:S4790") // Authenticator apps support only HMAC-SHA1, see the comment below
     static int generateCode(byte[] key, long window) {
         byte[] msg = ByteBuffer.allocate(Long.BYTES).putLong(window).array();
         try {

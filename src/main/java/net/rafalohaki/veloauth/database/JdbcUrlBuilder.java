@@ -3,6 +3,7 @@ package net.rafalohaki.veloauth.database;
 import net.rafalohaki.veloauth.config.Settings;
 
 import java.nio.file.Path;
+import java.util.regex.Pattern;
 
 /** Builds the JDBC URL of every supported database type; no connection is opened. */
 final class JdbcUrlBuilder {
@@ -13,6 +14,8 @@ final class JdbcUrlBuilder {
     private static final String SSL_ENABLED_PARAMS = "ssl=true";
     private static final String SSL_MODE_PARAM = "&sslmode=";
     private static final String PREPARE_THRESHOLD_PARAM = "prepareThreshold";
+    private static final Pattern BARE_IPV6 =
+            Pattern.compile("[0-9A-Fa-f]*:[0-9A-Fa-f]*:[0-9A-Fa-f:.]*(?:%[0-9A-Za-z]+)?");
 
     private JdbcUrlBuilder() {
     }
@@ -41,17 +44,25 @@ final class JdbcUrlBuilder {
     }
 
     private static String processConnectionParameters(String connectionParameters) {
-        if (connectionParameters == null || connectionParameters.trim().isEmpty()) {
+        if (connectionParameters == null) {
             return "";
         }
-        if (!connectionParameters.startsWith("?") && !connectionParameters.startsWith("&")) {
-            return "?" + connectionParameters;
-        }
-        return connectionParameters;
+        String normalized = connectionParameters.trim().replaceFirst("^[?&]+", "");
+        return normalized.isEmpty() ? "" : "?" + normalized;
+    }
+
+    /**
+     * IPv6 addresses are configured without brackets, but a JDBC URL needs them. Other values with
+     * a colon, such as the driver's {@code host1:3306,host2} list, stay unchanged.
+     */
+    private static String hostLiteral(String hostname) {
+        return hostname != null && BARE_IPV6.matcher(hostname).matches()
+                ? '[' + hostname + ']'
+                : hostname;
     }
 
     private static String buildMySqlUrl(String hostname, int port, String database, String params) {
-        return String.format("jdbc:mysql://%s:%d/%s", hostname, port, database)
+        return "jdbc:mysql://" + hostLiteral(hostname) + ':' + port + '/' + database
                 + addMySqlDefaultParams(params);
     }
 
@@ -79,16 +90,16 @@ final class JdbcUrlBuilder {
 
     private static String buildPostgreSqlUrl(String hostname, int port, String database, String params,
                                              Settings.PostgreSQLSettings postgreSQLSettings) {
-        return String.format("jdbc:postgresql://%s:%d/%s", hostname, port, database)
+        return "jdbc:postgresql://" + hostLiteral(hostname) + ':' + port + '/' + database
                 + mergeSslParams(params, buildPostgreSqlSslParams(postgreSQLSettings));
     }
 
     private static String buildH2Url(String database) {
-        return String.format("jdbc:h2:file:./data/%s;MODE=MySQL;DATABASE_TO_LOWER=TRUE", database);
+        return "jdbc:h2:file:./data/" + database + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
     }
 
     private static String buildSqliteUrl(String database) {
-        return String.format("jdbc:sqlite:./data/%s.db", database);
+        return "jdbc:sqlite:./data/" + database + ".db";
     }
 
     private static String buildPostgreSqlSslParams(Settings.PostgreSQLSettings postgreSQLSettings) {

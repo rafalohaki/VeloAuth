@@ -9,6 +9,9 @@ import net.rafalohaki.veloauth.model.RegisteredPlayer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -58,6 +61,49 @@ class DatabaseManagerTest {
     @AfterEach
     void tearDown() {
         manager.shutdown();
+    }
+
+    @Test
+    void findPlayer_ChangedButUnsavedRow_DoesNotLeakIntoLaterLookups() throws Exception {
+        JdbcAuthDao jdbcAuthDao = mock(JdbcAuthDao.class);
+        injectJdbcAuthDao(jdbcAuthDao);
+        when(jdbcAuthDao.findPlayerByLowercaseNickname("shared")).thenReturn(cacheRow("stored"));
+
+        RegisteredPlayer first = manager.findPlayerByNickname("Shared").join().getValue();
+        first.setHash("never-saved");
+        RegisteredPlayer second = manager.findPlayerByNickname("Shared").join().getValue();
+        second.setHash("never-saved-either");
+
+        assertEquals("stored", manager.findPlayerByNickname("Shared").join().getValue().getHash());
+    }
+
+    @Test
+    void findPlayer_UpdateFinishesDuringLookup_OlderRowIsNotCached() throws Exception {
+        JdbcAuthDao jdbcAuthDao = mock(JdbcAuthDao.class);
+        injectJdbcAuthDao(jdbcAuthDao);
+        CountDownLatch queried = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(jdbcAuthDao.findPlayerByLowercaseNickname("shared"))
+                .thenAnswer(ignored -> {
+                    queried.countDown();
+                    assertTrue(release.await(5, TimeUnit.SECONDS));
+                    return cacheRow("old");
+                })
+                .thenAnswer(ignored -> cacheRow("new"));
+        when(jdbcAuthDao.updatePasswordHash(any(RegisteredPlayer.class))).thenReturn(true);
+
+        var slowLookup = manager.findPlayerByNickname("Shared");
+        assertTrue(queried.await(5, TimeUnit.SECONDS));
+        assertTrue(manager.updatePasswordHash(cacheRow("new")).get(5, TimeUnit.SECONDS).getValue());
+        release.countDown();
+        slowLookup.get(5, TimeUnit.SECONDS);
+
+        assertEquals("new", manager.findPlayerByNickname("Shared").join().getValue().getHash(),
+                "A lookup that started before the password change must not cache the old hash");
+    }
+
+    private static RegisteredPlayer cacheRow(String hash) {
+        return new RegisteredPlayer("Shared", hash, "192.0.2.1", UUID.randomUUID().toString());
     }
 
     @Test
@@ -536,6 +582,190 @@ class DatabaseManagerTest {
     }
 
     @Test
+    void reconcileVerifiedPremiumProfile_v4MojangUuidWithPreserveFlagRejectsDifferentIdentity() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+
+        UUID originalMojangUuid = UUID.randomUUID();
+        UUID recycledNicknameUuid = UUID.randomUUID();
+        insertRawPlayer("RecycledNick", null, originalMojangUuid.toString(), originalMojangUuid);
+        setPreserveUuid("RecycledNick", true);
+
+        var takeover = manager.reconcileVerifiedPremiumProfile("RecycledNick", recycledNicknameUuid).join();
+
+        assertTrue(takeover.isDatabaseError(),
+                "A v4 Mojang account must never transfer backend identity even if PRESERVE_UUID is true");
+        var stored = manager.findPlayerByNickname("RecycledNick").join();
+        assertNotNull(stored.getValue());
+        assertEquals(originalMojangUuid.toString(), stored.getValue().getPremiumUuid());
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "")
+    @SuppressWarnings("PMD.UnitTestContainsTooManyAsserts")
+    void reconcileVerifiedPremiumProfile_unboundV4RowLetsNewNicknameOwnerInWithTheirOwnUuid(String premiumUuid)
+            throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+
+        UUID originalMojangUuid = UUID.randomUUID();
+        UUID recycledNicknameUuid = UUID.randomUUID();
+        insertRawPlayer("LegacyNullV4", null, premiumUuid, originalMojangUuid);
+        setPreserveUuid("LegacyNullV4", true);
+
+        var newOwner = manager.reconcileVerifiedPremiumProfile("LegacyNullV4", recycledNicknameUuid).join();
+
+        assertFalse(newOwner.isDatabaseError(), "A verified player must not be locked out by an old row");
+        assertEquals(recycledNicknameUuid, newOwner.getValue().backendUuid(),
+                "The previous owner's backend UUID must never be handed over");
+        assertEquals(premiumUuid, rawColumn("LegacyNullV4", "PREMIUMUUID"), "The old row must stay untouched");
+
+        var ownerResult = manager.reconcileVerifiedPremiumProfile("LegacyNullV4", originalMojangUuid).join();
+
+        assertFalse(ownerResult.isDatabaseError(), "Original v4 owner must still reconcile cleanly");
+        assertEquals(originalMojangUuid, ownerResult.getValue().backendUuid());
+        assertFalse(ownerResult.getValue().legacyUuidPreserved());
+        var stored = manager.findPlayerByNickname("LegacyNullV4").join().getValue();
+        assertNotNull(stored);
+        assertEquals(originalMojangUuid.toString(), stored.getPremiumUuid());
+        assertFalse(stored.isPreserveUuid(), "Original v4 owner should clear stale PRESERVE_UUID");
+    }
+
+    /** VeloAuth 1.6.2-1.6.5 bound such rows, so these players have their data under that UUID. */
+    @Test
+    void upgradeKeepsBackendUuidOfPlayersBoundByAnOlderVersion() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        UUID backendUuid = UUID.randomUUID();
+        UUID mojangUuid = UUID.randomUUID();
+        insertRawPlayer("BoundPlayer", null, mojangUuid.toString(), backendUuid);
+        setPreserveUuid("BoundPlayer", true);
+        manager.shutdown();
+
+        manager = new DatabaseManager(manager.getConfig(), new Messages());
+        assertTrue(manager.initialize().join(), "Upgraded version should initialize");
+
+        for (int login = 1; login <= 2; login++) {
+            var binding = manager.reconcileVerifiedPremiumProfile("BoundPlayer", mojangUuid).join();
+            assertFalse(binding.isDatabaseError());
+            assertEquals(backendUuid, binding.getValue().backendUuid(),
+                    "An update must not give the player another UUID, login " + login);
+        }
+        assertTrue(manager.reconcileVerifiedPremiumProfile("BoundPlayer", UUID.randomUUID()).join().isDatabaseError(),
+                "Nobody else may use the bound account");
+    }
+
+    @Test
+    void upgradeKeepsOfflineUuidThatDoesNotMatchTheStoredNickname() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        UUID offlineUuid = UUID.nameUUIDFromBytes(
+                "OfflinePlayer:casechanged".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        insertRawPlayer("CaseChanged", null, null, offlineUuid);
+        manager.shutdown();
+
+        manager = new DatabaseManager(manager.getConfig(), new Messages());
+        assertTrue(manager.initialize().join(), "Upgraded version should initialize");
+
+        var binding = manager.reconcileVerifiedPremiumProfile("CaseChanged", UUID.randomUUID()).join();
+        assertFalse(binding.isDatabaseError(), "The player must not be locked out after the update");
+        assertEquals(offlineUuid, binding.getValue().backendUuid());
+        assertTrue(binding.getValue().legacyUuidPreserved());
+    }
+
+    @Test
+    void targetedUpdate_evictsStaleCacheEntryWhenRowDeletedExternally() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+
+        RegisteredPlayer account = new RegisteredPlayer(
+                "GhostCached", "hash-v1", "127.0.0.1", UUID.randomUUID().toString());
+        assertTrue(manager.registerPlayerIfAbsent(account).join().getValue());
+        RegisteredPlayer cached = manager.findPlayerByNickname("GhostCached").join().getValue();
+        assertNotNull(cached);
+
+        try (Connection connection = DriverManager.getConnection(manager.getConfig().getJdbcUrl());
+             PreparedStatement delete = connection.prepareStatement(
+                     "DELETE FROM AUTH WHERE LOWERCASENICKNAME = ?")) {
+            delete.setString(1, "ghostcached");
+            assertEquals(1, delete.executeUpdate());
+        }
+
+        cached.setHash("hash-v2");
+        assertFalse(manager.updatePasswordHash(cached).join().getValue());
+        assertNull(manager.findPlayerByNickname("GhostCached").join().getValue(),
+                "A targeted update finding no row must evict the stale playerCache entry");
+    }
+
+    @Test
+    void targetedUpdates_preserveConcurrentColumnsAndNeverResurrectDeletedAccount() {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+
+        RegisteredPlayer account = new RegisteredPlayer("TargetUser", "hash-v1", "127.0.0.1", UUID.randomUUID().toString());
+        assertTrue(manager.registerPlayerIfAbsent(account).join().getValue());
+
+        RegisteredPlayer staleForTotp = manager.findPlayerByNickname("TargetUser").join().getValue();
+        RegisteredPlayer passwordUpdate = manager.findPlayerByNickname("TargetUser").join().getValue();
+        passwordUpdate.setHash("hash-v2");
+        assertTrue(manager.updatePasswordHash(passwordUpdate).join().getValue());
+
+        staleForTotp.setTotpToken("NEWSECRET1234567");
+        staleForTotp.setHash("stale-hash-v1");
+        assertTrue(manager.updateTotpToken(staleForTotp, false).join().getValue());
+
+        RegisteredPlayer afterBoth = manager.findPlayerByNickname("TargetUser").join().getValue();
+        assertEquals("hash-v2", afterBoth.getHash(), "TOTP update must not clobber concurrent password change");
+        assertEquals("NEWSECRET1234567", afterBoth.getTotpToken());
+
+        assertTrue(manager.deletePlayer("TargetUser").join().getValue());
+        assertFalse(manager.updatePasswordHash(passwordUpdate).join().getValue(),
+                "Targeted update must never resurrect a deleted account");
+        assertFalse(manager.updateTotpToken(staleForTotp, false).join().getValue(),
+                "Targeted TOTP update must never resurrect a deleted account");
+        assertFalse(manager.clearConflictMode(staleForTotp).join().getValue(),
+                "Targeted conflict clear must never resurrect a deleted account");
+        assertNull(manager.findPlayerByNickname("TargetUser").join().getValue());
+    }
+
+    @Test
+    void targetedUpdates_doNotChangeAnAccountRegisteredAgainUnderTheSameNickname() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        save(player("Recycled", "old-owner-hash", null));
+        RegisteredPlayer staleRow = manager.findPlayerByNickname("Recycled").join().getValue();
+        assertTrue(manager.deletePlayer("Recycled").join().getValue());
+        RegisteredPlayer newOwner = player("Recycled", "new-owner-hash", null);
+        newOwner.setRegDate(staleRow.getRegDate() + 1L);
+        assertTrue(manager.registerPlayerIfAbsent(newOwner).join().getValue());
+
+        staleRow.setHash("old-owner-new-password");
+        staleRow.setTotpToken("OLDOWNERSECRET12");
+        staleRow.setPremiumUuid(UUID.randomUUID().toString());
+
+        assertFalse(manager.updatePasswordHash(staleRow).join().getValue());
+        assertFalse(manager.updateTotpToken(staleRow, true).join().getValue());
+        assertFalse(new JdbcAuthDao(manager.getConfig()).updatePremiumBinding(staleRow));
+        RegisteredPlayer stored = manager.findPlayerByNickname("Recycled").join().getValue();
+        assertEquals("new-owner-hash", stored.getHash(), "The new owner must keep their password");
+        assertNull(stored.getTotpToken());
+        assertNull(stored.getPremiumUuid());
+    }
+
+    @Test
+    void targetedUpdates_workForImportedAccountWithoutRegistrationDate() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        save(player("NoRegDate", "hash-v1", null));
+        try (Connection connection = DriverManager.getConnection(manager.getConfig().getJdbcUrl());
+             PreparedStatement clear = connection.prepareStatement(
+                     "UPDATE AUTH SET REGDATE = NULL WHERE LOWERCASENICKNAME = 'noregdate'")) {
+            assertEquals(1, clear.executeUpdate());
+        }
+        manager.clearCache();
+        RegisteredPlayer imported = manager.findPlayerByNickname("NoRegDate").join().getValue();
+        imported.setHash("hash-v2");
+        imported.setTotpToken("NEWSECRET1234567");
+
+        assertTrue(manager.updatePasswordHash(imported).join().getValue());
+        assertTrue(manager.updateTotpToken(imported, false).join().getValue());
+        assertTrue(new JdbcAuthDao(manager.getConfig()).updatePremiumBinding(imported));
+    }
+
+    @Test
     void reconcileVerifiedPremiumProfile_passwordAccountStaysWithItsOwner() {
         assertTrue(manager.initialize().join(), "Database should initialize");
         String hash = "$2a$10$offlinehashvalueofflinehashvalueofflinehashval";
@@ -651,6 +881,38 @@ class DatabaseManagerTest {
         assertEquals(changedHash, rawColumn("LoginDataStale", "HASH"),
                 "A targeted login update must not overwrite a concurrently changed password");
         assertEquals("192.0.2.99", rawColumn("LoginDataStale", "LOGINIP"));
+    }
+
+    @Test
+    void findPlayerForAuthentication_seesPasswordChangedByAnotherProxy() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        save(player("OtherProxy", "$2a$10$offlinehashvalueofflinehashvalueofflinehashval", null));
+        assertNotNull(manager.findPlayerByNickname("OtherProxy").join().getValue(), "The row must be cached");
+
+        String changedHash = "$2a$10$changedhashvaluechangedhashvaluechangedhashva";
+        setRawColumn("OtherProxy", "HASH", changedHash);
+
+        assertEquals(changedHash,
+                manager.findPlayerForAuthentication("OtherProxy").join().getValue().getHash(),
+                "The old password must stop working at once");
+        assertEquals(changedHash, manager.findPlayerByNickname("OtherProxy").join().getValue().getHash(),
+                "The fresh row must replace the cached one");
+    }
+
+    @Test
+    void findPlayerForAuthentication_accountDeletedByAnotherProxy_isGoneFromCache() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        save(player("GoneElsewhere", "$2a$10$offlinehashvalueofflinehashvalueofflinehashval", null));
+        assertNotNull(manager.findPlayerByNickname("GoneElsewhere").join().getValue(), "The row must be cached");
+        try (Connection connection = DriverManager.getConnection(manager.getConfig().getJdbcUrl());
+             PreparedStatement delete = connection.prepareStatement(
+                     "DELETE FROM AUTH WHERE LOWERCASENICKNAME = ?")) {
+            delete.setString(1, "goneelsewhere");
+            assertEquals(1, delete.executeUpdate());
+        }
+
+        assertNull(manager.findPlayerForAuthentication("GoneElsewhere").join().getValue());
+        assertNull(manager.findPlayerByNickname("GoneElsewhere").join().getValue());
     }
 
     @Test

@@ -121,7 +121,8 @@ class DatabaseMigrationServiceTest {
 
     @Test
     void initialize_existingLimboAuthTableShouldAddPreserveUuidWithoutChangingPlayerUuid() throws Exception {
-        UUID historicalUuid = UUID.randomUUID();
+        UUID historicalUuid = UUID.nameUUIDFromBytes(
+                "OfflinePlayer:LegacyPlayer".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         try (Connection connection = DriverManager.getConnection(config.getJdbcUrl());
              PreparedStatement create = connection.prepareStatement(
                      "CREATE TABLE AUTH (LOWERCASENICKNAME VARCHAR(16) PRIMARY KEY, "
@@ -177,7 +178,8 @@ class DatabaseMigrationServiceTest {
     @Test
     @SuppressWarnings("PMD.UnitTestContainsTooManyAsserts")
     void initialize_existingVeloAuth13MarkerShouldBackfillOnlyLegacyPremiumCandidate() throws Exception {
-        UUID historicalUuid = UUID.fromString("11111111-1111-4111-8111-111111111111");
+        UUID historicalUuid = UUID.nameUUIDFromBytes(
+                "OfflinePlayer:legacycandidate".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         UUID offlineUuid = UUID.fromString("22222222-2222-4222-8222-222222222222");
         UUID mismatchBackendUuid = UUID.fromString("33333333-3333-4333-8333-333333333333");
         UUID mismatchPremiumUuid = UUID.fromString("44444444-4444-4444-8444-444444444444");
@@ -217,7 +219,8 @@ class DatabaseMigrationServiceTest {
     @Test
     @SuppressWarnings("PMD.UnitTestContainsTooManyAsserts")
     void initialize_existingVersion2ShouldRecoverEligibleDefaultFalseRow() throws Exception {
-        UUID historicalUuid = UUID.fromString("66666666-6666-4666-8666-666666666666");
+        UUID historicalUuid = UUID.nameUUIDFromBytes(
+                "OfflinePlayer:recoveryplayer".getBytes(java.nio.charset.StandardCharsets.UTF_8));
 
         createPre14SchemaWithVeloAuth13Marker();
         try (Connection connection = DriverManager.getConnection(config.getJdbcUrl());
@@ -240,6 +243,70 @@ class DatabaseMigrationServiceTest {
         assertEquals(historicalUuid.toString(), recovered.premiumUuid(), "Premium UUID must remain unchanged");
         assertHistoryEquals(recovered, null, "recovery-totp", 101L, 202L);
         assertTrue(manager.getSchemaVersionDao().hasVersion(2));
+    }
+
+    @Test
+    void initialize_standardMojangV4AccountIsNeverMarkedPreserveUuid() throws Exception {
+        UUID mojangV4Uuid = UUID.fromString("11111111-1111-4111-8111-111111111111");
+        createPre14SchemaWithVeloAuth13Marker();
+        insertAuth("mojangowner", null, mojangV4Uuid, mojangV4Uuid, null, 11L, 22L);
+
+        assertTrue(manager.initialize().join());
+        assertFalse(selectAuth("mojangowner").preserveUuid(),
+                "Standard Mojang v4 accounts must never be marked PRESERVE_UUID=true");
+
+        UUID differentMojangOwner = UUID.fromString("99999999-9999-4999-8999-999999999999");
+        var takeover = manager.reconcileVerifiedPremiumProfile("mojangowner", differentMojangOwner).join();
+        assertTrue(takeover.isDatabaseError(),
+                "A second Mojang identity claiming a recycled nickname must be rejected");
+    }
+
+    @Test
+    @SuppressWarnings("PMD.UnitTestContainsTooManyAsserts")
+    void initialize_clearsStalePreserveUuidOnNonV3RowsWhileKeepingV3Rows() throws Exception {
+        UUID mojangV4Uuid = UUID.fromString("11111111-1111-4111-8111-111111111111");
+        UUID renamedV3Uuid = UUID.nameUUIDFromBytes(
+                "OfflinePlayer:oldlegacyname".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        UUID renamedMojangUuid = UUID.fromString("22222222-2222-4222-8222-222222222222");
+        UUID pendingV3Uuid = UUID.nameUUIDFromBytes(
+                "OfflinePlayer:pendinglegacy".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        createPre14SchemaWithVeloAuth13Marker();
+        try (Connection connection = DriverManager.getConnection(config.getJdbcUrl());
+             PreparedStatement addMarker = connection.prepareStatement(
+                     "ALTER TABLE AUTH ADD COLUMN PRESERVE_UUID BOOLEAN DEFAULT FALSE")) {
+            addMarker.executeUpdate();
+        }
+        insertAuth("stalev4", null, mojangV4Uuid, null, null, 11L, 22L);
+        insertAuth("boundv4", null, UUID.fromString("33333333-3333-4333-8333-333333333333"),
+                UUID.fromString("44444444-4444-4444-8444-444444444444"), null, 77L, 88L);
+        insertAuth("renamedlegacy", null, renamedV3Uuid, renamedMojangUuid, null, 33L, 44L);
+        insertAuth("pendinglegacy", null, pendingV3Uuid, pendingV3Uuid, null, 55L, 66L);
+        try (Connection connection = DriverManager.getConnection(config.getJdbcUrl());
+             PreparedStatement flagRows = connection.prepareStatement(
+                     "UPDATE AUTH SET PRESERVE_UUID = TRUE WHERE LOWERCASENICKNAME IN (?, ?, ?)")) {
+            flagRows.setString(1, "stalev4");
+            flagRows.setString(2, "renamedlegacy");
+            flagRows.setString(3, "boundv4");
+            flagRows.executeUpdate();
+        }
+
+        assertTrue(manager.initialize().join());
+        assertFalse(selectAuth("stalev4").preserveUuid(),
+                "Upgrading must clear stale PRESERVE_UUID=true from unbound Mojang rows");
+        assertTrue(selectAuth("boundv4").preserveUuid(),
+                "A player bound by an older version must keep the backend UUID they play with");
+        assertTrue(selectAuth("renamedlegacy").preserveUuid(),
+                "Already-bound v3 LimboAuth rows must keep PRESERVE_UUID=true even after nick changes");
+        assertTrue(selectAuth("pendinglegacy").preserveUuid(),
+                "Eligible offline-v3 legacy rows must still be marked PRESERVE_UUID=true");
+
+        List<AuthRow> afterFirstInit = selectAllAuth();
+        manager.shutdown();
+        manager = new DatabaseManager(config, new Messages());
+        assertTrue(manager.initialize().join());
+        assertEquals(afterFirstInit, selectAllAuth(),
+                "Repeated initialization after cleanup must be a row-for-row no-op");
     }
 
     @Test

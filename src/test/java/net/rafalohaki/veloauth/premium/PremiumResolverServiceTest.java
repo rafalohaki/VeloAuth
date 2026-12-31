@@ -423,7 +423,7 @@ class PremiumResolverServiceTest {
     void shouldHandleSpecialCharacters() {
         // Given: Username with underscores (valid in Minecraft)
         String validUsername = "Test_Player_123";
-        when(dao.findByNickname(anyString())).thenReturn(Optional.empty());
+        service = serviceWithOfflineMojang(validUsername);
 
         // When: Resolving
         PremiumResolution result = service.resolve(validUsername);
@@ -443,16 +443,13 @@ class PremiumResolverServiceTest {
     void shouldRespectCacheTTL() {
         // Given: Cached entry
         String username = "CachedPlayer";
-        
+        service = serviceWithOfflineMojang(username);
+
         // First call - cache miss
-        when(dao.findByNickname(username)).thenReturn(Optional.empty());
-        
         PremiumResolution firstCall = service.resolve(username);
         assertNotNull(firstCall);
 
         // Second call immediately - should hit memory cache (no DB call)
-        when(dao.findByNickname(username)).thenReturn(Optional.empty());
-        
         PremiumResolution secondCall = service.resolve(username);
         assertNotNull(secondCall);
 
@@ -461,31 +458,34 @@ class PremiumResolverServiceTest {
     }
 
     @Test
-    void shouldSavePremiumToDatabase() {
-        // Given: Premium resolution that should be cached
+    void shouldCheckDatabaseCacheBeforeAskingResolvers() {
         String username = "PremiumPlayer";
-        
-        when(dao.findByNickname(username)).thenReturn(Optional.empty());
-        when(dao.saveOrUpdate(any(UUID.class), anyString())).thenReturn(true);
+        UUID premiumUuid = UUID.randomUUID();
+        service = serviceWith(List.of(mockResolver("mojang",
+                PremiumResolution.premium(premiumUuid, username, "mojang"))));
 
-        // When: Resolving premium player (in real scenario, resolver would return premium)
-        service.resolve(username);
+        PremiumResolution result = service.resolve(username);
 
-        // Then: Should attempt to find in cache
+        assertEquals(premiumUuid, result.uuid());
         verify(dao, times(1)).findByNickname(username);
-        
-        // Note: saveOrUpdate would be called if resolver returned premium
-        // This test verifies the flow, actual premium detection depends on API
+        verify(dao, never()).saveOrUpdate(any(UUID.class), anyString());
     }
 
     @Test
     void shouldHandleConcurrentRequests() {
         // Given: Same username from multiple threads
         String username = "ConcurrentTest";
-        when(dao.findByNickname(anyString())).thenReturn(Optional.empty());
+        Thread[] threads = new Thread[10];
+        service = serviceWithOfflineMojang(username);
+        // Hold every thread at the database lookup so none can find an already cached answer.
+        CountDownLatch allLookingUp = new CountDownLatch(threads.length);
+        when(dao.findByNickname(username)).thenAnswer(_ -> {
+            allLookingUp.countDown();
+            assertTrue(allLookingUp.await(10, TimeUnit.SECONDS));
+            return Optional.empty();
+        });
 
         // When: Multiple concurrent resolutions
-        Thread[] threads = new Thread[10];
         for (int i = 0; i < threads.length; i++) {
             threads[i] = new Thread(() -> {
                 PremiumResolution result = service.resolve(username);
@@ -516,6 +516,12 @@ class PremiumResolverServiceTest {
         when(r.id()).thenReturn(id);
         when(r.resolve(anyString())).thenReturn(result);
         return r;
+    }
+
+    /** The default service asks the real Mojang API, whose answer a test cannot rely on. */
+    private PremiumResolverService serviceWithOfflineMojang(String username) {
+        return serviceWith(List.of(mockResolver("mojang",
+                PremiumResolution.offline(username, "mojang", "not found"))));
     }
 
     private PremiumResolverService serviceWith(List<PremiumResolver> resolvers) {
@@ -773,5 +779,73 @@ class PremiumResolverServiceTest {
                 ResolverConfig.MINECRAFT_SERVICES.rateLimitGroup());
         assertTrue(ResolverConfig.MINECRAFT_SERVICES.isAuthoritative());
         assertTrue(ResolverConfig.MINECRAFT_SERVICES.isFallbackOnly());
+    }
+
+    @Test
+    void externalLookupGate_completesSingleFlightFutureWhenLeaderThrowsError() throws Exception {
+        PremiumResolutionCache resolutionCache = new PremiumResolutionCache(60_000L, 60_000L, 16);
+        PremiumLookupAdmissionController admissionController =
+                new PremiumLookupAdmissionController(16);
+        ExternalLookupGate gate = new ExternalLookupGate(
+                logger, admissionController, 4, resolutionCache);
+        java.net.InetAddress source1 = java.net.InetAddress.getByName("127.0.0.1");
+        java.net.InetAddress source2 = java.net.InetAddress.getByName("127.0.0.2");
+        java.util.concurrent.CountDownLatch leaderEntered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch releaseLeader = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicReference<PremiumResolution> followerResult =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<Throwable> followerFailure =
+                new java.util.concurrent.atomic.AtomicReference<>();
+
+        try (java.util.concurrent.ExecutorService executor =
+                     java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            java.util.concurrent.Future<?> leader = executor.submit(() -> gate.resolve(
+                    "ErrorNick", "errornick", source1, _ -> failWhenReleased(leaderEntered, releaseLeader)));
+
+            assertTrue(leaderEntered.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            Thread followerThread = new Thread(() -> {
+                try {
+                    followerResult.set(gate.resolve("ErrorNick", "errornick", source2, _ -> {
+                        throw new AssertionError("Follower must coalesce onto leader instead of running lookup");
+                    }));
+                } catch (Throwable t) {
+                    followerFailure.set(t);
+                }
+            }, "external-lookup-gate-follower-test");
+            followerThread.start();
+
+            awaitParked(followerThread);
+
+            releaseLeader.countDown();
+            followerThread.join(5_000L);
+            assertFalse(followerThread.isAlive(),
+                    "Follower waiting on single-flight leader must not hang when leader throws an Error");
+            org.junit.jupiter.api.Assertions.assertNull(
+                    followerFailure.get(), "Follower should receive fallback unknown instead of throwing");
+            assertNotNull(followerResult.get());
+            assertTrue(followerResult.get().isUnknown(),
+                    "Follower waiting on single-flight leader must receive UNKNOWN when leader throws an Error");
+            org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> leader.get(5, java.util.concurrent.TimeUnit.SECONDS));
+        }
+    }
+
+    private static PremiumResolution failWhenReleased(
+            java.util.concurrent.CountDownLatch entered, java.util.concurrent.CountDownLatch release) {
+        entered.countDown();
+        try {
+            release.await(5, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+        }
+        throw new AssertionError("simulated fatal error");
+    }
+
+    private static void awaitParked(Thread thread) {
+        long deadlineNanos = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (thread.getState() != Thread.State.WAITING && System.nanoTime() < deadlineNanos) {
+            java.util.concurrent.locks.LockSupport.parkNanos(1_000_000L);
+        }
+        assertEquals(Thread.State.WAITING, thread.getState(), "Thread should be parked waiting for the leader");
     }
 }

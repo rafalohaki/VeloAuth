@@ -11,6 +11,7 @@ import net.rafalohaki.veloauth.model.RegisteredPlayer;
 import org.slf4j.Logger;
 
 import static java.util.Objects.requireNonNull;
+import net.rafalohaki.veloauth.util.PlayerMessages;
 import static net.rafalohaki.veloauth.util.PlayerMessages.playerMessage;
 
 /** Post-login authorization and conflict-notice handling. */
@@ -70,13 +71,19 @@ public class PostLoginHandler {
     }
 
     public void showConflictResolutionMessage(Player player) {
-        Component message = Component.text()
-                .append(playerMessage(player, settings, messages,
-                        "player.conflict.offline_owner.header", NamedTextColor.YELLOW))
-                .append(Component.newline())
-                .append(playerMessage(player, settings, messages,
-                        "player.conflict.offline_owner.body", NamedTextColor.GRAY))
-                .build();
+        Component header = playerMessage(player, settings, messages,
+                "player.conflict.offline_owner.header", NamedTextColor.YELLOW);
+        Component body = playerMessage(player, settings, messages,
+                "player.conflict.offline_owner.body", NamedTextColor.GRAY);
+        boolean hasHeader = !PlayerMessages.isVisuallyEmpty(header);
+        boolean hasBody = !PlayerMessages.isVisuallyEmpty(body);
+        if (!hasHeader && !hasBody) {
+            return;
+        }
+        Component message = hasHeader ? header : body;
+        if (hasHeader && hasBody) {
+            message = Component.text().append(header).append(Component.newline()).append(body).build();
+        }
 
         player.sendMessage(message);
         logger.info("[CONFLICT MESSAGE] Sent conflict notice to password account player: {}",
@@ -84,7 +91,7 @@ public class PostLoginHandler {
     }
 
     public void showPremiumNamesakeNotice(Player player) {
-        player.sendMessage(playerMessage(player, settings, messages,
+        PlayerMessages.sendIfNotEmpty(player, playerMessage(player, settings, messages,
                 "player.conflict.premium_notice", NamedTextColor.YELLOW));
         logger.info("[CONFLICT MESSAGE] Sent nickname notice to Mojang-verified player: {}",
                 player.getUsername());

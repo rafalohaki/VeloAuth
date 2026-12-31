@@ -112,6 +112,71 @@ class TwoFactorCommandSecurityTest {
     }
 
     @Test
+    void verify_ipMismatch_invalidatesPendingAndDenies() {
+        String nickname = "TotpPlayer";
+        UUID uuid = UUID.randomUUID();
+        Player player = player(uuid, nickname, "198.51.100.20");
+        RegisteredPlayer row = totpRow(nickname, uuid, "JBSWY3DPEHPK3PXP");
+
+        Messages messages = englishMessages();
+        Settings settings = twoFactorSettings();
+        AuthCache authCache = mock(AuthCache.class);
+        PendingTotpStore pendingTotpStore = mock(PendingTotpStore.class);
+        when(pendingTotpStore.get(uuid)).thenReturn(java.util.Optional.of(
+                PendingTotpState.forLogin(uuid, row, "192.0.2.10")));
+        TotpService totpService = mock(TotpService.class);
+
+        CommandContext context = baseContext(messages, settings, authCache);
+        when(context.pendingTotpStore()).thenReturn(pendingTotpStore);
+        when(context.totpService()).thenReturn(totpService);
+        when(context.playerComponent(any(Player.class), anyString(), any(NamedTextColor.class)))
+                .thenAnswer(inv -> messages.component(inv.getArgument(1, String.class), inv.getArgument(2, NamedTextColor.class)));
+        allowConnection(context, player);
+        runAsyncInline(context);
+
+        new TwoFactorCommand(context).execute(invocation(player, "verify", "123456"));
+
+        verify(pendingTotpStore).invalidate(uuid);
+        verify(totpService, never()).matchedWindow(anyString(), anyString());
+    }
+
+    @Test
+    void disable_wrongCodeAfterDisconnect_stillCountsAgainstBruteForceAndIpRateLimit() {
+        String nickname = "ProtectedPlayer";
+        String storedSecret = "JBSWY3DPEHPK3PXP";
+        UUID uuid = UUID.randomUUID();
+        Player player = player(uuid, nickname, "192.0.2.62");
+        RegisteredPlayer registeredPlayer = totpRow(nickname, uuid, storedSecret);
+
+        Messages messages = englishMessages();
+        Settings settings = twoFactorSettings();
+        AuthCache authCache = authorizedCache(uuid, "192.0.2.62");
+        IPRateLimiter ipRateLimiter = mock(IPRateLimiter.class);
+        TotpService totpService = mock(TotpService.class);
+        when(totpService.matchedWindow(storedSecret, "000000"))
+                .thenReturn(TotpService.NO_WINDOW_MATCH);
+
+        CommandContext context = baseContext(messages, settings, authCache);
+        when(context.ipRateLimiter()).thenReturn(ipRateLimiter);
+        when(context.totpService()).thenReturn(totpService);
+        ConnectionLifecycleRegistry.Operation operation = mock(ConnectionLifecycleRegistry.Operation.class);
+        when(context.captureConnectionOperation(player)).thenReturn(operation);
+        when(context.beginConnectionCommand(player, operation)).thenReturn(true);
+        when(context.runIfConnectionCurrent(eq(operation), any(Runnable.class))).thenReturn(false);
+        runAsyncInline(context);
+        InetAddress playerAddress = player.getRemoteAddress().getAddress();
+        when(context.validateAndAuthenticatePlayer(player, "2fa disable", operation))
+                .thenReturn(new AuthenticationContext(
+                        player, nickname, playerAddress, registeredPlayer, operation));
+
+        new TwoFactorCommand(context).execute(invocation(player, "disable", "000000"));
+
+        verify(authCache).registerFailedLogin(player.getRemoteAddress().getAddress(), nickname);
+        verify(ipRateLimiter).incrementAttempts(player.getRemoteAddress().getAddress());
+        verify(player, never()).sendMessage(any(Component.class));
+    }
+
+    @Test
     void passwordOwnerWithMatchingRowUuid_canStartSetup() {
         String nickname = "OwnedName";
         UUID connectionUuid = UUID.randomUUID();
@@ -175,6 +240,51 @@ class TwoFactorCommandSecurityTest {
         verify(databaseManager, never()).savePlayerKeepingSession(any());
     }
 
+    @Test
+    void verify_unicodeDigits_rejectedBeforeTotpVerification() {
+        UUID uuid = UUID.randomUUID();
+        Player player = player(uuid, "UnicodeTotp", "192.0.2.65");
+        Messages messages = englishMessages();
+        Settings settings = twoFactorSettings();
+        AuthCache authCache = authorizedCache(uuid, "192.0.2.65");
+        TotpService totpService = mock(TotpService.class);
+        PendingTotpStore pendingTotpStore = mock(PendingTotpStore.class);
+        CommandContext context = baseContext(messages, settings, authCache);
+        when(context.totpService()).thenReturn(totpService);
+        when(context.pendingTotpStore()).thenReturn(pendingTotpStore);
+        stubPlayerComponents(context, messages);
+        allowConnection(context, player);
+        runAsyncInline(context);
+
+        new TwoFactorCommand(context).execute(
+                invocation(player, "verify", "\u0661\u0662\u0663\u0664\u0665\u0666"));
+
+        verify(totpService, never()).matchedWindow(anyString(), anyString());
+        verify(pendingTotpStore, never()).get(any());
+    }
+
+    @Test
+    void verify_whenPerPlayerCommandLockBusy_doesNotRunVerification() {
+        UUID uuid = UUID.randomUUID();
+        Player player = player(uuid, "LockedTotp", "192.0.2.66");
+        Messages messages = englishMessages();
+        Settings settings = twoFactorSettings();
+        AuthCache authCache = authorizedCache(uuid, "192.0.2.66");
+        TotpService totpService = mock(TotpService.class);
+        PendingTotpStore pendingTotpStore = mock(PendingTotpStore.class);
+        CommandContext context = baseContext(messages, settings, authCache);
+        when(context.totpService()).thenReturn(totpService);
+        when(context.pendingTotpStore()).thenReturn(pendingTotpStore);
+        ConnectionLifecycleRegistry.Operation operation = allowConnection(context, player);
+        when(context.beginConnectionCommand(player, operation)).thenReturn(false);
+        runAsyncInline(context);
+
+        new TwoFactorCommand(context).execute(invocation(player, "verify", "123456"));
+
+        verify(pendingTotpStore, never()).get(any());
+        verify(totpService, never()).matchedWindow(anyString(), anyString());
+    }
+
     private static Messages englishMessages() {
         Messages messages = new Messages();
         messages.setLanguage("en");
@@ -225,6 +335,7 @@ class TwoFactorCommandSecurityTest {
             CommandContext context, Player player) {
         ConnectionLifecycleRegistry.Operation operation = mock(ConnectionLifecycleRegistry.Operation.class);
         when(context.captureConnectionOperation(player)).thenReturn(operation);
+        when(context.beginConnectionCommand(player, operation)).thenReturn(true);
         when(context.isConnectionCurrent(operation)).thenReturn(true);
         when(context.runIfConnectionCurrent(
                 org.mockito.ArgumentMatchers.eq(operation),
@@ -255,6 +366,7 @@ class TwoFactorCommandSecurityTest {
         Logger logger = mock(Logger.class);
         when(context.logger()).thenReturn(logger);
         when(context.captureConnectionOperation(player)).thenReturn(operation);
+        when(context.beginConnectionCommand(player, operation)).thenReturn(true);
         when(context.isConnectionCurrent(operation)).thenReturn(true);
         when(context.runIfConnectionCurrent(eq(operation), any(Runnable.class)))
                 .thenAnswer(invocation -> {
@@ -268,14 +380,7 @@ class TwoFactorCommandSecurityTest {
                 .thenReturn(authenticated);
         when(context.validateAndAuthenticatePlayer(player, "2fa verify (setup)", operation))
                 .thenReturn(authenticated);
-        org.mockito.Mockito.doAnswer(invocation -> {
-            invocation.getArgument(2, Runnable.class).run();
-            return null;
-        }).when(context).runAsyncCommand(
-                any(Player.class),
-                any(ConnectionLifecycleRegistry.Operation.class),
-                any(Runnable.class),
-                anyString());
+        runAsyncInline(context);
         return context;
     }
 

@@ -13,6 +13,7 @@ import net.rafalohaki.veloauth.database.DatabaseConfig;
 import net.rafalohaki.veloauth.database.DatabaseManager;
 import net.rafalohaki.veloauth.i18n.Messages;
 import net.rafalohaki.veloauth.report.ReportService;
+import net.rafalohaki.veloauth.testsupport.PrivateMembers;
 import net.rafalohaki.veloauth.util.VirtualThreadExecutorProvider;
 import org.bstats.velocity.Metrics;
 import org.junit.jupiter.api.AfterEach;
@@ -25,7 +26,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
-import java.lang.reflect.Field;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -62,8 +62,6 @@ class VAuthCommandReportTest {
     private VeloAuth plugin;
     private Messages messages;
     private Settings settings;
-    private AuthCache authCache;
-    private StubDatabaseManager databaseManager;
     private InlineCommandContext ctx;
 
     @BeforeEach
@@ -79,12 +77,12 @@ class VAuthCommandReportTest {
         messages = new Messages();
         messages.setLanguage("en");
         settings = new TestValidationSettings(Path.of(".test-report-cmd"), 6, 32);
-        authCache = new AuthCache(
+        AuthCache authCache = new AuthCache(
                 new AuthCache.AuthCacheConfig(60, 10000, 1000, 10000, 5, 5, 1, 60),
                 settings,
                 messages
         );
-        databaseManager = new StubDatabaseManager(
+        StubDatabaseManager databaseManager = new StubDatabaseManager(
                 DatabaseConfig.forLocalDatabase("H2", "report-cmd-test"), messages);
         ctx = new InlineCommandContext(plugin, databaseManager, authCache, settings, messages);
 
@@ -194,9 +192,7 @@ class VAuthCommandReportTest {
     }
 
     private void setReportService(ReportService service) throws Exception {
-        Field field = VeloAuth.class.getDeclaredField("reportService");
-        field.setAccessible(true);
-        field.set(plugin, service);
+        PrivateMembers.write(VeloAuth.class, plugin, "reportService", service);
     }
 
     private void setReportEnabled(boolean enabled) {
@@ -204,9 +200,8 @@ class VAuthCommandReportTest {
     }
 
     private void setExecutorShutdown(boolean shutdown) throws Exception {
-        Field shutdownField = VirtualThreadExecutorProvider.class.getDeclaredField("SHUTDOWN_INITIATED");
-        shutdownField.setAccessible(true);
-        AtomicBoolean shutdownFlag = (AtomicBoolean) shutdownField.get(null);
+        AtomicBoolean shutdownFlag = PrivateMembers.read(
+                VirtualThreadExecutorProvider.class, null, "SHUTDOWN_INITIATED");
         shutdownFlag.set(shutdown);
     }
 

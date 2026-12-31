@@ -1,5 +1,7 @@
 package net.rafalohaki.veloauth.command;
 
+import net.rafalohaki.veloauth.util.PlayerMessages;
+
 import at.favre.lib.crypto.bcrypt.BCrypt;
 import com.velocitypowered.api.command.SimpleCommand;
 import com.velocitypowered.api.proxy.Player;
@@ -46,7 +48,7 @@ class LoginCommand implements SimpleCommand {
         }
         String[] args = invocation.arguments();
         if (args.length != 1) {
-            player.sendMessage(ctx.playerComponent(
+            PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(
                     player, "auth.login.usage", NamedTextColor.YELLOW));
             return;
         }
@@ -106,7 +108,7 @@ class LoginCommand implements SimpleCommand {
             return false;
         }
         ctx.runIfConnectionCurrent(authContext.connectionOperation(),
-                () -> player.sendMessage(ctx.playerComponent(
+                () -> PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(
                         player, "auth.login.already_logged_in", NamedTextColor.YELLOW)));
         return true;
     }
@@ -126,7 +128,7 @@ class LoginCommand implements SimpleCommand {
 
     private void sendNotRegistered(Player player, AuthenticationContext authContext) {
         ctx.runIfConnectionCurrent(authContext.connectionOperation(),
-                () -> player.sendMessage(ctx.playerComponent(
+                () -> PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(
                         player, "auth.login.not_registered", NamedTextColor.RED)));
     }
 
@@ -175,7 +177,7 @@ class LoginCommand implements SimpleCommand {
 
             if (PostAuthFlow.execute(ctx, authContext, authContext.registeredPlayer(), "logged in")) {
                 ctx.runIfConnectionCurrent(authContext.connectionOperation(), () -> {
-                    authContext.player().sendMessage(ctx.playerComponent(
+                    PlayerMessages.sendIfNotEmpty(authContext.player(), ctx.playerComponent(
                             authContext.player(), "auth.login.success", NamedTextColor.GREEN));
                     emitAudit(AuditEventType.LOGIN_OK, authContext, null);
                 });
@@ -209,7 +211,7 @@ class LoginCommand implements SimpleCommand {
             String ip = PlayerAddressUtils.getPlayerIp(player);
             ctx.pendingTotpStore().put(PendingTotpState.forLogin(
                     player.getUniqueId(), authContext.registeredPlayer(), ip));
-            player.sendMessage(ctx.playerComponent(
+            PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(
                     player, "2fa.login.pending_prompt", NamedTextColor.GOLD));
 
             if (ctx.logger().isDebugEnabled()) {
@@ -234,7 +236,7 @@ class LoginCommand implements SimpleCommand {
             String auditReason, String logMessage) {
         ctx.runIfConnectionCurrent(authContext.connectionOperation(), () -> {
             Player player = authContext.player();
-            player.sendMessage(ctx.playerComponent(player, messageKey, NamedTextColor.RED));
+            PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(player, messageKey, NamedTextColor.RED));
             String playerIp = PlayerAddressUtils.getPlayerIp(player);
             if (blocked) {
                 if (ctx.logger().isWarnEnabled()) {

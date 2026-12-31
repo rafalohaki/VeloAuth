@@ -80,6 +80,10 @@ public final class SettingsValidator {
         }
         requireRange(settings.getDatabasePort(), 1, 65535,
                 "Database port must be in range 1-65535");
+        // Earlier releases accepted negative values, so rejecting them would stop the proxy after an update.
+        if (settings.getDatabaseMaxLifetimeMillis() < 0) {
+            logger.warn("Config 'database.max-lifetime-millis' is negative; the default of 30 minutes is used instead.");
+        }
     }
 
     static void validateCache(Settings settings) {

@@ -12,9 +12,16 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.Marker;
 import org.slf4j.MarkerFactory;
 
+import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * Handles database schema creation, migration, and index management.
@@ -25,8 +32,6 @@ class DatabaseMigrationService {
     private static final Logger logger = LoggerFactory.getLogger(DatabaseMigrationService.class);
     private static final Marker DB_MARKER = MarkerFactory.getMarker("DATABASE");
 
-    private static final String ALTER_TABLE = "ALTER TABLE ";
-    private static final String ADD_COLUMN = " ADD COLUMN ";
     private static final String AUTH_TABLE = "AUTH";
     private static final String PREMIUM_UUIDS_TABLE = "PREMIUM_UUIDS";
     private static final String AUDIT_LOG_TABLE = "VELOAUTH_AUDIT_LOG";
@@ -34,13 +39,31 @@ class DatabaseMigrationService {
     private static final String CREATE_SEQUENCE_IF_NOT_EXISTS = "CREATE SEQUENCE IF NOT EXISTS ";
     private static final String CREATE_TABLE = "CREATE TABLE ";
     private static final String CREATE_TABLE_IF_NOT_EXISTS = "CREATE TABLE IF NOT EXISTS ";
-    private static final String COLUMN_PREMIUM_UUID = "PREMIUMUUID";
-    private static final String COLUMN_PRESERVE_UUID = "PRESERVE_UUID";
+    private static final String COLUMN_UUID = "UUID";
+    private static final int H2_DUPLICATE_COLUMN = 42121;
+    private static final String UUID_V3_LIKE_PATTERN = "________-____-3%";
 
-    private final DatabaseConfig config;
+    /** AUTH columns that LimboAuth or an older VeloAuth version may not have yet. */
+    private enum AddedColumn {
+        PREMIUMUUID("VARCHAR(36)"),
+        TOTPTOKEN("VARCHAR(32)"),
+        ISSUEDTIME("BIGINT DEFAULT 0"),
+        CONFLICT_MODE("BOOLEAN DEFAULT FALSE"),
+        CONFLICT_TIMESTAMP("BIGINT DEFAULT 0"),
+        ORIGINAL_NICKNAME("VARCHAR(16)"),
+        PRESERVE_UUID("BOOLEAN DEFAULT FALSE");
+
+        private final String definition;
+
+        AddedColumn(String definition) {
+            this.definition = definition;
+        }
+    }
+
+    private final DatabaseType dbType;
 
     DatabaseMigrationService(DatabaseConfig config) {
-        this.config = config;
+        this.dbType = DatabaseType.fromName(config.getStorageType());
     }
 
     /**
@@ -90,7 +113,7 @@ class DatabaseMigrationService {
     }
 
     private void createAuditLogTableIfMissing(ConnectionSource connectionSource) throws SQLException {
-        if (DatabaseType.fromName(config.getStorageType()) != DatabaseType.POSTGRESQL) {
+        if (dbType != DatabaseType.POSTGRESQL) {
             TableUtils.createTableIfNotExists(connectionSource, AuditLogEntry.class);
             return;
         }
@@ -136,153 +159,120 @@ class DatabaseMigrationService {
     }
 
     private MigrationResult performColumnMigration(DatabaseConnection dbConnection) throws SQLException {
-        java.sql.Connection connection = dbConnection.getUnderlyingConnection();
-        ColumnMigrationResult migrationResult = checkExistingColumns(connection);
-        DatabaseType dbType = DatabaseType.fromName(config.getStorageType());
-        String quote = identifierQuote(dbType);
-
-        addMissingColumns(connection, migrationResult, quote);
-        MigrationResult legacyUuidMigration = markLegacyPremiumRowsForUuidPreservation(connection, quote);
-        logMigrationComplete(migrationResult);
-        return legacyUuidMigration;
+        Connection connection = dbConnection.getUnderlyingConnection();
+        addMissingColumns(connection);
+        AuthHashConstraintMigration.relaxHashNotNullIfNeeded(connection, dbType, logger, DB_MARKER);
+        int cleared = clearUnboundNonV3PreserveUuidFlags(connection);
+        if (cleared > 0 && logger.isInfoEnabled()) {
+            logger.info(DB_MARKER,
+                    "Cleared unused PRESERVE_UUID flag on {} AUTH row(s) with a Mojang UUID", cleared);
+        }
+        int marked = markLegacyPremiumRowsForUuidPreservation(connection);
+        return new MigrationResult(marked);
     }
 
-    // Safe: every interpolated fragment is a compile-time constant identifier passed through
-    // quoteIdentifier for the active dialect; all row values are bound via '?' placeholders.
-    @SuppressWarnings("java:S2077")
-    private MigrationResult markLegacyPremiumRowsForUuidPreservation(java.sql.Connection connection,
-                                                                      String quote) throws SQLException {
-        String authTable = quoteIdentifier(quote, AUTH_TABLE);
-        String preserveUuid = quoteIdentifier(quote, COLUMN_PRESERVE_UUID);
-        String hash = quoteIdentifier(quote, "HASH");
-        String premiumUuid = quoteIdentifier(quote, COLUMN_PREMIUM_UUID);
-        String uuid = quoteIdentifier(quote, "UUID");
-        String predicate = "(" + hash + " IS NULL OR TRIM(" + hash + ") = ?)"
+    /**
+     * Removes the marker from rows whose Mojang-style UUID may belong to a previous owner of the
+     * nickname. A row already bound to a verified player keeps it: that player has been using this
+     * backend UUID, and another one would separate them from their inventory and permissions.
+     */
+    @SuppressWarnings("java:S2077") // Only constant identifiers are put into the text, every value is bound
+    private int clearUnboundNonV3PreserveUuidFlags(Connection connection) throws SQLException {
+        String preserveUuid = DatabaseType.quoteIdentifier(dbType, AddedColumn.PRESERVE_UUID.name());
+        String uuidCol = DatabaseType.quoteIdentifier(dbType, COLUMN_UUID);
+        String clearSql = "UPDATE " + DatabaseType.quoteIdentifier(dbType, AUTH_TABLE) + " SET " + preserveUuid + " = ?"
+                + " WHERE " + preserveUuid + " = ?"
+                + " AND (" + uuidCol + " IS NULL OR " + uuidCol + " NOT LIKE ?)"
+                + " AND " + withoutSeparatePremiumUuid();
+        try (PreparedStatement update = connection.prepareStatement(clearSql)) {
+            update.setBoolean(1, false);
+            update.setBoolean(2, true);
+            update.setString(3, UUID_V3_LIKE_PATTERN);
+            update.setString(4, "");
+            return update.executeUpdate();
+        }
+    }
+
+    /**
+     * Marks passwordless rows that still carry an offline (v3) UUID, so the player keeps it after
+     * Mojang verification. Mojang (v4) UUIDs are never marked: with a recycled nickname the new
+     * owner would inherit the previous owner's backend identity.
+     *
+     * <p>One statement, so a row that another proxy replaces at the same moment is not marked.
+     */
+    @SuppressWarnings("java:S2077") // Only constant identifiers are put into the text, every value is bound
+    private int markLegacyPremiumRowsForUuidPreservation(Connection connection) throws SQLException {
+        String preserveUuid = DatabaseType.quoteIdentifier(dbType, AddedColumn.PRESERVE_UUID.name());
+        String hash = DatabaseType.quoteIdentifier(dbType, "HASH");
+        String markSql = "UPDATE " + DatabaseType.quoteIdentifier(dbType, AUTH_TABLE) + " SET " + preserveUuid + " = ?"
+                + " WHERE (" + hash + " IS NULL OR TRIM(" + hash + ") = ?)"
                 + " AND (" + preserveUuid + " IS NULL OR " + preserveUuid + " = ?)"
-                + " AND (" + premiumUuid + " IS NULL OR " + premiumUuid + " = " + uuid + ")";
-        int candidates = countLegacyPremiumUuidCandidates(connection, authTable, predicate);
-        String sql = "UPDATE " + authTable + " SET " + preserveUuid + " = ? WHERE " + predicate;
-        try (java.sql.PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setBoolean(1, true);
-            statement.setString(2, "");
-            statement.setBoolean(3, false);
-            return new MigrationResult(candidates, statement.executeUpdate());
+                + " AND " + DatabaseType.quoteIdentifier(dbType, COLUMN_UUID) + " LIKE ?"
+                + " AND " + withoutSeparatePremiumUuid();
+        try (PreparedStatement update = connection.prepareStatement(markSql)) {
+            update.setBoolean(1, true);
+            update.setString(2, "");
+            update.setBoolean(3, false);
+            update.setString(4, UUID_V3_LIKE_PATTERN);
+            update.setString(5, "");
+            return update.executeUpdate();
         }
     }
 
-    // Safe: authTable and predicate are built by the caller exclusively from quoted
-    // compile-time constants (S2077), and the predicate carries the two '?' placeholders the
-    // setters below bind — the analyzer cannot see them across the method boundary (S2695).
-    @SuppressWarnings({"java:S2077", "java:S2695"})
-    private int countLegacyPremiumUuidCandidates(java.sql.Connection connection, String authTable,
-                                                   String predicate) throws SQLException {
-        String sql = "SELECT COUNT(*) FROM " + authTable + " WHERE " + predicate;
-        try (java.sql.PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, "");
-            statement.setBoolean(2, false);
-            try (java.sql.ResultSet resultSet = statement.executeQuery()) {
-                if (!resultSet.next()) {
-                    throw new SQLException("Legacy UUID candidate count returned no row");
-                }
-                return resultSet.getInt(1);
+    /** Condition with one empty-string parameter: no verified identity is stored beside AUTH.UUID. */
+    private String withoutSeparatePremiumUuid() {
+        String premiumUuid = DatabaseType.quoteIdentifier(dbType, AddedColumn.PREMIUMUUID.name());
+        return "(" + premiumUuid + " IS NULL OR TRIM(" + premiumUuid + ") = ? OR "
+                + premiumUuid + " = " + DatabaseType.quoteIdentifier(dbType, COLUMN_UUID) + ")";
+    }
+
+    private void addMissingColumns(Connection connection) throws SQLException {
+        Set<String> existing = columnNames(connection, AUTH_TABLE);
+        for (AddedColumn column : AddedColumn.values()) {
+            if (!existing.contains(column.name())) {
+                addColumn(connection, column);
             }
         }
     }
 
-    private ColumnMigrationResult checkExistingColumns(java.sql.Connection connection) throws SQLException {
-        boolean hasPremiumUuid = columnExists(connection, AUTH_TABLE, COLUMN_PREMIUM_UUID);
-        boolean hasTotpToken = columnExists(connection, AUTH_TABLE, "TOTPTOKEN");
-        boolean hasIssuedTime = columnExists(connection, AUTH_TABLE, "ISSUEDTIME");
-        boolean hasConflictMode = columnExists(connection, AUTH_TABLE, "CONFLICT_MODE");
-        boolean hasConflictTimestamp = columnExists(connection, AUTH_TABLE, "CONFLICT_TIMESTAMP");
-        boolean hasOriginalNickname = columnExists(connection, AUTH_TABLE, "ORIGINAL_NICKNAME");
-        boolean hasPreserveUuid = columnExists(connection, AUTH_TABLE, COLUMN_PRESERVE_UUID);
-        return new ColumnMigrationResult(hasPremiumUuid, hasTotpToken, hasIssuedTime, hasConflictMode,
-                hasConflictTimestamp, hasOriginalNickname, hasPreserveUuid);
-    }
-
-    private void addMissingColumns(java.sql.Connection connection, ColumnMigrationResult result, String quote) throws SQLException {
-        addColumnIfMissing(connection, quote, result.hasPremiumUuid, COLUMN_PREMIUM_UUID, "VARCHAR(36)");
-        addColumnIfMissing(connection, quote, result.hasTotpToken, "TOTPTOKEN", "VARCHAR(32)");
-        addColumnIfMissing(connection, quote, result.hasIssuedTime, "ISSUEDTIME", "BIGINT DEFAULT 0");
-        addColumnIfMissing(connection, quote, result.hasConflictMode, "CONFLICT_MODE", "BOOLEAN DEFAULT FALSE");
-        addColumnIfMissing(connection, quote, result.hasConflictTimestamp, "CONFLICT_TIMESTAMP", "BIGINT DEFAULT 0");
-        addColumnIfMissing(connection, quote, result.hasOriginalNickname, "ORIGINAL_NICKNAME", "VARCHAR(16)");
-        addColumnIfMissing(connection, quote, result.hasPreserveUuid, COLUMN_PRESERVE_UUID, "BOOLEAN DEFAULT FALSE");
-    }
-
-    private void addColumnIfMissing(java.sql.Connection connection, String quote, boolean alreadyPresent,
-                                    String columnName, String columnDefinition) throws SQLException {
-        if (alreadyPresent) {
-            return;
-        }
-        addColumn(connection, quote, columnName, columnDefinition, "Added column " + columnName + " to AUTH table");
-    }
-
-    private void addColumn(java.sql.Connection connection, String quote, String columnName, String columnDefinition, String logMessage) throws SQLException {
-        String sql = ALTER_TABLE + quote + AUTH_TABLE + quote + ADD_COLUMN + quote + columnName + quote + " " + columnDefinition;
-        try {
-            executeAlterTable(connection, sql);
-            if (logger.isInfoEnabled()) {
-                logger.info(DB_MARKER, logMessage);
-            }
+    @SuppressWarnings("java:S2077") // Name and type come only from the AddedColumn constants
+    private void addColumn(Connection connection, AddedColumn column) throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE " + DatabaseType.quoteIdentifier(dbType, AUTH_TABLE)
+                    + " ADD COLUMN " + DatabaseType.quoteIdentifier(dbType, column.name())
+                    + " " + column.definition);
+            logger.info(DB_MARKER, "Added column {} to AUTH table", column);
         } catch (SQLException e) {
             String normalizedMessage = normalizeSqlMessage(e);
-            if (e.getErrorCode() == 42121
+            boolean addedByAnotherProxy = e.getErrorCode() == H2_DUPLICATE_COLUMN
                     || normalizedMessage.contains("duplicate column")
-                    || normalizedMessage.contains("already exists")) {
-                if (logger.isDebugEnabled()) {
-                    logger.debug(DB_MARKER, "Column {} already exists in table {} - skipping (expected behavior)",
-                              columnName, AUTH_TABLE);
-                }
-            } else {
+                    || normalizedMessage.contains("already exists");
+            if (!addedByAnotherProxy) {
                 throw e;
             }
+            logger.debug(DB_MARKER, "Column {} already exists in AUTH table - skipping", column);
         }
     }
 
-    private void logMigrationComplete(ColumnMigrationResult result) {
-        if (logger.isDebugEnabled() && result.hasMissingColumns()) {
-            logger.debug(DB_MARKER, "AUTH schema migration for limboauth completed");
+    /** Returns the column names of a table in upper case, or none when the table does not exist. */
+    private Set<String> columnNames(Connection connection, String tableName) throws SQLException {
+        Set<String> names = new HashSet<>();
+        TableMetadata table = tableMetadata(connection, tableName);
+        if (table.resolvedName() == null) {
+            return names;
         }
-    }
-
-    @SuppressWarnings("java:S2077")
-    private void executeAlterTable(java.sql.Connection connection, String sql) throws SQLException {
-        try (java.sql.Statement stmt = connection.createStatement()) {
-            stmt.execute(sql);
-        }
-    }
-
-    private boolean columnExists(java.sql.Connection connection, String tableName, String columnName) throws SQLException {
-        TableMetadata metadata = tableMetadata(connection, tableName);
-        if (metadata.resolvedName() == null) {
-            return false;
-        }
-
-        try (java.sql.ResultSet columns = metadata.metaData().getColumns(
-                metadata.scope().catalog(), metadata.scope().schema(), metadata.resolvedName(), null)) {
+        try (ResultSet columns = table.metaData().getColumns(
+                table.scope().catalog(), table.scope().schema(), table.resolvedName(), null)) {
             while (columns.next()) {
-                String existingColumn = columns.getString("COLUMN_NAME");
-                if (existingColumn != null && existingColumn.equalsIgnoreCase(columnName)) {
-                    if (logger.isDebugEnabled()) {
-                        logger.debug(DB_MARKER, "Column {} exists in table {} (found as: {})",
-                                   columnName, tableName, existingColumn);
-                    }
-                    return true;
-                }
+                names.add(columns.getString("COLUMN_NAME").toUpperCase(Locale.ROOT));
             }
         }
-
-        if (logger.isDebugEnabled()) {
-            logger.debug(DB_MARKER, "Column {} does not exist in table {}", columnName, tableName);
-        }
-        return false;
+        return names;
     }
 
-    private String findTableName(java.sql.DatabaseMetaData metaData, MetadataScope scope,
+    private String findTableName(DatabaseMetaData metaData, MetadataScope scope,
                                  String tableName) throws SQLException {
-        try (java.sql.ResultSet tables = metaData.getTables(
+        try (ResultSet tables = metaData.getTables(
                 scope.catalog(), scope.schema(), null, null)) {
             while (tables.next()) {
                 String existingTable = tables.getString("TABLE_NAME");
@@ -294,43 +284,33 @@ class DatabaseMigrationService {
         return null;
     }
 
-    private MetadataScope metadataScope(java.sql.Connection connection) throws SQLException {
+    private MetadataScope metadataScope(Connection connection) throws SQLException {
         return new MetadataScope(connection.getCatalog(), connection.getSchema());
     }
 
     private void createIndexesIfNotExists(ConnectionSource connectionSource) {
-        DatabaseType dbType = DatabaseType.fromName(config.getStorageType());
-        String quote = identifierQuote(dbType);
-        createIndexIfMissing(connectionSource, quote, AUTH_TABLE, "idx_auth_ip", "IP");
-        createIndexIfMissing(connectionSource, quote, AUTH_TABLE, "idx_auth_uuid", "UUID");
-        createIndexIfMissing(connectionSource, quote, AUTH_TABLE, "idx_auth_logindate", "LOGINDATE");
-        createIndexIfMissing(connectionSource, quote, AUTH_TABLE, "idx_auth_regdate", "REGDATE");
-        createIndexIfMissing(connectionSource, quote, PREMIUM_UUIDS_TABLE, "idx_premium_uuids_nickname", "NICKNAME");
-        createIndexIfMissing(connectionSource, quote, PREMIUM_UUIDS_TABLE, "idx_premium_uuids_last_seen", "LAST_SEEN");
-        createIndexIfMissing(connectionSource, quote, AUTH_TABLE, "idx_auth_premiumuuid", COLUMN_PREMIUM_UUID);
-        createIndexIfMissing(connectionSource, quote, AUDIT_LOG_TABLE, "idx_audit_player", "PLAYER_LOWERCASE");
-        createIndexIfMissing(connectionSource, quote, AUDIT_LOG_TABLE, "idx_audit_timestamp", "TIMESTAMP");
+        createIndexIfMissing(connectionSource, AUTH_TABLE, "idx_auth_ip", "IP");
+        createIndexIfMissing(connectionSource, AUTH_TABLE, "idx_auth_uuid", "UUID");
+        createIndexIfMissing(connectionSource, AUTH_TABLE, "idx_auth_logindate", "LOGINDATE");
+        createIndexIfMissing(connectionSource, AUTH_TABLE, "idx_auth_regdate", "REGDATE");
+        createIndexIfMissing(connectionSource, PREMIUM_UUIDS_TABLE, "idx_premium_uuids_nickname", "NICKNAME");
+        createIndexIfMissing(connectionSource, PREMIUM_UUIDS_TABLE, "idx_premium_uuids_last_seen", "LAST_SEEN");
+        createIndexIfMissing(connectionSource, AUTH_TABLE, "idx_auth_premiumuuid", AddedColumn.PREMIUMUUID.name());
+        createIndexIfMissing(connectionSource, AUDIT_LOG_TABLE, "idx_audit_player", "PLAYER_LOWERCASE");
+        createIndexIfMissing(connectionSource, AUDIT_LOG_TABLE, "idx_audit_timestamp", "TIMESTAMP");
     }
 
-    private String buildCreateIndexSql(String quote, String indexName, String tableName, String columnName) {
-        return "CREATE INDEX " + indexName + " ON " + quoteIdentifier(quote, tableName)
-                + " (" + quoteIdentifier(quote, columnName) + ")";
-    }
-
-    private String quoteIdentifier(String quote, String identifier) {
-        return quote + identifier + quote;
-    }
-
-    private void createIndexIfMissing(ConnectionSource connectionSource, String quote, String tableName,
+    private void createIndexIfMissing(ConnectionSource connectionSource, String tableName,
                                       String indexName, String columnName) {
-        String sql = buildCreateIndexSql(quote, indexName, tableName, columnName);
+        String sql = "CREATE INDEX " + indexName + " ON " + DatabaseType.quoteIdentifier(dbType, tableName)
+                + " (" + DatabaseType.quoteIdentifier(dbType, columnName) + ")";
         if (connectionSource == null) {
             return;
         }
         DatabaseConnection connection = null;
         try {
             connection = connectionSource.getReadWriteConnection(null);
-            java.sql.Connection underlyingConnection = connection.getUnderlyingConnection();
+            Connection underlyingConnection = connection.getUnderlyingConnection();
             if (indexExists(underlyingConnection, tableName, indexName)) {
                 if (logger.isDebugEnabled()) {
                     logger.debug(DB_MARKER, "Index {} already exists on table {}", indexName, tableName);
@@ -365,21 +345,21 @@ class DatabaseMigrationService {
         }
     }
 
-    private boolean indexExists(java.sql.Connection connection, String tableName, String indexName) throws SQLException {
+    private boolean indexExists(Connection connection, String tableName, String indexName) throws SQLException {
         TableMetadata metadata = tableMetadata(connection, tableName);
         return metadata.resolvedName() != null
                 && indexExists(metadata.metaData(), metadata.scope(), metadata.resolvedName(), indexName);
     }
 
-    private TableMetadata tableMetadata(java.sql.Connection connection, String tableName) throws SQLException {
-        java.sql.DatabaseMetaData metaData = connection.getMetaData();
+    private TableMetadata tableMetadata(Connection connection, String tableName) throws SQLException {
+        DatabaseMetaData metaData = connection.getMetaData();
         MetadataScope scope = metadataScope(connection);
         return new TableMetadata(metaData, scope, findTableName(metaData, scope, tableName));
     }
 
-    private boolean indexExists(java.sql.DatabaseMetaData metaData, MetadataScope scope,
+    private boolean indexExists(DatabaseMetaData metaData, MetadataScope scope,
                                 String tableName, String indexName) throws SQLException {
-        try (java.sql.ResultSet indexes = metaData.getIndexInfo(
+        try (ResultSet indexes = metaData.getIndexInfo(
                 scope.catalog(), scope.schema(), tableName, false, false)) {
             while (indexes.next()) {
                 String existingIndex = indexes.getString("INDEX_NAME");
@@ -391,32 +371,17 @@ class DatabaseMigrationService {
         return false;
     }
 
-    private String identifierQuote(DatabaseType dbType) {
-        return dbType == DatabaseType.POSTGRESQL ? "\"" : "`";
-    }
-
     private String normalizeSqlMessage(SQLException e) {
         String message = e.getMessage();
         return message == null ? "" : message.toLowerCase(Locale.ROOT);
     }
 
-    private record ColumnMigrationResult(boolean hasPremiumUuid, boolean hasTotpToken, boolean hasIssuedTime,
-                                         boolean hasConflictMode, boolean hasConflictTimestamp,
-                                         boolean hasOriginalNickname, boolean hasPreserveUuid) {
-
-        boolean hasMissingColumns() {
-            return !hasPremiumUuid || !hasTotpToken || !hasIssuedTime
-                    || !hasConflictMode || !hasConflictTimestamp || !hasOriginalNickname
-                    || !hasPreserveUuid;
-        }
-    }
-
-    record MigrationResult(int legacyUuidCandidates, int legacyUuidRowsMarked) {
+    record MigrationResult(int legacyUuidRowsMarked) {
     }
 
     private record MetadataScope(String catalog, String schema) {
     }
 
-    private record TableMetadata(java.sql.DatabaseMetaData metaData, MetadataScope scope, String resolvedName) {
+    private record TableMetadata(DatabaseMetaData metaData, MetadataScope scope, String resolvedName) {
     }
 }

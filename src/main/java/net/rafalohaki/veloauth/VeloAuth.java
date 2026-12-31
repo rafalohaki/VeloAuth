@@ -15,6 +15,7 @@ import net.rafalohaki.veloauth.cache.AuthCache;
 import net.rafalohaki.veloauth.command.CommandHandler;
 import net.rafalohaki.veloauth.config.Settings;
 import net.rafalohaki.veloauth.connection.AuthTimeoutScheduler;
+import net.rafalohaki.veloauth.connection.SessionKeepAlive;
 import net.rafalohaki.veloauth.connection.ConnectionManager;
 import net.rafalohaki.veloauth.database.DatabaseManager;
 import net.rafalohaki.veloauth.i18n.Messages;
@@ -78,6 +79,7 @@ public class VeloAuth {
     ConnectionManager connectionManager;
     AuthServerProvider authServerProvider;
     AuthTimeoutScheduler authTimeoutScheduler;
+    SessionKeepAlive sessionKeepAlive;
     /**
      * Volatile: read by EarlyLoginBlocker from the initialization future's dependent stage.
      * The future's happens-before already covers the phase-8 assignment, but the field is
@@ -116,7 +118,7 @@ public class VeloAuth {
                 
         if (logger.isDebugEnabled()) {
             logger.debug("VeloAuth konstruktor - Java {}, Velocity API {}",
-                    System.getProperty("java.version"),
+                    Runtime.version(),
                     server.getVersion().getVersion());
         }
     }
@@ -151,7 +153,7 @@ public class VeloAuth {
     private void logEnvironment() {
         if (logger.isDebugEnabled()) {
             logger.debug("Java: {}, Virtual Threads: {}",
-                    System.getProperty("java.version"),
+                    Runtime.version(),
                     Thread.currentThread().isVirtual() ? "Available" : "Unavailable");
         }
     }
@@ -220,6 +222,9 @@ public class VeloAuth {
         initializeMetricsSafely();
         logStartupInfo(initializationDuration);
         startUpdateCheckerIfEnabled();
+        if (sessionKeepAlive != null) {
+            sessionKeepAlive.start(settings.getCacheTtlMinutes(), settings.getSessionTimeoutMinutes());
+        }
         scheduleEmbeddedProtocolUpdate();
     }
 
@@ -384,7 +389,7 @@ public class VeloAuth {
         if (activeSettings == null || activeMessages == null) {
             return;
         }
-        player.sendMessage(PlayerMessages.playerMessage(
+        PlayerMessages.sendIfNotEmpty(player, PlayerMessages.playerMessage(
                 player, activeSettings, activeMessages,
                 "update.available", NamedTextColor.YELLOW,
                 release.latestVersion(), getVersion(), ModrinthVersionClient.PROJECT_URL));

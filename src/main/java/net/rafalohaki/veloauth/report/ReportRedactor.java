@@ -1,5 +1,6 @@
 package net.rafalohaki.veloauth.report;
 
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -29,18 +30,23 @@ final class ReportRedactor {
     private static final String REDACTED = "<redacted>";
 
     /**
-     * Secret-bearing key names, normalized (lowercase, '-'/'_' stripped). Matching the
-     * alternation inline in each regex made the union super-linear (Sonar S8786) and pushed
-     * its complexity past the S5843 threshold, so keys are now captured generically and
-     * filtered here — same key set, linear regexes.
+     * Secret-bearing key endings, matched after normalization (lowercase, '-'/'_' and trailing
+     * digits stripped). Endings also cover driver-specific names such as
+     * {@code trustStorePassword} or {@code password2}. Matching the alternation inline in each
+     * regex made the union super-linear (Sonar S8786) and pushed its complexity past the S5843
+     * threshold, so keys are captured generically and filtered here.
      */
-    private static final Set<String> SECRET_KEYS = Set.of(
-            "password", "passwd", "sslpassword", "webhookurl", "forwardingsecret",
-            "apikey", "accesstoken", "clientsecret", "token", "secret");
+    private static final List<String> SECRET_KEY_ENDINGS = List.of(
+            "password", "passwd", "pwd", "passphrase", "webhookurl", "apikey", "token", "secret");
 
     private static boolean isSecretKey(String key) {
-        return SECRET_KEYS.contains(
-                key.toLowerCase(Locale.ROOT).replace("-", "").replace("_", ""));
+        String normalized = key.toLowerCase(Locale.ROOT).replace("-", "").replace("_", "");
+        int end = normalized.length();
+        while (end > 0 && Character.isDigit(normalized.charAt(end - 1))) {
+            end--;
+        }
+        String name = normalized.substring(0, end);
+        return SECRET_KEY_ENDINGS.stream().anyMatch(name::endsWith);
     }
 
     /**
@@ -59,10 +65,12 @@ final class ReportRedactor {
      * even normalised to a closed quote) — it never leaks.
      * <p>
      * The key itself may be quoted ({@code "password": "xxx"}), which is valid YAML and used
-     * by some operators; the optional quote groups preserve that spelling.
+     * by some operators; the optional quote groups preserve that spelling. Commented-out
+     * settings are matched too: an old password behind a {@code #} is still a password.
      */
     private static final Pattern YAML_KEY_VALUE = Pattern.compile(
-            "(?m)^[ \\t]*([\"']?)([A-Za-z0-9._-]+)([\"']?)([ \\t]*[:=][ \\t]*)([\"']?).*$"
+            "^([ \\t#]*(?:-[ \\t]+)?[\"']?)([A-Za-z0-9._-]+)([\"']?)([ \\t]*[:=][ \\t]*)([\"']?).*$",
+            Pattern.MULTILINE
     );
 
     /**
@@ -126,12 +134,60 @@ final class ReportRedactor {
         if (input == null || input.isEmpty()) {
             return input;
         }
-        String redacted = YAML_KEY_VALUE.matcher(input).replaceAll(m ->
-                isSecretKey(m.group(2))
+        String redacted = YAML_KEY_VALUE.matcher(dropSecretContinuationLines(input)).replaceAll(m ->
+                Matcher.quoteReplacement(isSecretKey(m.group(2))
                         ? m.group(1) + m.group(2) + m.group(3) + m.group(4)
                                 + m.group(5) + REDACTED + m.group(5)
-                        : m.group());
+                        : m.group()));
         return redactFlowMappingSecrets(redacted);
+    }
+
+    /**
+     * Removes a secret that YAML continues on deeper-indented lines, such as {@code password: |}.
+     * A commented-out setting continues on the commented lines below it.
+     */
+    private static String dropSecretContinuationLines(String input) {
+        StringBuilder kept = new StringBuilder(input.length());
+        ConfigLine secret = null;
+        for (String text : input.split("(?<=\n)", -1)) {
+            ConfigLine line = ConfigLine.of(text);
+            if (secret != null && line.continues(secret)) {
+                continue;
+            }
+            kept.append(text);
+            if (!line.blank()) {
+                secret = line.hasSecretKey() ? line : null;
+            }
+        }
+        return kept.toString();
+    }
+
+    /**
+     * One config line. {@code commentDepth} is the indentation behind the first {@code #}, or
+     * {@code -1} for a line that is not a comment.
+     */
+    private record ConfigLine(String text, int indent, int commentDepth, boolean blank) {
+
+        static ConfigLine of(String text) {
+            int indent = skipHorizontalSpace(text, 0);
+            int content = indent;
+            while (content < text.length() && " \t#".indexOf(text.charAt(content)) >= 0) {
+                content++;
+            }
+            int commentDepth = text.startsWith("#", indent) ? content - indent : -1;
+            return new ConfigLine(text, indent, commentDepth, lineEnd(text, content) == content);
+        }
+
+        boolean continues(ConfigLine secret) {
+            return secret.commentDepth >= 0
+                    ? commentDepth > secret.commentDepth
+                    : indent > secret.indent;
+        }
+
+        boolean hasSecretKey() {
+            Matcher matcher = YAML_KEY_VALUE.matcher(text);
+            return matcher.lookingAt() && isSecretKey(matcher.group(2));
+        }
     }
 
     private static String redactFlowMappingSecrets(String input) {
@@ -139,10 +195,7 @@ final class ReportRedactor {
         StringBuilder redacted = new StringBuilder(input.length());
         int copied = 0;
         int searchFrom = 0;
-        while (searchFrom < input.length()) {
-            if (!findNextSecretKey(matcher, input, searchFrom)) {
-                break;
-            }
+        while (findNextSecretKey(matcher, input, searchFrom)) {
             int valueStart = matcher.end(3);
             int end = lineEnd(input, valueStart);
             String quote = matcher.group(3);
@@ -192,13 +245,14 @@ final class ReportRedactor {
             return url;
         }
         String redacted = URL_CREDENTIALS.matcher(url)
-                .replaceAll(m -> m.group(1) + REDACTED + m.group(2));
+                .replaceAll(m -> Matcher.quoteReplacement(m.group(1) + REDACTED + m.group(2)));
         return redactSecretParameters(redacted);
     }
 
     private static String redactSecretParameters(String input) {
         return SECRET_PARAMETER.matcher(input)
-                .replaceAll(m -> isSecretKey(m.group(2)) ? m.group(1) + REDACTED : m.group());
+                .replaceAll(m -> Matcher.quoteReplacement(
+                        isSecretKey(m.group(2)) ? m.group(1) + REDACTED : m.group()));
     }
 
     /**
@@ -231,9 +285,10 @@ final class ReportRedactor {
         String redacted = DISCORD_WEBHOOK.matcher(input).replaceAll(REDACTED);
         redacted = redactAuthenticationCommands(redacted);
         redacted = BEARER_TOKEN.matcher(redacted)
-                .replaceAll(m -> m.group(1) + REDACTED);
+                .replaceAll(m -> Matcher.quoteReplacement(m.group(1) + REDACTED));
         redacted = LOG_KEY_VALUE.matcher(redacted)
-                .replaceAll(m -> isSecretKey(m.group(2)) ? m.group(1) + REDACTED : m.group());
+                .replaceAll(m -> Matcher.quoteReplacement(
+                        isSecretKey(m.group(2)) ? m.group(1) + REDACTED : m.group()));
         redacted = redactYaml(redacted);
         return redactConnectionUrl(redacted);
     }

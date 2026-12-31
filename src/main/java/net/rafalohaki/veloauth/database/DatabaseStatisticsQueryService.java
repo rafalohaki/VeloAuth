@@ -49,19 +49,20 @@ final class DatabaseStatisticsQueryService {
     }
 
     CompletableFuture<Integer> getTotalPremiumAccounts() {
-        String whereClause = quotedColumn(PREMIUM_UUID_COLUMN) + " IS NOT NULL OR ("
+        String premiumUuid = quotedColumn(PREMIUM_UUID_COLUMN);
+        String whereClause = "(" + premiumUuid + " IS NOT NULL AND TRIM(" + premiumUuid + ") <> '') OR ("
                 + missingPasswordHashClause() + ")";
         return supplyCount(buildCountQuery(whereClause), "Error getting total premium accounts");
     }
 
     private String hasPasswordHashClause() {
         String hashColumn = quotedColumn(HASH_COLUMN);
-        return hashColumn + " IS NOT NULL AND " + hashColumn + " <> ''";
+        return hashColumn + " IS NOT NULL AND TRIM(" + hashColumn + ") <> ''";
     }
 
     private String missingPasswordHashClause() {
         String hashColumn = quotedColumn(HASH_COLUMN);
-        return hashColumn + " IS NULL OR " + hashColumn + " = ''";
+        return hashColumn + " IS NULL OR TRIM(" + hashColumn + ") = ''";
     }
 
     private CompletableFuture<Integer> supplyCount(String sql, String errorMessage) {
@@ -105,7 +106,7 @@ final class DatabaseStatisticsQueryService {
         DatabaseConnection dbConnection = connectionSource.getReadWriteConnection(null);
         try {
             java.sql.Connection connection = dbConnection.getUnderlyingConnection();
-            try (java.sql.PreparedStatement stmt = connection.prepareStatement(sql);
+            try (java.sql.PreparedStatement stmt = connection.prepareStatement(sql); // nosemgrep - constants only
                  java.sql.ResultSet rs = stmt.executeQuery()) {
                 if (rs.next()) {
                     return rs.getInt(1);

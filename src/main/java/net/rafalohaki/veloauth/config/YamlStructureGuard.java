@@ -98,6 +98,44 @@ final class YamlStructureGuard {
         return index;
     }
 
+    /**
+     * The text of an unquoted value exactly as written, or {@code null} when the key is not
+     * present in block style.
+     *
+     * @param path key names from the root section to the value
+     */
+    static String plainText(List<String> lines, List<String> path) {
+        for (int index = 0; index < lines.size(); index++) {
+            Matcher candidate = KEY_AND_REMAINDER.matcher(lines.get(index));
+            if (candidate.matches() && hasPath(lines, index, path)) {
+                return withoutComment(candidate.group(4)).strip();
+            }
+        }
+        return null;
+    }
+
+    private static boolean hasPath(List<String> lines, int keyIndex, List<String> path) {
+        int index = keyIndex;
+        for (int depth = path.size() - 1; depth >= 0; depth--) {
+            Matcher key = index < 0 ? null : KEY_AND_REMAINDER.matcher(lines.get(index));
+            if (key == null || !key.matches() || !path.get(depth).equals(key.group(3))) {
+                return false;
+            }
+            index = parentKeyIndex(lines, index, key.group(1).length());
+        }
+        return index < 0;
+    }
+
+    /** YAML starts a comment only at a {@code #} that follows whitespace. */
+    private static String withoutComment(String remainder) {
+        for (int index = 1; index < remainder.length(); index++) {
+            if (remainder.charAt(index) == '#' && Character.isWhitespace(remainder.charAt(index - 1))) {
+                return remainder.substring(0, index);
+            }
+        }
+        return remainder;
+    }
+
     private static boolean isNullValue(String remainder) {
         String value = remainder.strip();
         int commentStart = value.indexOf('#');

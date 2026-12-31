@@ -77,6 +77,69 @@ class AuditLogServiceTest {
         assertEquals(1L, dao.count());
     }
 
+    @Test
+    void save_dropsWhenQueueFullAndShutdownDrainsQueuedEntries() {
+        java.util.concurrent.CountDownLatch blockWriter = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch writerEntered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger saved = new java.util.concurrent.atomic.AtomicInteger();
+        AuditLogDao blockingDao = org.mockito.Mockito.mock(AuditLogDao.class);
+        org.mockito.Mockito.doAnswer(inv -> {
+            writerEntered.countDown();
+            blockWriter.await(2, TimeUnit.SECONDS);
+            saved.incrementAndGet();
+            return null;
+        }).when(blockingDao).save(org.mockito.ArgumentMatchers.any());
+
+        AuditLogService service = new AuditLogService(blockingDao, true, 2);
+        service.save(AuditEventType.LOGIN_OK, "p1", "127.0.0.1", "first");
+        try {
+            assertTrue(writerEntered.await(2, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
+        // Queue capacity is 2; extra submissions must drop without blocking or throwing.
+        service.save(AuditEventType.LOGIN_OK, "p2", "127.0.0.1", "queued-1");
+        service.save(AuditEventType.LOGIN_OK, "p3", "127.0.0.1", "queued-2");
+        service.save(AuditEventType.LOGIN_OK, "p4", "127.0.0.1", "dropped");
+
+        blockWriter.countDown();
+        service.shutdown();
+        assertEquals(3, saved.get());
+    }
+
+    @Test
+    void shutdown_reportsEventsASlowDatabaseDidNotStoreInTime() throws InterruptedException {
+        java.util.concurrent.CountDownLatch writing = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        AuditLogDao slowDao = org.mockito.Mockito.mock(AuditLogDao.class, call -> {
+            writing.countDown();
+            release.await(5, TimeUnit.SECONDS);
+            return org.mockito.Answers.RETURNS_DEFAULTS.answer(call);
+        });
+        AuditLogService service = new AuditLogService(slowDao, true, 4);
+        service.save(AuditEventType.LOGIN_OK, "first", "127.0.0.1");
+        assertTrue(writing.await(2, TimeUnit.SECONDS), "The writer should be busy with the first event");
+        service.save(AuditEventType.LOGIN_OK, "second", "127.0.0.1");
+
+        try {
+            assertEquals(2, service.shutdown(50L));
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void shutdown_beforeFirstSavePreventsWriterStartupAndSubsequentSaves() {
+        AuditLogService service = new AuditLogService(dao, true, 4);
+
+        service.shutdown();
+        service.save(AuditEventType.LOGIN_OK, "aftershutdown", "127.0.0.1", "ignored");
+        service.shutdown();
+
+        assertEquals(0L, dao.count());
+    }
+
     private void waitForCount(long expected, AuditLogDao dao) {
         AtomicLong observed = new AtomicLong(-1L);
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);

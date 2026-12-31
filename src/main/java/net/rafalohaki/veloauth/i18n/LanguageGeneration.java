@@ -18,6 +18,9 @@ import java.util.function.Function;
  */
 final class LanguageGeneration {
 
+    // Clients report Slovenian by its ISO code, while the bundled file is named "si".
+    private static final String SLOVENIAN_CLIENT_CODE = "sl";
+
     private final String language;
     @javax.annotation.Nullable
     private final ResourceBundle bundle;
@@ -61,19 +64,22 @@ final class LanguageGeneration {
 
     /** Maps a client locale to a supported language, then the configured default (issues #50/#52). */
     String resolvePlayerLanguage(@javax.annotation.Nullable Locale clientLocale) {
-        if (clientLocale == null) {
+        if (clientLocale == null || clientLocale.getLanguage().isEmpty()) {
             return language;
         }
         String lang = clientLocale.getLanguage().toLowerCase(Locale.ROOT);
         String country = clientLocale.getCountry().toLowerCase(Locale.ROOT);
-        if (!lang.isEmpty() && !country.isEmpty()) {
+        if (!country.isEmpty()) {
             String full = lang + "_" + country;
             if (isSupportedLanguage(full)) {
                 return full;
             }
         }
-        if (!lang.isEmpty() && isSupportedLanguage(lang)) {
+        if (isSupportedLanguage(lang)) {
             return lang;
+        }
+        if (SLOVENIAN_CLIENT_CODE.equals(lang)) {
+            return BuiltInLanguages.slovenianCode();
         }
         // Language-family fallback: a client reporting e.g. pt_PT should land on pt_br
         // rather than the default when Portuguese has exactly one bundled variant.

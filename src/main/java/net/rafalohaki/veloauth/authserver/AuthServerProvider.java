@@ -8,6 +8,7 @@ import net.kyori.adventure.text.format.NamedTextColor;
 import net.rafalohaki.veloauth.BuildConstants;
 import net.rafalohaki.veloauth.config.Settings;
 import net.rafalohaki.veloauth.i18n.Messages;
+import net.rafalohaki.veloauth.util.BoundedIo;
 import org.slf4j.Logger;
 
 import java.nio.file.Path;
@@ -161,9 +162,9 @@ public final class AuthServerProvider implements AutoCloseable {
             }
         } catch (RuntimeException | LinkageError exception) {
             state.compareAndSet(State.STARTING, State.FAILED);
-            RuntimeIo.closeSafely(
+            BoundedIo.closeSafely(
                     unpublishedServer, logger, "unpublished embedded auth server");
-            RuntimeIo.closeSafely(
+            BoundedIo.closeSafely(
                     unopenedRuntime, logger, "unpublished embedded protocol runtime");
             lifecycleLock.lock();
             try {
@@ -395,13 +396,13 @@ public final class AuthServerProvider implements AutoCloseable {
     private void closeEmbeddedServer() {
         EmbeddedLimboServer current = embeddedServer;
         embeddedServer = null;
-        RuntimeIo.closeSafely(current, logger, "embedded auth server");
+        BoundedIo.closeSafely(current, logger, "embedded auth server");
     }
 
     private void closeProtocolRuntime() {
         ProtocolRuntime current = protocolRuntime;
         protocolRuntime = null;
-        RuntimeIo.closeSafely(current, logger, "embedded protocol runtime");
+        BoundedIo.closeSafely(current, logger, "embedded protocol runtime");
     }
     public enum Preparation { READY, UNAVAILABLE, UNSUPPORTED_PROTOCOL, CAPACITY_REACHED }
 

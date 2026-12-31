@@ -1,6 +1,7 @@
 package net.rafalohaki.veloauth.authserver;
 
 import io.netty.channel.Channel;
+import net.rafalohaki.veloauth.util.BoundedIo;
 import org.slf4j.Logger;
 
 import java.io.IOException;
@@ -361,7 +362,7 @@ final class ManagedProtocolRuntime implements ProtocolRuntime {
                 if (input == null) {
                     throw new ClassNotFoundException(name);
                 }
-                byte[] bytecode = RuntimeIo.readBounded(
+                byte[] bytecode = BoundedIo.readBounded(
                         input,
                         MAXIMUM_BOOTSTRAP_CLASS_BYTES,
                         "Embedded protocol runtime bootstrap class exceeds its maximum size");

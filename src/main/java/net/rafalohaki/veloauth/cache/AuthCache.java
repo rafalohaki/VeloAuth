@@ -176,6 +176,20 @@ public class AuthCache {
         }
     }
 
+    /**
+     * Clears everything except the logins of connected players. Dropping those would block their
+     * chat and commands on a game server, where they cannot log in again.
+     */
+    public void clearKeepingConnected(java.util.function.Predicate<UUID> connected) {
+        authorizedPlayerCache.removeIf(connected.negate());
+        sessionManager.removeIf(connected.negate());
+        premiumStatusCache.clear();
+        bruteForceTracker.clear();
+        if (logger.isDebugEnabled()) {
+            logger.debug(messages.get("cache.all_cleared"));
+        }
+    }
+
     public void cleanupExpiredEntries() {
         maintenance.cleanupExpiredEntries();
     }
@@ -249,14 +263,12 @@ public class AuthCache {
         private final UUID uuid;
         private final String nickname;
         private final String ip;
-        private final long sessionStartTime;
         private volatile long lastActivityTime;
 
         public ActiveSession(UUID uuid, String nickname, String ip) {
             this.uuid = uuid;
             this.nickname = nickname;
             this.ip = ip;
-            this.sessionStartTime = System.currentTimeMillis();
             this.lastActivityTime = System.currentTimeMillis();
         }
 
@@ -272,7 +284,5 @@ public class AuthCache {
         public UUID getUuid() { return uuid; }
         public String getNickname() { return nickname; }
         public String getIp() { return ip; }
-        public long getSessionStartTime() { return sessionStartTime; }
-        public long getLastActivityTime() { return lastActivityTime; }
     }
 }

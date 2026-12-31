@@ -12,8 +12,9 @@ public final class BuiltInLanguages {
     private static final String MESSAGES_PREFIX = "messages_";
     private static final String PROPERTIES_SUFFIX = ".properties";
     private static final String ENGLISH_CODE = "en";
+    private static final String SLOVENIAN_CODE = "si";
     private static final String[] CODES = {
-            "en", "pl", "si", "ru", "tr", "fr", "de", "fi", "nl", "es", "it",
+            "en", "pl", SLOVENIAN_CODE, "ru", "tr", "fr", "de", "fi", "nl", "es", "it",
             "cs", "ro", "sk", "zh_cn", "zh_hk", "ja", "hi", "vi",
             "ko", "th", "id", "pt_br"
     };
@@ -23,6 +24,10 @@ public final class BuiltInLanguages {
 
     public static String englishCode() {
         return ENGLISH_CODE;
+    }
+
+    static String slovenianCode() {
+        return SLOVENIAN_CODE;
     }
 
     public static String englishFileName() {

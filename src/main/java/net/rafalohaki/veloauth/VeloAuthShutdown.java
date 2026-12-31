@@ -45,6 +45,13 @@ final class VeloAuthShutdown {
             plugin.getConnectionLifecycleRegistry().close();
             shutdownUpdateChecker(plugin);
             closeAuthServerProviderSafely(plugin);
+            if (plugin.auditLogService != null) {
+                try {
+                    plugin.auditLogService.shutdown();
+                } catch (RuntimeException auditEx) {
+                    plugin.logger.error("AuditLogService shutdown failed during forced cleanup", auditEx);
+                }
+            }
             if (plugin.databaseManager != null) {
                 try {
                     plugin.databaseManager.shutdown();
@@ -93,6 +100,10 @@ final class VeloAuthShutdown {
     }
 
     private static void shutdownConnections(VeloAuth plugin) {
+        if (plugin.sessionKeepAlive != null) {
+            plugin.sessionKeepAlive.shutdown();
+            plugin.logger.debug("SessionKeepAlive shut down");
+        }
         if (plugin.authTimeoutScheduler != null) {
             plugin.authTimeoutScheduler.shutdown();
             plugin.logger.debug("AuthTimeoutScheduler shut down");
@@ -116,6 +127,10 @@ final class VeloAuthShutdown {
         if (plugin.authCache != null) {
             plugin.authCache.shutdown();
             plugin.logger.debug("AuthCache shut down");
+        }
+        if (plugin.auditLogService != null) {
+            plugin.auditLogService.shutdown();
+            plugin.logger.debug("AuditLogService shut down");
         }
     }
 

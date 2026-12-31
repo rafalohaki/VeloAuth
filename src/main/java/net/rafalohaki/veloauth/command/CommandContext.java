@@ -1,5 +1,7 @@
 package net.rafalohaki.veloauth.command;
 
+import net.rafalohaki.veloauth.util.PlayerMessages;
+
 import com.velocitypowered.api.command.CommandSource;
 import com.velocitypowered.api.proxy.Player;
 import net.kyori.adventure.text.Component;
@@ -156,7 +158,7 @@ class CommandContext {
         return validateAndAuthenticatePlayer(
                 player, commandName, operation,
                 message -> runIfConnectionCurrent(
-                        operation, () -> player.sendMessage(message)));
+                        operation, () -> PlayerMessages.sendIfNotEmpty(player, message)));
     }
 
     AuthenticationContext validateAndAuthenticatePlayer(
@@ -166,7 +168,7 @@ class CommandContext {
         return validateAndAuthenticatePlayer(
                 player, commandName, operation,
                 message -> completeRegistrationWithoutCommit(
-                        operation, permit, () -> player.sendMessage(message)));
+                        operation, permit, () -> PlayerMessages.sendIfNotEmpty(player, message)));
     }
 
     private AuthenticationContext validateAndAuthenticatePlayer(
@@ -220,7 +222,7 @@ class CommandContext {
             Consumer<Component> messageSender) {
         DatabaseManager.DbResult<RegisteredPlayer> dbResult;
         try {
-            dbResult = databaseManager.findPlayerByNickname(username).join();
+            dbResult = databaseManager.findPlayerForAuthentication(username).join();
         } catch (CompletionException e) {
             logger.error(DB_MARKER, "Database error during {} for player {}", commandName, username, e);
             messageSender.accept(playerComponent(
@@ -287,7 +289,7 @@ class CommandContext {
         } catch (RuntimeException e) {
             logger.error(DB_MARKER, "[DATABASE ERROR] {} failed for {}", operation, username, e);
             runIfConnectionCurrent(connectionOperation,
-                    () -> player.sendMessage(playerComponent(
+                    () -> PlayerMessages.sendIfNotEmpty(player, playerComponent(
                             player, MSG_DATABASE_QUERY_ERROR, NamedTextColor.RED)));
             return DatabaseManager.DbResult.databaseError(
                     e.getClass().getSimpleName() + ": " + e.getMessage());
@@ -298,7 +300,7 @@ class CommandContext {
                         operation, username, result.getErrorMessage());
             }
             runIfConnectionCurrent(connectionOperation,
-                    () -> player.sendMessage(playerComponent(
+                    () -> PlayerMessages.sendIfNotEmpty(player, playerComponent(
                             player, MSG_DATABASE_QUERY_ERROR, NamedTextColor.RED)));
         }
         return result;
@@ -311,7 +313,7 @@ class CommandContext {
                 new DatabaseErrorHandler.DatabaseErrorContext(
                         identifier, operation, logger, messages, settings, player,
                         message -> runIfConnectionCurrent(
-                                connectionOperation, () -> player.sendMessage(message))));
+                                connectionOperation, () -> PlayerMessages.sendIfNotEmpty(player, message))));
     }
 
     /**
@@ -333,7 +335,7 @@ class CommandContext {
      * Sends a database error message to the player.
      */
     void sendDatabaseErrorMessage(Player player) {
-        player.sendMessage(playerComponent(
+        PlayerMessages.sendIfNotEmpty(player, playerComponent(
                 player, MSG_DATABASE_QUERY_ERROR, NamedTextColor.RED));
     }
 
@@ -341,7 +343,7 @@ class CommandContext {
      * Sends a database error message to any command source.
      */
     void sendDatabaseErrorMessage(CommandSource source) {
-        source.sendMessage(messages.component(MSG_DATABASE_QUERY_ERROR, NamedTextColor.RED));
+        PlayerMessages.sendIfNotEmpty(source, messages.component(MSG_DATABASE_QUERY_ERROR, NamedTextColor.RED));
     }
 
     /**
@@ -389,7 +391,7 @@ class CommandContext {
             Runnable task, String errorKey) {
         CommandHelper.runAsyncCommand(task, player, settings, messages, errorKey,
                 message -> runIfConnectionCurrent(
-                        operation, () -> player.sendMessage(message)));
+                        operation, () -> PlayerMessages.sendIfNotEmpty(player, message)));
     }
 
     /**
@@ -406,9 +408,9 @@ class CommandContext {
         CommandHelper.runAsyncCommandWithTimeout(
                 task, player, settings, messages, errorKey,
                 message -> runIfConnectionCurrent(
-                        operation, () -> player.sendMessage(message)),
+                        operation, () -> PlayerMessages.sendIfNotEmpty(player, message)),
                 () -> runIfConnectionCurrent(operation,
-                        () -> player.sendMessage(playerComponent(player, timeoutKey,
+                        () -> PlayerMessages.sendIfNotEmpty(player, playerComponent(player, timeoutKey,
                                 NamedTextColor.RED))));
     }
 
@@ -419,7 +421,7 @@ class CommandContext {
         CommandHelper.runAsyncCommandWithTimeout(
                 task, player, settings, messages, errorKey,
                 message -> runIfConnectionCurrent(
-                        operation, () -> player.sendMessage(message)),
+                        operation, () -> PlayerMessages.sendIfNotEmpty(player, message)),
                 () -> handleRegistrationTimeout(player, operation, permit));
     }
 
@@ -463,7 +465,7 @@ class CommandContext {
             Player player, ConnectionLifecycleRegistry.Operation operation,
             String messageKey, NamedTextColor color) {
         runIfConnectionCurrent(operation,
-                () -> player.sendMessage(playerComponent(player, messageKey, color)));
+                () -> PlayerMessages.sendIfNotEmpty(player, playerComponent(player, messageKey, color)));
     }
 
     /**
@@ -485,7 +487,7 @@ class CommandContext {
      * Sends the standard per-player in-progress message.
      */
     void sendCommandInProgress(Player player) {
-        player.sendMessage(playerComponent(
+        PlayerMessages.sendIfNotEmpty(player, playerComponent(
                 player, "auth.command.in_progress", NamedTextColor.YELLOW));
     }
 
@@ -521,7 +523,7 @@ class CommandContext {
         if (address == null || !ipRateLimiter.isRateLimited(address)) {
             return false;
         }
-        runIfConnectionCurrent(operation, () -> player.sendMessage(playerComponent(
+        runIfConnectionCurrent(operation, () -> PlayerMessages.sendIfNotEmpty(player, playerComponent(
                 player, MSG_BRUTE_FORCE_BLOCKED, NamedTextColor.RED)));
         return true;
     }
@@ -535,7 +537,7 @@ class CommandContext {
         }
         completeRegistrationWithoutCommit(
                 operation, permit,
-                () -> player.sendMessage(playerComponent(
+                () -> PlayerMessages.sendIfNotEmpty(player, playerComponent(
                         player, MSG_BRUTE_FORCE_BLOCKED, NamedTextColor.RED)));
         return true;
     }

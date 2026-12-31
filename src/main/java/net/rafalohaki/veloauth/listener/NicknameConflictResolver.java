@@ -146,7 +146,7 @@ final class NicknameConflictResolver {
             return false;
         }
         String dbUuidStr = existingPlayer.getPremiumUuid();
-        if (dbUuidStr == null || dbUuidStr.isEmpty()) {
+        if (dbUuidStr == null || dbUuidStr.isBlank()) {
             return false;
         }
         try {
@@ -206,7 +206,7 @@ final class NicknameConflictResolver {
             denyNameSnipe(event, username, existingPlayer, currentPremiumUuid);
             return;
         }
-        if (isPremium && existingPlayer.getPremiumUuid() == null) {
+        if (isPremium && !hasPremiumUuid(existingPlayer)) {
             markNicknameConflict(existingPlayer, username);
             event.setResult(PreLoginEvent.PreLoginComponentResult.forceOfflineMode());
             return;
@@ -219,7 +219,12 @@ final class NicknameConflictResolver {
 
     private static boolean shouldDenyNameSnipe(
             RegisteredPlayer existingPlayer, boolean isPremium, UUID currentPremiumUuid) {
-        return isPremium && currentPremiumUuid != null && existingPlayer.getPremiumUuid() != null;
+        return isPremium && currentPremiumUuid != null && hasPremiumUuid(existingPlayer);
+    }
+
+    private static boolean hasPremiumUuid(RegisteredPlayer player) {
+        String premiumUuid = player.getPremiumUuid();
+        return premiumUuid != null && !premiumUuid.isBlank();
     }
 
     private void denyNameSnipe(PreLoginEvent event, String username, RegisteredPlayer existingPlayer,

@@ -134,7 +134,7 @@ expected = {
     "channel": "local",
     "commit": commit,
     "jdk": "Eclipse Temurin 25.0.4+7",
-    "maven": "Apache Maven 3.10.2",
+    "maven": "Apache Maven 3.10.3",
     "outputTimestamp": "2026-08-11T00:00:00Z",
     "repository": "rafalohaki/VeloAuth",
     "runId": "local",
@@ -298,7 +298,7 @@ manifest = {
     "channel": "tag",
     "commit": sys.argv[3],
     "jdk": "Eclipse Temurin 25.0.4+7",
-    "maven": "Apache Maven 3.10.2",
+    "maven": "Apache Maven 3.10.3",
     "outputTimestamp": "2026-08-11T00:00:00Z",
     "repository": "rafalohaki/VeloAuth",
     "runId": "123456789",
@@ -339,9 +339,10 @@ run_expect_failure "${TEMP_DIR}/tag-ci-mismatch.out" env \
   VELOAUTH_RELEASE_ARTIFACT_TEST_MODE=true VELOAUTH_RELEASE_TEST_CHANNEL=tag \
   VELOAUTH_RELEASE_TEST_IDENTITY="${EXISTING_IDENTITY}" \
   GITHUB_ACTIONS=true GITHUB_REPOSITORY=rafalohaki/VeloAuth \
-  GITHUB_REF=refs/tags/${TAG} GITHUB_WORKFLOW_REF=rafalohaki/VeloAuth/.github/workflows/build-and-release.yml@refs/tags/${TAG} \
+  GITHUB_REF="refs/tags/${TAG}" \
+  GITHUB_WORKFLOW_REF="rafalohaki/VeloAuth/.github/workflows/build-and-release.yml@refs/tags/${TAG}" \
   GITHUB_RUN_ID=123456789 GITHUB_SHA=ffffffffffffffffffffffffffffffffffffffff \
-  "${CANDIDATE_VERIFIER}" --existing "${TAG_CANDIDATE}" ${TAG}
+  "${CANDIDATE_VERIFIER}" --existing "${TAG_CANDIDATE}" "${TAG}"
 assert_contains "${TEMP_DIR}/tag-ci-mismatch.out" "GITHUB_SHA" \
   "CI verification must bind the manifest to the live source commit"
 

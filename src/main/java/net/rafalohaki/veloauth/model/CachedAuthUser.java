@@ -149,38 +149,11 @@ public final class CachedAuthUser {
     }
 
     /**
-     * Zwraca timestamp utworzenia wpisu w cache.
-     *
-     * @return Czas utworzenia cache w milisekundach
-     */
-    public long getCacheTime() {
-        return cacheTime;
-    }
-
-    /**
      * Aktualizuje timestamp ostatniego dostępu (LRU touch).
      * Thread-safe dzięki AtomicLong.
      */
     public void touch() {
         lastAccessTime.set(System.currentTimeMillis());
-    }
-
-    /**
-     * Zwraca timestamp ostatniego dostępu do wpisu cache.
-     *
-     * @return Czas ostatniego dostępu w milisekundach
-     */
-    public long getLastAccessTime() {
-        return lastAccessTime.get();
-    }
-
-    /**
-     * Zwraca timestamp ostatniego logowania.
-     *
-     * @return Czas ostatniego logowania w milisekundach
-     */
-    public long getLoginTime() {
-        return loginTime;
     }
 
     /**
@@ -243,26 +216,6 @@ public final class CachedAuthUser {
     public long getCacheAgeMinutes() {
         long currentTime = System.currentTimeMillis();
         return (currentTime - cacheTime) / (60L * 1000L);
-    }
-
-    /**
-     * Tworzy nowy CachedAuthUser z zaktualizowanym IP logowania.
-     *
-     * @param newLoginIp Nowy IP logowania
-     * @return Nowy CachedAuthUser object
-     */
-    public CachedAuthUser withUpdatedIp(String newLoginIp) {
-        CachedAuthUser updated = new CachedAuthUser(
-                this.uuid,
-                this.nickname,
-                newLoginIp,
-                System.currentTimeMillis(), // Aktualizuj czas logowania
-                this.isPremium,
-                this.premiumUuid
-        );
-        // Preserve last access time from original entry
-        updated.lastAccessTime.set(this.lastAccessTime.get());
-        return updated;
     }
 
     @Override

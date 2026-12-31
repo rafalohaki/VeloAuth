@@ -68,8 +68,8 @@ SLF4J, Jakarta Inject, Adventure, Gson, Configurate, SnakeYAML and Netty classes
 
 CI pins [Dependency Review v5.0.1](https://github.com/actions/dependency-review-action/releases/tag/v5.0.1)
 to `bbc44d14a204704ccc493733616cd1e93a0321ec` for pull requests and pins
-[OSV-Scanner v2.7.1](https://github.com/google/osv-scanner-action/releases/tag/v2.7.1) to
-`32d3cd482bdadfb38b186c0ad1b031902d55d932` for full `pom.xml` scans on pushes and the weekly
+[OSV-Scanner v2.8.1](https://github.com/google/osv-scanner-action/releases/tag/v2.8.1) to
+`b063649de1d90608953d3544d68935524358a428` for full `pom.xml` scans on pushes and the weekly
 schedule. The workflow resolves Maven's complete production graph into the tested CycloneDX SBOM.
 OSV scans both the direct POM inventory and that same-run transitive inventory with external
 re-resolution disabled; this avoids silently dropping custom-repository dependencies.
@@ -192,7 +192,7 @@ that downloads and executes no JAR. `--skip-smoke` is intended only for local di
 ordinary `./mvnw clean verify` proves the test, coverage
 and static-analysis gates; it does not by itself prove byte-for-byte reproducibility or publication
 provenance. Those are separate release-candidate gates. The checked-in Maven Wrapper pins Maven
-3.10.2 and verifies the official distribution checksum before use.
+3.10.3 and verifies the official distribution checksum before use.
 
 ### Embedded limbo benchmark
 

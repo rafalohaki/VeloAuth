@@ -1,6 +1,5 @@
 package net.rafalohaki.veloauth.database;
 
-import com.github.benmanes.caffeine.cache.Cache;
 import com.j256.ormlite.dao.Dao;
 import net.rafalohaki.veloauth.i18n.Messages;
 import net.rafalohaki.veloauth.model.RegisteredPlayer;
@@ -8,7 +7,6 @@ import org.slf4j.Logger;
 import org.slf4j.Marker;
 import org.slf4j.MarkerFactory;
 
-import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -24,6 +22,8 @@ final class PremiumProfileReconciler {
     private static final Marker DB_MARKER = MarkerFactory.getMarker("DATABASE");
     private static final Marker PREMIUM_MARKER = MarkerFactory.getMarker("PREMIUM");
     private static final String DATABASE_ERROR = "database.error";
+    /** Version of the name-based UUIDs that offline-mode servers derive from the nickname. */
+    private static final int OFFLINE_UUID_VERSION = 3;
 
     @FunctionalInterface
     interface TransactionRunner {
@@ -33,6 +33,12 @@ final class PremiumProfileReconciler {
     @FunctionalInterface
     interface PlayerSaver {
         DatabaseManager.DbResult<Boolean> save(RegisteredPlayer player, boolean invalidateAuthorization);
+    }
+
+    /** Replaces the cached row after a committed nickname change. */
+    @FunctionalInterface
+    interface RenamePublisher {
+        void renamed(String oldLowercaseNickname, RegisteredPlayer player);
     }
 
     /** Late-bound DAO handles: the manager replaces its DAOs after the connection opens and in tests. */
@@ -46,7 +52,7 @@ final class PremiumProfileReconciler {
     }
 
     private final DaoAccess daos;
-    private final Cache<String, RegisteredPlayer> playerCache;
+    private final RenamePublisher renamePublisher;
     private final TransactionRunner transactions;
     private final PlayerSaver playerSaver;
     private final Predicate<RegisteredPlayer> premiumDetector;
@@ -55,13 +61,13 @@ final class PremiumProfileReconciler {
     private final DatabaseFailureLogger failureLogger;
 
     PremiumProfileReconciler(DaoAccess daos,
-                             Cache<String, RegisteredPlayer> playerCache,
+                             RenamePublisher renamePublisher,
                              TransactionRunner transactions,
                              PlayerSaver playerSaver,
                              Predicate<RegisteredPlayer> premiumDetector,
                              Reporting reporting) {
         this.daos = daos;
-        this.playerCache = playerCache;
+        this.renamePublisher = renamePublisher;
         this.transactions = transactions;
         this.playerSaver = playerSaver;
         this.premiumDetector = premiumDetector;
@@ -123,8 +129,7 @@ final class PremiumProfileReconciler {
             });
             // Cache mutations happen only after a successful commit so we never reflect
             // partial state from a rolled-back transaction.
-            playerCache.invalidate(oldLowercaseNickname);
-            playerCache.put(normalizedNickname, byUuid);
+            renamePublisher.renamed(oldLowercaseNickname, byUuid);
             DatabaseManager.logRuntimeDetection(
                     originalNickname, premiumDetector.test(byUuid), byUuid.getHash());
             return DatabaseManager.DbResult.success(byUuid);
@@ -159,12 +164,31 @@ final class PremiumProfileReconciler {
         if (storedPremiumUuid != null && !storedPremiumUuid.equals(verifiedPremiumUuid)
                 && !pendingLegacyBinding) {
             logger.error(PREMIUM_MARKER,
-                    "Verified Mojang UUID mismatch for AUTH row {}: stored premium identity differs from handshake",
-                    username);
+                    "Verified Mojang UUID mismatch for AUTH row {}: the account is bound to {}, the player is {}. "
+                            + "If the nickname changed owners, delete the old account with /unregister",
+                    username, storedPremiumUuid, verifiedPremiumUuid);
             return genericDatabaseErrorResult();
+        }
+        if (isUnboundForeignMojangRow(backendUuid, storedPremiumUuid, verifiedPremiumUuid)) {
+            // Probably a recycled nickname. The player must not receive the stored UUID, but has
+            // proven their own identity, so they join with it and the old row stays untouched.
+            logger.warn(PREMIUM_MARKER,
+                    "AUTH row {} stores backend UUID {} without a verified owner; "
+                            + "the Mojang-verified player joins with their own UUID {}",
+                    username, backendUuid, verifiedPremiumUuid);
+            synchronizePremiumUuidCacheBestEffort(username, verifiedPremiumUuid);
+            return DatabaseManager.DbResult.success(
+                    DatabaseManager.PremiumProfileBinding.standard(verifiedPremiumUuid));
         }
         return persistVerifiedBinding(player, username, verifiedPremiumUuid,
                 backendUuid, storedPremiumUuid, pendingLegacyBinding);
+    }
+
+    private static boolean isUnboundForeignMojangRow(
+            UUID backendUuid, UUID storedPremiumUuid, UUID verifiedPremiumUuid) {
+        return storedPremiumUuid == null
+                && backendUuid.version() != OFFLINE_UUID_VERSION
+                && !backendUuid.equals(verifiedPremiumUuid);
     }
 
     /**
@@ -220,20 +244,14 @@ final class PremiumProfileReconciler {
         return !saveResult.isDatabaseError() && Boolean.TRUE.equals(saveResult.getValue());
     }
 
-    private boolean isPendingLegacyPremiumBinding(RegisteredPlayer player, UUID backendUuid,
-                                                  UUID storedPremiumUuid) {
+    private static boolean isPendingLegacyPremiumBinding(RegisteredPlayer player, UUID backendUuid,
+                                                         UUID storedPremiumUuid) {
         if (player.getHash() != null && !player.getHash().isBlank()) {
             return false;
         }
-        if (player.isPreserveUuid()) {
-            return storedPremiumUuid == null || storedPremiumUuid.equals(backendUuid);
-        }
-        // Recovery path for an operator who already started an older VeloAuth build against
-        // LimboAuth before this marker existed. LimboAuth's default save-uuid flow stores the
-        // deterministic offline UUID in both UUID columns after /premium.
-        UUID expectedOfflineUuid = UUID.nameUUIDFromBytes(
-                ("OfflinePlayer:" + player.getNickname()).getBytes(StandardCharsets.UTF_8));
-        return backendUuid.equals(expectedOfflineUuid)
+        // Only offline (v3) UUIDs qualify. A stored Mojang (v4) UUID may belong to a previous owner
+        // of the nickname and must never be handed to another verified player.
+        return backendUuid.version() == OFFLINE_UUID_VERSION
                 && (storedPremiumUuid == null || storedPremiumUuid.equals(backendUuid));
     }
 

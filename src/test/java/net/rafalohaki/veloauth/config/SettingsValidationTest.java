@@ -2,6 +2,7 @@ package net.rafalohaki.veloauth.config;
 
 import net.rafalohaki.veloauth.command.ValidationUtils;
 import net.rafalohaki.veloauth.i18n.Messages;
+import net.rafalohaki.veloauth.testsupport.PrivateMembers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -53,110 +54,32 @@ class SettingsValidationTest {
         settings = new Settings(tempDir);
     }
 
-    @Test
-    void shouldRejectConfigWithAllResolversDisabled() {
-        // Given: Config with all resolvers disabled
-        String invalidConfig = """
-                premium:
-                  check-enabled: true
-                  resolver:
-                    mojang-enabled: false
-                    ashcon-enabled: false
-                    wpme-enabled: false
-                    request-timeout-ms: 2000
-                    hit-ttl-minutes: 10
-                    miss-ttl-minutes: 3
-                """;
-
-        Path configFile = tempDir.resolve("config.yml");
-
-        // When: Loading config with all resolvers disabled
-        writeConfigFile(configFile, invalidConfig);
-
-        // Then: Should reject gracefully (validation exceptions are caught and surfaced via return false
-        // so /vauth reload and startup paths don't crash on operator typos)
-        assertFalse(settings.load(), "Should reject config with all resolvers disabled");
-    }
-
-    @ParameterizedTest(name = "shouldAcceptConfigWith mojang={0}, ashcon={1}, wpme={2}")
+    /** load() reports a bad value by returning false, so a typo never crashes startup or /vauth reload. */
+    @ParameterizedTest(name = "{0}")
     @CsvSource({
-        "true,  false, false",  // Mojang only
-        "false, true,  false",  // Ashcon only
-        "false, false, true",   // WPME only
-        "true,  true,  true"    // All enabled
+        "Mojang only,            true,  false, false, 2000, 10, true",
+        "Ashcon only,            false, true,  false, 2000, 10, true",
+        "WPME only,              false, false, true,  2000, 10, true",
+        "all resolvers,          true,  true,  true,  2000, 10, true",
+        "all resolvers disabled, false, false, false, 2000, 10, false",
+        "negative timeout,       true,  true,  false, -100, 10, false",
+        "negative TTL,           true,  true,  false, 2000, -5, false"
     })
-    void shouldAcceptConfigWithAtLeastOneResolverEnabled(boolean mojang, boolean ashcon, boolean wpme) {
-        // Given: Config with at least one resolver enabled
-        String validConfig = String.format("""
+    void load_validatesPremiumResolverSettings(
+            String name, boolean mojang, boolean ashcon, boolean wpme, int timeoutMs, int ttlMinutes, boolean valid) {
+        writeConfigFile(tempDir.resolve("config.yml"), String.format("""
                 premium:
                   check-enabled: true
                   resolver:
                     mojang-enabled: %s
                     ashcon-enabled: %s
                     wpme-enabled: %s
-                    request-timeout-ms: 2000
-                    hit-ttl-minutes: 10
+                    request-timeout-ms: %d
+                    hit-ttl-minutes: %d
                     miss-ttl-minutes: 3
-                """, mojang, ashcon, wpme);
+                """, mojang, ashcon, wpme, timeoutMs, ttlMinutes));
 
-        Path configFile = tempDir.resolve("config.yml");
-
-        // When: Loading config
-        writeConfigFile(configFile, validConfig);
-
-        // Then: Should load successfully
-        assertDoesNotThrow(
-            () -> settings.load(),
-            "Should accept config with at least one resolver enabled"
-        );
-    }
-
-    @Test
-    void shouldRejectConfigWithNegativeTimeout() {
-        // Given: Config with negative timeout
-        String invalidConfig = """
-                premium:
-                  check-enabled: true
-                  resolver:
-                    mojang-enabled: true
-                    ashcon-enabled: true
-                    wpme-enabled: false
-                    request-timeout-ms: -100
-                    hit-ttl-minutes: 10
-                    miss-ttl-minutes: 3
-                """;
-
-        Path configFile = tempDir.resolve("config.yml");
-
-        // When: Loading config with invalid timeout
-        writeConfigFile(configFile, invalidConfig);
-
-        // Then: validation errors are caught inside load() and surfaced via return false
-        assertFalse(settings.load(), "Should reject config with negative timeout");
-    }
-
-    @Test
-    void shouldRejectConfigWithNegativeTTL() {
-        // Given: Config with negative TTL
-        String invalidConfig = """
-                premium:
-                  check-enabled: true
-                  resolver:
-                    mojang-enabled: true
-                    ashcon-enabled: true
-                    wpme-enabled: false
-                    request-timeout-ms: 2000
-                    hit-ttl-minutes: -5
-                    miss-ttl-minutes: 3
-                """;
-
-        Path configFile = tempDir.resolve("config.yml");
-
-        // When: Loading config with invalid TTL
-        writeConfigFile(configFile, invalidConfig);
-
-        // Then: validation errors are caught inside load() and surfaced via return false
-        assertFalse(settings.load(), "Should reject config with negative TTL");
+        assertEquals(valid, settings.load(), name);
     }
 
     @Test
@@ -923,7 +846,7 @@ class SettingsValidationTest {
         String config = """
                 database:
                   storage-type: POSTGRESQL
-                  connection-url: "postgresql://user:pass@db.example.com:5432/veloauth?sslmode=disable"
+                  connection-url: 'postgresql://user:pass@db.example.com:5432/veloauth?sslmode=disable'
                   connection-parameters: "?prepareThreshold=0"
                 """;
 
@@ -950,7 +873,7 @@ class SettingsValidationTest {
         String config = """
                 database:
                   storage-type: POSTGRESQL
-                  connection-url: "postgresql://user:p@ss:word@db.example.com:5432/veloauth"
+                  connection-url: 'postgresql://user:p@ss:word@db.example.com:5432/veloauth'
                 """;
 
         Path configFile = tempDir.resolve("config.yml");
@@ -969,7 +892,7 @@ class SettingsValidationTest {
         String config = """
                 database:
                   storage-type: POSTGRESQL
-                  connection-url: "postgresql://user:p+ss@db.example.com:5432/veloauth"
+                  connection-url: 'postgresql://user:p+ss@db.example.com:5432/veloauth'
                 """;
 
         Path configFile = tempDir.resolve("config.yml");
@@ -985,7 +908,7 @@ class SettingsValidationTest {
         String config = """
                 database:
                   storage-type: POSTGRESQL
-                  connection-url: "postgresql://user:p%2Bss@db.example.com:5432/veloauth"
+                  connection-url: 'postgresql://user:p%2Bss@db.example.com:5432/veloauth'
                 """;
 
         Path configFile = tempDir.resolve("config.yml");
@@ -1003,7 +926,7 @@ class SettingsValidationTest {
         String config = """
                 database:
                   storage-type: POSTGRESQL
-                  connection-url: "postgresql://user:pa%ss@db.example.com:5432/veloauth"
+                  connection-url: 'postgresql://user:pa%ss@db.example.com:5432/veloauth'
                 """;
 
         Path configFile = tempDir.resolve("config.yml");
@@ -1020,7 +943,7 @@ class SettingsValidationTest {
         String config = """
                 database:
                   storage-type: POSTGRESQL
-                  connection-url: "postgresql://solo@db.example.com:5432/veloauth"
+                  connection-url: 'postgresql://solo@db.example.com:5432/veloauth'
                 """;
 
         Path configFile = tempDir.resolve("config.yml");
@@ -1037,7 +960,7 @@ class SettingsValidationTest {
         String config = """
                 database:
                   storage-type: POSTGRESQL
-                  connection-url: "postgresql://user:pass@[::1]:5432/veloauth"
+                  connection-url: 'postgresql://user:pass@[::1]:5432/veloauth'
                 """;
 
         Path configFile = tempDir.resolve("config.yml");
@@ -1048,6 +971,135 @@ class SettingsValidationTest {
         assertEquals("::1", settings.getDatabaseHostname(),
                 "IPv6 literal inside brackets should be the hostname (brackets stripped)");
         assertEquals(5432, settings.getDatabasePort(), "Port should be parsed from after the bracketed host");
+    }
+
+    @Test
+    void connectionUrlWithoutCredentialsShouldKeepSeparateSettingsAfterAnUpgrade() {
+        // Older releases take only the database type from such a URL. Following its address now
+        // would move a working proxy to another database.
+        String config = """
+                database:
+                  storage-type: H2
+                  hostname: db.internal
+                  port: 6543
+                  database: production
+                  user: separate-user
+                  password: separate-secret
+                  connection-url: 'postgresql://db.example.com:5433/accounts'
+                """;
+
+        writeConfigFile(tempDir.resolve("config.yml"), config);
+
+        assertTrue(settings.load(), "Should load connection-url without credentials");
+        assertEquals("POSTGRESQL", settings.getDatabaseStorageType());
+        assertEquals("db.internal", settings.getDatabaseHostname());
+        assertEquals(6543, settings.getDatabasePort());
+        assertEquals("production", settings.getDatabaseName());
+        assertEquals("separate-user", settings.getDatabaseUser());
+        assertEquals("separate-secret", settings.getDatabasePassword());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "postgresql://user:pass@db.example.com/veloauth, 3306, 5432",
+            "postgresql://user:pass@db.example.com/veloauth, 6543, 6543",
+            "postgresql://user:pass@db.example.com:3306/veloauth, 5432, 3306",
+            "mysql://user:pass@db.example.com/veloauth, 3306, 3306",
+            "mariadb://user:pass@db.example.com/veloauth, 3307, 3307"
+    })
+    void connectionUrlWithoutPortShouldUseTheDatabaseDefaultPort(
+            String url, int configuredPort, int expectedPort) {
+        String config = """
+                database:
+                  port: %d
+                  connection-url: "%s"
+                """.formatted(configuredPort, url);
+
+        writeConfigFile(tempDir.resolve("config.yml"), config);
+
+        assertTrue(settings.load(), "Should load connection-url without a port");
+        assertEquals(expectedPort, settings.getDatabasePort());
+    }
+
+    @Test
+    void connectionUrlWithoutHostShouldKeepSeparateHostname() {
+        String config = """
+                database:
+                  hostname: db.internal
+                  connection-url: 'mysql://user:pass@/accounts'
+                """;
+
+        writeConfigFile(tempDir.resolve("config.yml"), config);
+
+        assertTrue(settings.load(), "Should load connection-url without a host");
+        assertEquals("db.internal", settings.getDatabaseHostname());
+        assertEquals("accounts", settings.getDatabaseName());
+    }
+
+    @Test
+    void unsupportedConnectionUrlShouldKeepSeparateSettings() {
+        String config = """
+                database:
+                  storage-type: MYSQL
+                  hostname: db.internal
+                  connection-url: 'jdbc:mysql://other.example.com:3306/veloauth'
+                """;
+
+        writeConfigFile(tempDir.resolve("config.yml"), config);
+
+        assertTrue(settings.load(), "An unsupported URL prefix must not stop the proxy");
+        assertEquals("MYSQL", settings.getDatabaseStorageType());
+        assertEquals("db.internal", settings.getDatabaseHostname());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"123456", "0123456", "007", "1_000", "1e5", "0x1F", "12:30:45", "1.50", "+5", "yes", "true", "2026-12-30"})
+    void unquotedDatabasePasswordShouldBeReadExactlyAsWritten(String password) {
+        writeConfigFile(tempDir.resolve("config.yml"), "database:\n  password: " + password + "\n");
+
+        assertTrue(settings.load(), "Should load an unquoted password");
+        assertEquals(password, settings.getDatabasePassword());
+    }
+
+    @Test
+    void unquotedTextSettingsShouldIgnoreCommentsAndOtherSections() {
+        String config = """
+                # password: 111
+                language: no
+                other:
+                  password: 0222
+                database:
+                  # password: 333
+                  user: 007   # login
+                  "password":   0123#45_6
+                  database: 0100
+                  postgresql:
+                    password: 0444
+                    ssl-password: 0x1F # key
+                  connection-pool-size: 010
+                auth-server:
+                  server-name: 01
+                """;
+        writeConfigFile(tempDir.resolve("config.yml"), config);
+
+        assertTrue(settings.load());
+        assertEquals("no", settings.getLanguage());
+        assertEquals("007", settings.getDatabaseUser());
+        assertEquals("0123#45_6", settings.getDatabasePassword());
+        assertEquals("64", settings.getDatabaseName(),
+                "The name selects the local database file, so upgrades must keep reading it as before");
+        assertEquals("0x1F", settings.getPostgreSQLSettings().getSslPassword());
+        assertEquals("01", settings.getAuthServerName());
+        assertEquals(8, settings.getDatabaseConnectionPoolSize(), "Number settings keep YAML semantics");
+    }
+
+    @Test
+    void inlineSectionShouldKeepYamlValue() {
+        writeConfigFile(tempDir.resolve("config.yml"), "database: {password: 0123456, user: \"007\"}\n");
+
+        assertTrue(settings.load(), "Inline sections cannot be read line by line and must still load");
+        assertEquals("007", settings.getDatabaseUser());
+        assertEquals("42798", settings.getDatabasePassword());
     }
 
     @Test
@@ -1645,9 +1697,7 @@ class SettingsValidationTest {
 
     private static Object publicationReference(Settings source) {
         try {
-            Field field = Settings.class.getDeclaredField("publication");
-            field.setAccessible(true);
-            return field.get(source);
+            return PrivateMembers.read(Settings.class, source, "publication");
         } catch (ReflectiveOperationException e) {
             throw new AssertionError("Could not inspect Settings publication", e);
         }
@@ -1722,5 +1772,24 @@ class SettingsValidationTest {
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to write test config file", e);
         }
+    }
+
+    @Test
+    void databaseMaxLifetime_negativeFromOlderConfigAndLargeLongAccepted() {
+        Path configFile = tempDir.resolve("config.yml");
+        writeConfigFile(configFile, """
+                database:
+                  max-lifetime-millis: -1
+                """);
+        assertTrue(settings.load(), "A negative value accepted by older releases must not stop the proxy after an update");
+
+        writeConfigFile(configFile, """
+                database:
+                  max-lifetime-millis: 3000000000
+                """);
+        // Database settings apply after a restart, so load them into a fresh instance.
+        Settings restarted = new Settings(tempDir);
+        assertTrue(restarted.load(), "database.max-lifetime-millis above Integer.MAX_VALUE must load cleanly");
+        assertEquals(3_000_000_000L, restarted.getDatabaseMaxLifetimeMillis());
     }
 }

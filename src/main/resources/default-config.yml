@@ -41,6 +41,7 @@ database:
   max-lifetime-millis: 1800000
   # Optional: Full database connection URL
   # If set, will be used instead of individual parameters
+  # The URL must contain user:pass@. Without it only the database type is taken from the URL.
   # Examples:
   #   postgresql://user:pass@host:5432/database
   #   mysql://user:pass@host:3306/database
@@ -74,7 +75,8 @@ cache:
   max-size: 10000
   # Cleanup scheduler interval in minutes
   cleanup-interval-minutes: 5
-  # Session inactivity timeout in minutes
+  # Session inactivity timeout in minutes. Being connected to a game server counts as activity,
+  # so AFK players are not logged out; disconnecting always ends the session.
   session-timeout-minutes: 60
   # Premium status cache TTL in hours
   premium-ttl-hours: 24

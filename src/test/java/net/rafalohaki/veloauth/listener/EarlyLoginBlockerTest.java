@@ -6,6 +6,7 @@ import com.velocitypowered.api.proxy.InboundConnection;
 import com.velocitypowered.api.proxy.ProxyServer;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import net.rafalohaki.veloauth.VeloAuth;
+import net.rafalohaki.veloauth.testsupport.PrivateMembers;
 import org.bstats.velocity.Metrics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -16,7 +17,6 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.slf4j.Logger;
 
-import java.lang.reflect.Field;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
@@ -148,23 +148,16 @@ class EarlyLoginBlockerTest {
         return connection;
     }
 
-    @SuppressWarnings("unchecked")
     private CompletableFuture<Void> getInitializationFuture() throws Exception {
-        Field futureField = VeloAuth.class.getDeclaredField("initializationFuture");
-        futureField.setAccessible(true);
-        return (CompletableFuture<Void>) futureField.get(plugin);
+        return PrivateMembers.read(VeloAuth.class, plugin, "initializationFuture");
     }
 
     private void setAuthListener(AuthListener authListener) throws Exception {
-        Field listenerField = VeloAuth.class.getDeclaredField("authListener");
-        listenerField.setAccessible(true);
-        listenerField.set(plugin, authListener);
+        PrivateMembers.write(VeloAuth.class, plugin, "authListener", authListener);
     }
 
     private void setPluginInitialized(boolean value) throws Exception {
-        Field initializedField = VeloAuth.class.getDeclaredField("initialized");
-        initializedField.setAccessible(true);
-        initializedField.set(plugin, value);
+        PrivateMembers.write(VeloAuth.class, plugin, "initialized", value);
     }
 
 }

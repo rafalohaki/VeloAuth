@@ -10,6 +10,7 @@ import net.rafalohaki.veloauth.cache.AuthCache;
 import net.rafalohaki.veloauth.command.CommandHandler;
 import net.rafalohaki.veloauth.config.Settings;
 import net.rafalohaki.veloauth.connection.AuthTimeoutScheduler;
+import net.rafalohaki.veloauth.connection.SessionKeepAlive;
 import net.rafalohaki.veloauth.connection.ConnectionManager;
 import net.rafalohaki.veloauth.database.DatabaseConfig;
 import net.rafalohaki.veloauth.database.DatabaseManager;
@@ -268,6 +269,7 @@ final class VeloAuthStartup {
                 plugin, plugin.authCache, plugin.settings, plugin.messages, plugin.authServerProvider);
         plugin.authTimeoutScheduler = new AuthTimeoutScheduler(
                 plugin, plugin.settings, plugin.messages, plugin.authCache, plugin.connectionManager);
+        plugin.sessionKeepAlive = new SessionKeepAlive(plugin, plugin.authCache, plugin.connectionManager);
 
         plugin.logger.debug("✅ Connection manager initialized in {} ms (auth timeout: {}s)",
                 System.currentTimeMillis() - startTime,
@@ -348,7 +350,7 @@ final class VeloAuthStartup {
                         .user(plugin.settings.getDatabaseUser())
                         .password(plugin.settings.getDatabasePassword())
                         .connectionPoolSize(plugin.settings.getDatabaseConnectionPoolSize())
-                        .maxLifetime((int) plugin.settings.getDatabaseMaxLifetimeMillis())
+                        .maxLifetime(plugin.settings.getDatabaseMaxLifetimeMillis())
                         .connectionParameters(plugin.settings.getDatabaseConnectionParameters())
                         .postgreSQLSettings(plugin.settings.getPostgreSQLSettings())
                         .debugEnabled(plugin.settings.isDebugEnabled())

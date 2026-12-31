@@ -117,7 +117,7 @@ final class LogReader {
                     remaining -= skipped;
                 }
             }
-            return in.readAllBytes();
+            return in.readNBytes(maxBytes);
         }
     }
 

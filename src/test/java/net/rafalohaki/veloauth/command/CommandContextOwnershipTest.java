@@ -15,6 +15,7 @@ import net.rafalohaki.veloauth.database.DatabaseManager;
 import net.rafalohaki.veloauth.i18n.Messages;
 import net.rafalohaki.veloauth.lifecycle.ConnectionLifecycleRegistry;
 import net.rafalohaki.veloauth.model.RegisteredPlayer;
+import net.rafalohaki.veloauth.testsupport.PrivateMembers;
 import org.bstats.velocity.Metrics;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -27,7 +28,6 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.slf4j.Logger;
 
-import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -86,7 +86,7 @@ class CommandContextOwnershipTest {
         TestValidationSettings settings = new TestValidationSettings(dataDirectory, 6, 32);
         authCache = mock(AuthCache.class);
         databaseManager = mock(DatabaseManager.class);
-        when(databaseManager.findPlayerByNickname(anyString()))
+        when(databaseManager.findPlayerForAuthentication(anyString()))
                 .thenReturn(CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
         pendingTotpStore = new PendingTotpStore(
                 Duration.ofSeconds(300), mock(AuditLogService.class));
@@ -107,7 +107,7 @@ class CommandContextOwnershipTest {
         UUID connectionUuid = UUID.randomUUID();
         activate(connectionUuid, "SharedName", true);
         RegisteredPlayer ownerRow = passwordRow("SharedName", offlineUuid("SharedName"));
-        when(databaseManager.findPlayerByNickname("SharedName")).thenReturn(
+        when(databaseManager.findPlayerForAuthentication("SharedName")).thenReturn(
                 CompletableFuture.completedFuture(DatabaseManager.DbResult.success(ownerRow)));
         when(authCache.isPlayerAuthorized(connectionUuid, TEST_IP)).thenReturn(true);
         when(authCache.hasActiveSession(connectionUuid, "SharedName", TEST_IP)).thenReturn(true);
@@ -127,7 +127,7 @@ class CommandContextOwnershipTest {
         UUID connectionUuid = UUID.randomUUID();
         activate(connectionUuid, "SharedName", true);
         RegisteredPlayer ownerRow = passwordRow("SharedName", offlineUuid("SharedName"));
-        when(databaseManager.findPlayerByNickname("SharedName")).thenReturn(
+        when(databaseManager.findPlayerForAuthentication("SharedName")).thenReturn(
                 CompletableFuture.completedFuture(DatabaseManager.DbResult.success(ownerRow)));
         when(authCache.isPlayerAuthorized(connectionUuid, TEST_IP)).thenReturn(true);
         when(authCache.hasActiveSession(connectionUuid, "SharedName", TEST_IP)).thenReturn(true);
@@ -151,7 +151,7 @@ class CommandContextOwnershipTest {
         assertNotEquals(rowUuid, connectionUuid);
         activate(connectionUuid, "caseowner", false);
         RegisteredPlayer ownerRow = passwordRow("CaseOwner", rowUuid);
-        when(databaseManager.findPlayerByNickname("caseowner")).thenReturn(
+        when(databaseManager.findPlayerForAuthentication("caseowner")).thenReturn(
                 CompletableFuture.completedFuture(DatabaseManager.DbResult.success(ownerRow)));
         ConnectionLifecycleRegistry.Operation operation = context.captureConnectionOperation(player);
         assertNotNull(operation);
@@ -169,7 +169,7 @@ class CommandContextOwnershipTest {
         activate(connectionUuid, "PremiumOwner", true);
         RegisteredPlayer premiumRow = passwordRow("PremiumOwner", UUID.randomUUID());
         premiumRow.setPremiumUuid(connectionUuid.toString());
-        when(databaseManager.findPlayerByNickname("PremiumOwner")).thenReturn(
+        when(databaseManager.findPlayerForAuthentication("PremiumOwner")).thenReturn(
                 CompletableFuture.completedFuture(DatabaseManager.DbResult.success(premiumRow)));
         ConnectionLifecycleRegistry.Operation operation = context.captureConnectionOperation(player);
         assertNotNull(operation);
@@ -187,7 +187,7 @@ class CommandContextOwnershipTest {
         activate(connectionUuid, "MigratedOwner", true);
         RegisteredPlayer migratedRow = passwordRow("MigratedOwner", UUID.randomUUID());
         migratedRow.setPreserveUuid(true);
-        when(databaseManager.findPlayerByNickname("MigratedOwner")).thenReturn(
+        when(databaseManager.findPlayerForAuthentication("MigratedOwner")).thenReturn(
                 CompletableFuture.completedFuture(DatabaseManager.DbResult.success(migratedRow)));
         ConnectionLifecycleRegistry.Operation operation = context.captureConnectionOperation(player);
         assertNotNull(operation);
@@ -237,9 +237,7 @@ class CommandContextOwnershipTest {
 
     private void setPluginField(String fieldName, Object value) {
         try {
-            Field field = VeloAuth.class.getDeclaredField(fieldName);
-            field.setAccessible(true); // NOPMD - test injects doubles into private plugin fields
-            field.set(plugin, value);
+            PrivateMembers.write(VeloAuth.class, plugin, fieldName, value);
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("Cannot set plugin field " + fieldName, e);
         }

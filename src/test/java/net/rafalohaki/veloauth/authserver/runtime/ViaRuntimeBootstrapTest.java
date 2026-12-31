@@ -1,5 +1,6 @@
 package net.rafalohaki.veloauth.authserver.runtime;
 
+import net.rafalohaki.veloauth.testsupport.PrivateMembers;
 import io.netty.channel.Channel;
 import io.netty.util.concurrent.Future;
 import org.junit.jupiter.api.Test;
@@ -56,13 +57,12 @@ class ViaRuntimeBootstrapTest {
             Logger logger, Future<?> result) throws Exception {
         Method handler;
         try {
-            handler = ViaRuntimeBootstrap.class.getDeclaredMethod(
+            handler = PrivateMembers.method(ViaRuntimeBootstrap.class,
                     "handleForwardingRequestCompletion",
                     Channel.class, int.class, Runnable.class, Logger.class, Future.class);
         } catch (NoSuchMethodException e) {
             throw new AssertionError("Via forwarding completion must be observable", e);
         }
-        handler.setAccessible(true);
         assertDoesNotThrow(() -> {
             try {
                 handler.invoke(null, channel, transactionId, continuation, logger, result);

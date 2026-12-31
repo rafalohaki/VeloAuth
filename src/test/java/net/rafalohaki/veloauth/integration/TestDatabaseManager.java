@@ -57,6 +57,11 @@ class TestDatabaseManager extends DatabaseManager {
     }
 
     @Override
+    public CompletableFuture<DatabaseManager.DbResult<RegisteredPlayer>> findPlayerForAuthentication(String nickname) {
+        return findPlayerByNickname(nickname);
+    }
+
+    @Override
     public CompletableFuture<DatabaseManager.DbResult<Boolean>> isPremium(String username) {
         if (username == null || username.isEmpty()) {
             return CompletableFuture.completedFuture(DatabaseManager.DbResult.success(false));

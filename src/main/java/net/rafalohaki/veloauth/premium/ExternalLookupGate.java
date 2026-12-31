@@ -93,6 +93,10 @@ final class ExternalLookupGate {
                     "[PremiumResolver] External lookup failed for {}: {}", username, e.getMessage());
             return failed;
         } finally {
+            if (!leaderFuture.isDone()) {
+                leaderFuture.complete(PremiumResolution.unknown(
+                        RESOLVER_SERVICE, "external lookup failed"));
+            }
             externalLookupPermits.release();
             inFlight.remove(cacheKey, leaderFuture);
         }

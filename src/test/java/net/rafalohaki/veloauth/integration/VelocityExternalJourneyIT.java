@@ -38,7 +38,7 @@ class VelocityExternalJourneyIT extends ProxyClientITSupport {
     }
 
     @Test
-    @SuppressWarnings("PMD.UnitTestShouldIncludeAssert") // Phase helpers own the journey assertions.
+    @SuppressWarnings({"PMD.UnitTestShouldIncludeAssert", "PMD.ControlFlowInTest"}) // Phase helpers own the journey assertions and CLI phase dispatch.
     void crackedPlayerCompletesRegisterLogoutLoginAndSessionReconnectJourney() throws Exception {
         ProxyClientTestSupport.OptInServer server = ProxyClientTestSupport.requireOptInServer(
                 "veloauth.external.host", "veloauth.external.port",

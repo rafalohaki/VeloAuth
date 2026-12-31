@@ -9,6 +9,7 @@ import java.net.InetAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -109,5 +110,65 @@ class DatabaseConfigTest {
             throws InterruptedException, SQLException {
         start.await();
         return dao.insertPlayerIfAbsent(player);
+    }
+
+    @Test
+    void jdbcUrlBuilder_normalizesLeadingAmpersandConnectionParameters() {
+        String mysqlUrl = JdbcUrlBuilder.build(
+                DatabaseType.MYSQL, "db.example", 3306, "veloauth",
+                " &useSSL=true&serverTimezone=UTC ", null);
+        assertEquals("jdbc:mysql://db.example:3306/veloauth?useSSL=true&serverTimezone=UTC", mysqlUrl);
+
+        String pgUrl = JdbcUrlBuilder.build(
+                DatabaseType.POSTGRESQL, "db.example", 5432, "veloauth",
+                "&applicationName=VeloAuth", null);
+        assertEquals(
+                "jdbc:postgresql://db.example:5432/veloauth?applicationName=VeloAuth&ssl=true&sslmode=require&prepareThreshold=0",
+                pgUrl);
+    }
+
+    @Test
+    void jdbcUrlBuilder_bracketsIpv6HostAndLeavesOtherHostsUnchanged() {
+        assertTrue(JdbcUrlBuilder.build(DatabaseType.MYSQL, "::1", 3306, "veloauth", "", null)
+                .startsWith("jdbc:mysql://[::1]:3306/veloauth?"));
+        assertTrue(JdbcUrlBuilder.build(DatabaseType.POSTGRESQL, "[fd00::5]", 5432, "veloauth", "", null)
+                .startsWith("jdbc:postgresql://[fd00::5]:5432/veloauth?"));
+        assertTrue(JdbcUrlBuilder.build(DatabaseType.POSTGRESQL, "10.0.0.5", 5432, "veloauth", "", null)
+                .startsWith("jdbc:postgresql://10.0.0.5:5432/veloauth?"));
+        assertTrue(JdbcUrlBuilder.build(
+                        DatabaseType.MYSQL, "db1:3306,db2", 3306, "veloauth", "", null)
+                .startsWith("jdbc:mysql://db1:3306,db2:3306/veloauth?"),
+                "A driver host list must keep working after an upgrade");
+    }
+
+    @Test
+    void databaseSettings_doNotDependOnTheSystemLanguage() {
+        Locale original = Locale.getDefault();
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+            assertEquals(DatabaseType.SQLITE, DatabaseType.fromName("sqlite"));
+            Locale.setDefault(Locale.forLanguageTag("ar-EG-u-nu-arab"));
+            assertTrue(JdbcUrlBuilder.build(DatabaseType.MYSQL, "db", 3306, "veloauth", "", null)
+                    .startsWith("jdbc:mysql://db:3306/veloauth?"));
+        } finally {
+            Locale.setDefault(original);
+        }
+    }
+
+    @Test
+    void hikariConfigParams_preservesLongMaxLifetimeAboveIntMaxValue() {
+        long thirtyDaysMs = 30L * 24 * 60 * 60 * 1000;
+        HikariConfigParams params = HikariConfigParams.builder()
+                .storageType("MYSQL")
+                .hostname("localhost")
+                .port(3306)
+                .database("veloauth")
+                .user("user")
+                .password("pass")
+                .connectionPoolSize(5)
+                .maxLifetime(thirtyDaysMs)
+                .build();
+
+        assertEquals(thirtyDaysMs, params.maxLifetime());
     }
 }

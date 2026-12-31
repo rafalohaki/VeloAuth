@@ -189,6 +189,7 @@ class JdbcAuthDaoRegistrationTransactionTest {
 
         assertEquals(DatabaseManager.RegistrationResult.COMMIT_UNKNOWN, result);
         verify(controlled.connection()).rollback();
+        verify(controlled.connection()).setAutoCommit(true);
         assertEquals(DatabaseManager.RegistrationTimeoutDisposition.COMMIT_UNKNOWN,
                 permit.onTimeout());
     }

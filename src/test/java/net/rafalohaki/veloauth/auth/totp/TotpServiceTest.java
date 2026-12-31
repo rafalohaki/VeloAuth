@@ -6,7 +6,11 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import java.nio.charset.StandardCharsets;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TotpServiceTest {
 
@@ -177,5 +181,26 @@ class TotpServiceTest {
         assertEquals(TotpService.NO_WINDOW_MATCH, svc.matchedWindow(secret, "abcdef"));
         assertEquals(TotpService.NO_WINDOW_MATCH, svc.matchedWindow(null, "123456"));
         assertEquals(TotpService.NO_WINDOW_MATCH, svc.matchedWindow("", "123456"));
+    }
+
+    @Test
+    void matchedWindow_rejectsSignedAndNonAsciiDigitCodes() {
+        TotpService svc = new TotpService(1);
+        String secret = "JBSWY3DPEHPK3PXP";
+        byte[] key = Base32.decode(secret);
+        long window = svc.currentWindow();
+        int code = TotpService.generateCode(key, window);
+        String asciiDigits = String.format("%06d", code);
+
+        StringBuilder arabicIndic = new StringBuilder(6);
+        for (int i = 0; i < asciiDigits.length(); i++) {
+            arabicIndic.append((char) ('\u0660' + (asciiDigits.charAt(i) - '0')));
+        }
+        assertEquals(TotpService.NO_WINDOW_MATCH, svc.matchedWindow(secret, arabicIndic.toString()),
+                "Non-ASCII Unicode digits must be rejected");
+        assertEquals(TotpService.NO_WINDOW_MATCH, svc.matchedWindow(secret, "+12345"),
+                "Signed numbers must be rejected");
+        assertEquals(TotpService.NO_WINDOW_MATCH, svc.matchedWindow(secret, "-12345"),
+                "Negative numbers must be rejected");
     }
 }

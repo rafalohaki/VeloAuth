@@ -79,9 +79,4 @@ public final class TotpReplayGuard {
     void clear() {
         lastConsumedWindow.invalidateAll();
     }
-
-    /** Test seam: returns the last consumed window for a player, or {@code null}. */
-    Long lastConsumed(UUID playerUuid) {
-        return lastConsumedWindow.getIfPresent(playerUuid);
-    }
 }

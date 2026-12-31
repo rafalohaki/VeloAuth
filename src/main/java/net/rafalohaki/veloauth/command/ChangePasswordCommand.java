@@ -1,5 +1,7 @@
 package net.rafalohaki.veloauth.command;
 
+import net.rafalohaki.veloauth.util.PlayerMessages;
+
 import at.favre.lib.crypto.bcrypt.BCrypt;
 import com.velocitypowered.api.proxy.Player;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -7,6 +9,7 @@ import net.rafalohaki.veloauth.audit.AuditEventType;
 import net.rafalohaki.veloauth.audit.AuditLogService;
 import net.rafalohaki.veloauth.config.Settings;
 import net.rafalohaki.veloauth.lifecycle.ConnectionLifecycleRegistry;
+import net.rafalohaki.veloauth.model.CachedAuthUser;
 import net.rafalohaki.veloauth.util.SecurityUtils;
 import org.slf4j.Marker;
 import org.slf4j.MarkerFactory;
@@ -38,7 +41,7 @@ class ChangePasswordCommand extends AbstractPasswordCommand {
             return true;
         }
         if (invocation.source() instanceof Player player) {
-            player.sendMessage(ctx.playerComponent(player, "auth.must_login", NamedTextColor.RED));
+            PlayerMessages.sendIfNotEmpty(player, ctx.playerComponent(player, "auth.must_login", NamedTextColor.RED));
         }
         return false;
     }
@@ -63,6 +66,11 @@ class ChangePasswordCommand extends AbstractPasswordCommand {
         }
 
         try {
+            java.net.InetAddress playerAddress =
+                    net.rafalohaki.veloauth.util.PlayerAddressUtils.getPlayerAddress(player);
+            if (ctx.rejectRateLimited(player, playerAddress, operation)) {
+                return;
+            }
             AuthenticationContext authCtx = preparePasswordChange(player, operation);
             if (authCtx == null) {
                 return;
@@ -72,11 +80,14 @@ class ChangePasswordCommand extends AbstractPasswordCommand {
                 return;
             }
 
+            // Captured first: the password update itself drops the cached authorization.
+            CachedAuthUser authorization =
+                    ctx.authCache().findAuthorizedPlayer(operation.playerId()).orElse(null);
             if (!updatePassword(authCtx, newPassword, passwordSettings)) {
                 return;
             }
 
-            finalizePasswordChange(authCtx);
+            finalizePasswordChange(authCtx, authorization);
         } finally {
             ctx.releaseCommandLock(operation.playerId(), operation);
         }
@@ -91,7 +102,7 @@ class ChangePasswordCommand extends AbstractPasswordCommand {
         }
         if (authCtx.registeredPlayer() == null) {
             ctx.runIfConnectionCurrent(operation,
-                    () -> authCtx.player().sendMessage(ctx.playerComponent(
+                    () -> PlayerMessages.sendIfNotEmpty(authCtx.player(), ctx.playerComponent(
                             authCtx.player(), "auth.login.not_registered",
                             NamedTextColor.RED)));
             return null;
@@ -105,26 +116,27 @@ class ChangePasswordCommand extends AbstractPasswordCommand {
             // Premium accounts have no password hash — same guard as LoginCommand,
             // otherwise BCrypt.verify throws IllegalArgumentException on null hash.
             ctx.runIfConnectionCurrent(authCtx.connectionOperation(),
-                    () -> authCtx.player().sendMessage(ctx.playerComponent(
+                    () -> PlayerMessages.sendIfNotEmpty(authCtx.player(), ctx.playerComponent(
                             authCtx.player(), "auth.login.not_registered",
                             NamedTextColor.RED)));
             return false;
         }
         BCrypt.Result result = BCrypt.verifyer().verify(oldPassword.toCharArray(), hash);
-        if (!ctx.isConnectionCurrent(authCtx.connectionOperation())) {
-            return false;
-        }
         if (!result.verified) {
-            ctx.runIfConnectionCurrent(authCtx.connectionOperation(), () -> {
-                authCtx.player().sendMessage(ctx.playerComponent(
-                        authCtx.player(), "auth.changepassword.incorrect_old_password",
-                        NamedTextColor.RED));
-                SecurityUtils.registerFailedLogin(
-                        authCtx.playerAddress(), authCtx.username(), ctx.authCache());
-            });
+            // Account the guess before checking connection currency so disconnecting mid-BCrypt
+            // cannot grant unlimited unthrottled password guesses (matches LoginCommand).
+            SecurityUtils.registerFailedLogin(
+                    authCtx.playerAddress(), authCtx.username(), ctx.authCache());
+            if (authCtx.playerAddress() != null) {
+                ctx.ipRateLimiter().incrementAttempts(authCtx.playerAddress());
+            }
+            ctx.runIfConnectionCurrent(authCtx.connectionOperation(),
+                    () -> PlayerMessages.sendIfNotEmpty(authCtx.player(), ctx.playerComponent(
+                            authCtx.player(), "auth.changepassword.incorrect_old_password",
+                            NamedTextColor.RED)));
             return false;
         }
-        return true;
+        return ctx.isConnectionCurrent(authCtx.connectionOperation());
     }
 
     private boolean updatePassword(
@@ -138,7 +150,7 @@ class ChangePasswordCommand extends AbstractPasswordCommand {
         }
         authCtx.registeredPlayer().setHash(newHashedPassword);
         try {
-            var saveResult = ctx.databaseManager().savePlayer(authCtx.registeredPlayer()).join();
+            var saveResult = ctx.databaseManager().updatePasswordHash(authCtx.registeredPlayer()).join();
             if (ctx.handleDatabaseError(saveResult, authCtx.username(), authCtx.player(),
                     "Password change save failed for", authCtx.connectionOperation())) {
                 return false;
@@ -158,7 +170,8 @@ class ChangePasswordCommand extends AbstractPasswordCommand {
         }
     }
 
-    private void finalizePasswordChange(AuthenticationContext authCtx) {
+    private void finalizePasswordChange(
+            AuthenticationContext authCtx, @javax.annotation.Nullable CachedAuthUser authorization) {
         java.util.UUID playerId = authCtx.connectionOperation().playerId();
         String playerIp = authCtx.playerAddress() == null
                 ? "unknown"
@@ -169,6 +182,7 @@ class ChangePasswordCommand extends AbstractPasswordCommand {
         // retired while the database commit was in flight.
         ctx.authCache().endSession(playerId);
         ctx.authCache().removeAuthorizedPlayer(playerId);
+        restoreOriginAuthorization(authCtx, authorization, playerIp);
         savePasswordChangeAudit(authCtx.username(), playerIp);
 
         // A committed password change revokes duplicate sessions even if its origin disconnected.
@@ -176,7 +190,7 @@ class ChangePasswordCommand extends AbstractPasswordCommand {
         disconnectDuplicateSessions(origin, authCtx.username(), playerIp);
 
         ctx.runIfConnectionCurrent(authCtx.connectionOperation(),
-                () -> authCtx.player().sendMessage(ctx.playerComponent(
+                () -> PlayerMessages.sendIfNotEmpty(authCtx.player(), ctx.playerComponent(
                         authCtx.player(), "auth.changepassword.success",
                         NamedTextColor.GREEN)));
         if (ctx.logger().isInfoEnabled()) {
@@ -192,6 +206,21 @@ class ChangePasswordCommand extends AbstractPasswordCommand {
         if (!premiumResult.isDatabaseError() && Boolean.TRUE.equals(premiumResult.getValue())) {
             ctx.authCache().removePremiumPlayer(authCtx.username());
         }
+    }
+
+    /**
+     * The player who proved the old password stays logged in. Without this the backend connection
+     * loses chat and commands, and {@code /login} works only on the auth server.
+     */
+    private void restoreOriginAuthorization(
+            AuthenticationContext authCtx, @javax.annotation.Nullable CachedAuthUser authorization,
+            String playerIp) {
+        if (authorization == null) {
+            return;
+        }
+        ctx.runIfConnectionCurrent(authCtx.connectionOperation(), () -> ctx.authCache().authorize(
+                authCtx.connectionOperation().playerId(), authorization,
+                authCtx.username(), playerIp));
     }
 
     private void savePasswordChangeAudit(String username, String playerIp) {

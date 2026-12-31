@@ -1,4 +1,4 @@
-package net.rafalohaki.veloauth.authserver;
+package net.rafalohaki.veloauth.util;
 
 import net.rafalohaki.veloauth.BuildConstants;
 import org.slf4j.Logger;
@@ -11,47 +11,115 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.HexFormat;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.jar.JarFile;
 
-/** Shared bounded-runtime I/O primitives with one transport and publication policy. */
-final class RuntimeIo {
+/**
+ * Bounded downloads, verified copies and atomic file publication, shared by every component that
+ * fetches or stores a pinned file (embedded protocol runtime, legacy H2 drivers).
+ */
+public final class BoundedIo {
 
     private static final int BUFFER_BYTES = 16 * 1024;
+    private static final int HTTP_OK = 200;
 
-    private RuntimeIo() {
+    private BoundedIo() {
         // Utility class.
     }
 
-    static HttpRequest request(URI uri, Duration timeout, String accept) {
-        return HttpRequest.newBuilder(uri)
+    /**
+     * Downloads one file with a size limit and a deadline that also covers the response body.
+     *
+     * @param label names the file in error messages, for example {@code "Protocol runtime"}
+     * @throws IOException on any failure, including an interrupted download
+     */
+    public static void download(
+            HttpClient client, URI uri, Duration timeout, Path target, long maximumBytes, String label)
+            throws IOException {
+        HttpRequest request = HttpRequest.newBuilder(uri)
                 .timeout(timeout)
-                .header("Accept", accept)
+                .header("Accept", "application/java-archive, application/octet-stream")
                 .header("User-Agent", "VeloAuth/" + BuildConstants.VERSION)
                 .GET()
                 .build();
+        String exceededMessage = label + " exceeds the maximum allowed size (" + maximumBytes + " bytes)";
+        HttpResponse<InputStream> response = send(client, request, label);
+        try (InputStream body = response.body()) {
+            if (response.statusCode() != HTTP_OK) {
+                throw new IOException(label + " repository returned HTTP " + response.statusCode());
+            }
+            if (response.headers().firstValueAsLong("Content-Length").orElse(-1L) > maximumBytes) {
+                throw new IOException(exceededMessage);
+            }
+            copyBoundedWithTimeout(body, target, maximumBytes, exceededMessage,
+                    timeout, label + " download timed out");
+        }
     }
 
-    static HttpResponse<InputStream> send(
-            HttpClient client, HttpRequest request, String interruptedMessage) throws IOException {
+    private static HttpResponse<InputStream> send(HttpClient client, HttpRequest request, String label)
+            throws IOException {
         try {
             return client.send(request, HttpResponse.BodyHandlers.ofInputStream());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new IllegalStateException(interruptedMessage, e);
+            throw new IOException(label + " download was interrupted", e);
         }
     }
 
-    static byte[] readBounded(InputStream input, int maximumBytes, String exceededMessage) throws IOException {
+    /** Returns the lowercase hexadecimal SHA-256 of a file. */
+    public static String sha256(Path path) throws IOException {
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 is unavailable", impossible);
+        }
+        try (InputStream input = new DigestInputStream(Files.newInputStream(path), digest)) {
+            input.transferTo(OutputStream.nullOutputStream());
+        }
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    /**
+     * Checks that a cached JAR is a regular file within the size limit, matches the pinned SHA-256
+     * and contains every required entry. An unreadable file counts as invalid.
+     */
+    public static boolean isVerifiedJar(
+            Path path, long maximumBytes, String expectedSha256, Set<String> requiredEntries) {
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+            return false;
+        }
+        try {
+            long size = Files.size(path);
+            if (size <= 0L || size > maximumBytes || !expectedSha256.equalsIgnoreCase(sha256(path))) {
+                return false;
+            }
+            try (JarFile jar = new JarFile(path.toFile(), true)) {
+                return requiredEntries.stream().allMatch(entry -> jar.getJarEntry(entry) != null);
+            }
+        } catch (IOException _) {
+            return false;
+        }
+    }
+
+    public static byte[] readBounded(InputStream input, int maximumBytes, String exceededMessage) throws IOException {
         validateMaximum(maximumBytes);
         ByteArrayOutputStream output = new ByteArrayOutputStream(
                 Math.min(maximumBytes, BUFFER_BYTES));
@@ -73,13 +141,11 @@ final class RuntimeIo {
 
     /**
      * Copies with a total deadline. {@code HttpRequest.timeout} only covers response headers,
-     * so a repository that stalls mid-body must not be able to block plugin initialization.
+     * so a repository that stalls mid-body must not be able to block proxy startup.
      */
-    static void copyBoundedWithTimeout(
+    private static void copyBoundedWithTimeout(
             InputStream input, Path target, long maximumBytes, String exceededMessage,
             Duration timeout, String timeoutMessage) throws IOException {
-        Objects.requireNonNull(timeout, "timeout");
-        Objects.requireNonNull(timeoutMessage, "timeoutMessage");
         CompletableFuture<Void> copy = new CompletableFuture<>();
         Thread worker = Thread.ofVirtual()
                 .name("VeloAuth-bounded-copy")
@@ -135,7 +201,7 @@ final class RuntimeIo {
         throw new IOException(failure);
     }
 
-    static void closeSafely(AutoCloseable resource, Logger logger, String description) {
+    public static void closeSafely(AutoCloseable resource, Logger logger, String description) {
         if (resource == null) {
             return;
         }
@@ -147,17 +213,22 @@ final class RuntimeIo {
         }
     }
 
-    static void publishAtomically(Path source, Path target) throws IOException {
-        Files.move(source, target,
-                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+    /** Replaces the target in one step, or with a plain move where the filesystem cannot do that. */
+    public static void publishAtomically(Path source, Path target) throws IOException {
+        try {
+            Files.move(source, target,
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException _) {
+            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+        }
     }
 
-    static void applyOwnerOnlyPermissions(Path path) {
+    public static void applyOwnerOnlyPermissions(Path path) {
         try {
             Files.setPosixFilePermissions(path, Set.of(
-                    java.nio.file.attribute.PosixFilePermission.OWNER_READ,
-                    java.nio.file.attribute.PosixFilePermission.OWNER_WRITE));
-        } catch (IOException | UnsupportedOperationException ignored) {
+                    PosixFilePermission.OWNER_READ,
+                    PosixFilePermission.OWNER_WRITE));
+        } catch (IOException | UnsupportedOperationException _) {
             // Windows and non-POSIX filesystems do not expose POSIX permissions.
         }
     }

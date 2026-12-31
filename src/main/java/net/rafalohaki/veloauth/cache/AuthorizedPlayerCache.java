@@ -8,6 +8,7 @@ import org.slf4j.Logger;
 import java.time.Duration;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 /** Authorized-player cache: UUID to CachedAuthUser, size-bounded, access-TTL, with hit/miss metrics. */
 final class AuthorizedPlayerCache {
@@ -75,6 +76,10 @@ final class AuthorizedPlayerCache {
             logger.debug("Invalidated cached data for player UUID: {} (nickname: {})",
                     playerUuid, removed.getNickname());
         }
+    }
+
+    void removeIf(Predicate<UUID> filter) {
+        players.asMap().keySet().removeIf(filter);
     }
 
     void clear() {
