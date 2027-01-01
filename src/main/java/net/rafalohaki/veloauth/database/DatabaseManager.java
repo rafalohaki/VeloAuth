@@ -9,6 +9,7 @@ import com.j256.ormlite.misc.TransactionManager;
 import com.j256.ormlite.support.ConnectionSource;
 import net.rafalohaki.veloauth.cache.VeloAuthCaches;
 import net.rafalohaki.veloauth.i18n.Messages;
+import net.rafalohaki.veloauth.model.PremiumUuid;
 import net.rafalohaki.veloauth.model.RegisteredPlayer;
 import net.rafalohaki.veloauth.util.VirtualThreadExecutorProvider;
 import org.slf4j.Logger;
@@ -471,6 +472,38 @@ public class DatabaseManager {
         }
         return submitConnectedTask(() -> premiumReconciler.reconcile(
                 normalizedNickname, username, verifiedPremiumUuid));
+    }
+
+    /**
+     * Finds who else uses {@code uuid} as their identity: another AUTH row, or a Mojang-verified
+     * player who has no AUTH row and is known only from PREMIUM_UUIDS.
+     *
+     * <p>An offline connection has proven nothing yet, so it must not receive a UUID that already
+     * leads to somebody else's backend data. An entry with the same nickname describes the same
+     * account and is not reported.
+     *
+     * @return nickname of the other owner, {@code null} when the UUID is free, or a database error
+     */
+    public CompletableFuture<DbResult<String>> findOtherUuidOwner(String nickname, UUID uuid) {
+        String normalizedNickname = normalizeNickname(nickname);
+        if (normalizedNickname == null || uuid == null) {
+            return CompletableFuture.completedFuture(DbResult.databaseError(genericDatabaseErrorMessage()));
+        }
+        return submitConnectedTask(() -> {
+            try {
+                String accountOwner = jdbcAuthDao.findOtherUuidOwner(normalizedNickname, uuid);
+                if (accountOwner != null) {
+                    return DbResult.success(accountOwner);
+                }
+                return DbResult.success(premiumUuidDao.findByUuidStrict(uuid)
+                        .map(PremiumUuid::getNickname)
+                        .filter(owner -> !normalizedNickname.equals(normalizeNickname(owner)))
+                        .orElse(null));
+            } catch (SQLException | RuntimeException e) {
+                logDatabaseOperationFailure("UUID owner lookup", nickname, e);
+                return genericDatabaseErrorResult();
+            }
+        });
     }
 
     /**

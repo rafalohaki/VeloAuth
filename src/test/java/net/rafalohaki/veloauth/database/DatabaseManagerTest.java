@@ -44,6 +44,7 @@ import static org.mockito.ArgumentMatchers.any;
 class DatabaseManagerTest {
 
     private static final long LATCH_TIMEOUT_SECONDS = 5L;
+    private static final String PASSWORD_HASH = "$2a$10$offlinehashvalueofflinehashvalueofflinehashval";
 
     private Messages messages;
     private DatabaseManager manager;
@@ -1018,6 +1019,106 @@ class DatabaseManagerTest {
             try (ResultSet resultSet = statement.executeQuery()) {
                 return resultSet.next() ? resultSet.getString(1) : null;
             }
+        }
+    }
+
+    @Test
+    void findOtherUuidOwner_premiumPlayerWithoutAuthRow_isReported() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        UUID premiumUuid = UUID.randomUUID();
+        insertRawPlayer("Franek2207", PASSWORD_HASH, null, premiumUuid);
+        assertNull(otherOwner("Franek2207", premiumUuid), "The UUID is free before its Mojang owner joins");
+
+        assertFalse(manager.reconcileVerifiedPremiumProfile("toja_Hyperox", premiumUuid).join().isDatabaseError());
+
+        assertEquals("toja_Hyperox", otherOwner("Franek2207", premiumUuid));
+    }
+
+    @Test
+    void findOtherUuidOwner_sameNickname_isTheSameAccount() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        UUID uuid = UUID.randomUUID();
+        insertRawPlayer("SameNick", PASSWORD_HASH, null, uuid);
+        assertEquals(Boolean.TRUE, manager.savePremiumUuid("samenick", uuid).join().getValue());
+
+        assertNull(otherOwner("SAMENICK", uuid));
+    }
+
+    @Test
+    void findOtherUuidOwner_anotherAuthRow_isReportedByBackendAndPremiumUuid() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        UUID backendUuid = UUID.randomUUID();
+        UUID premiumUuid = UUID.randomUUID();
+        insertRawPlayer("RowOwner", PASSWORD_HASH, premiumUuid.toString(), backendUuid);
+
+        assertEquals("rowowner", otherOwner("Intruder", backendUuid));
+        assertEquals("rowowner", otherOwner("Intruder", premiumUuid));
+        assertNull(otherOwner("Intruder", UUID.randomUUID()));
+    }
+
+    @Test
+    void findOtherUuidOwner_renamedLegacyPremiumAccount_protectsUuidOfItsOldNickname() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        UUID premiumUuid = UUID.randomUUID();
+        UUID oldNicknameUuid = UUID.nameUUIDFromBytes(
+                "OfflinePlayer:OldNick".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        insertRawPlayer("OldNick", null, premiumUuid.toString(), oldNicknameUuid);
+        setPreserveUuid("OldNick", true);
+
+        var renamed = manager.reconcileVerifiedPremiumProfile("NewNick", premiumUuid).join();
+
+        assertEquals(oldNicknameUuid, renamed.getValue().backendUuid(),
+                "The renamed player keeps the backend data stored under the old nickname");
+        assertEquals("newnick", otherOwner("OldNick", oldNicknameUuid),
+                "A new offline player with the old nickname must not receive that data");
+    }
+
+    @Test
+    void findOtherUuidOwner_databaseFailure_isReportedAsError() throws Exception {
+        JdbcAuthDao jdbcAuthDao = mock(JdbcAuthDao.class);
+        injectJdbcAuthDao(jdbcAuthDao);
+        when(jdbcAuthDao.findOtherUuidOwner(any(), any())).thenThrow(new SQLException("db down"));
+
+        assertTrue(manager.findOtherUuidOwner("Alice", UUID.randomUUID()).join().isDatabaseError());
+        assertTrue(manager.findOtherUuidOwner("Alice", null).join().isDatabaseError());
+    }
+
+    @Test
+    void cleanExpiredEntries_keepsOnlyOwnersOfUuidsStoredByOtherAccounts() throws Exception {
+        assertTrue(manager.initialize().join(), "Database should initialize");
+        UUID contestedUuid = UUID.randomUUID();
+        UUID ownRowUuid = UUID.randomUUID();
+        UUID unrelatedUuid = UUID.randomUUID();
+        UUID recentUuid = UUID.randomUUID();
+        insertRawPlayer("Franek2207", PASSWORD_HASH, null, contestedUuid);
+        insertRawPlayer("OwnRow", null, ownRowUuid.toString(), ownRowUuid);
+        manager.savePremiumUuid("toja_Hyperox", contestedUuid).join();
+        manager.savePremiumUuid("OwnRow", ownRowUuid).join();
+        manager.savePremiumUuid("Unrelated", unrelatedUuid).join();
+        manager.savePremiumUuid("Recent", recentUuid).join();
+        expirePremiumEntriesExcept(recentUuid);
+
+        assertEquals(2, manager.getPremiumUuidDao().cleanExpiredEntries(60));
+
+        assertEquals("toja_Hyperox", otherOwner("Franek2207", contestedUuid),
+                "An absent premium player must stay protected after the cache TTL");
+        assertTrue(manager.getPremiumUuidDao().findByUuidStrict(ownRowUuid).isEmpty());
+        assertTrue(manager.getPremiumUuidDao().findByUuidStrict(unrelatedUuid).isEmpty());
+        assertTrue(manager.getPremiumUuidDao().findByUuidStrict(recentUuid).isPresent());
+    }
+
+    private String otherOwner(String nickname, UUID uuid) {
+        DatabaseManager.DbResult<String> result = manager.findOtherUuidOwner(nickname, uuid).join();
+        assertFalse(result.isDatabaseError());
+        return result.getValue();
+    }
+
+    private void expirePremiumEntriesExcept(UUID recentUuid) throws SQLException {
+        try (Connection connection = DriverManager.getConnection(manager.getConfig().getJdbcUrl());
+             PreparedStatement statement = connection.prepareStatement(
+                     "UPDATE PREMIUM_UUIDS SET LAST_SEEN = 1 WHERE UUID <> ?")) {
+            statement.setString(1, recentUuid.toString());
+            statement.executeUpdate();
         }
     }
 

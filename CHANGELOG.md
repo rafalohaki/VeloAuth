@@ -21,6 +21,11 @@ All notable user-visible changes to VeloAuth are documented in this file.
   (`PlayerAvailableCommandsEvent`) until authorization completes. Minecraft 1.19.1 and 1.19.2
   clients that sign chat are disconnected with the login message, because Velocity cannot block
   signed messages.
+- Never give an offline connection a backend UUID that already belongs to another account or to a
+  Mojang-verified player. This covers a password account whose `AUTH.UUID` is also the UUID of a
+  premium player, and a new player who takes the old nickname of a renamed LimboAuth premium account.
+  The login is denied before the password prompt and the log names the other owner. Expired
+  `PREMIUM_UUIDS` entries are kept while another account stores the same UUID.
 - Deny login whenever the premium profile check at login did not finish, for example after an
   unexpected error. Players renamed by another proxy plugin during login are still recognized.
 - Enforce strict ASCII `0`–`9` digits in TOTP verification (`TotpService`), serialize `/2fa`
@@ -39,6 +44,9 @@ All notable user-visible changes to VeloAuth are documented in this file.
 
 ### Fixed
 
+- Let offline players in when the letter case of their nickname differs from the registered one, and
+  when a migrated password account stores a non-offline UUID. Both were rejected with a UUID mismatch
+  after a correct password; they now keep the backend data stored under `AUTH.UUID`.
 - Keep players logged in while they stay on a game server. Previously an AFK or silent player lost
   chat and commands after `cache.ttl-minutes` or `cache.session-timeout-minutes` (60 minutes by
   default) and had to reconnect. Disconnecting still ends the session.

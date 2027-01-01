@@ -353,13 +353,7 @@ public class AuthListener {
 
         Settings.PremiumSettings premiumSettings = settings.captureOperationSettings().premium();
         boolean requiresProfileBinding = !player.isOnlineMode() || premiumSettings.isCheckEnabled();
-        if (requiresProfileBinding && !gameProfileBinder.consume(player)) {
-            logger.warn(SECURITY_MARKER,
-                    "Denying {} because the {} profile could not be safely bound to AUTH.UUID",
-                    playerName, player.isOnlineMode() ? "Mojang" : "offline");
-            event.setResult(ComponentResult.denied(
-                    playerMessage(player, settings, messages,
-                            MSG_CONNECTION_ERROR_DATABASE, NamedTextColor.RED)));
+        if (requiresProfileBinding && denyUnboundProfile(event)) {
             return;
         }
 
@@ -380,6 +374,22 @@ public class AuthListener {
         }
 
         event.setResult(ComponentResult.allowed());
+    }
+
+    private boolean denyUnboundProfile(LoginEvent event) {
+        Player player = event.getPlayer();
+        GameProfileBinder.BindingState bindingState = gameProfileBinder.consume(player);
+        if (bindingState == GameProfileBinder.BindingState.BOUND) {
+            return false;
+        }
+        logger.warn(SECURITY_MARKER,
+                "Denying {} because the {} profile could not be safely bound to AUTH.UUID ({})",
+                player.getUsername(), player.isOnlineMode() ? "Mojang" : "offline", bindingState);
+        String messageKey = bindingState == GameProfileBinder.BindingState.UUID_CONFLICT
+                ? MSG_CONNECTION_ERROR_UUID_MISMATCH : MSG_CONNECTION_ERROR_DATABASE;
+        event.setResult(ComponentResult.denied(
+                playerMessage(player, settings, messages, messageKey, NamedTextColor.RED)));
+        return true;
     }
 
     @Subscribe(priority = 0) // NORMAL priority

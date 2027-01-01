@@ -39,7 +39,16 @@ final class GameProfileBinder {
     private static final Marker SECURITY_MARKER = MarkerFactory.getMarker("SECURITY");
     private static final Duration BINDING_TTL = Duration.ofSeconds(30);
 
-    private final Cache<ProfileBinding, Boolean> profileBindings = Caffeine.newBuilder()
+    /** Result of binding one connection; everything except {@link #BOUND} denies the login. */
+    enum BindingState {
+        BOUND,
+        /** Not finished, or the database could not answer. */
+        FAILED,
+        /** The account's backend UUID already belongs to another player. */
+        UUID_CONFLICT
+    }
+
+    private final Cache<ProfileBinding, BindingState> profileBindings = Caffeine.newBuilder()
             .maximumSize(10_000)
             .expireAfterWrite(BINDING_TTL)
             .build();
@@ -94,54 +103,96 @@ final class GameProfileBinder {
             GameProfileRequestEvent event,
             Settings.PremiumSettings premiumSettings,
             ProfileBinding binding) {
-        return databaseManager.findPlayerByNickname(event.getUsername())
-                .handle((dbResult, throwable) -> {
-                    if (throwable != null || dbResult == null || dbResult.isDatabaseError()) {
-                        logger.error(SECURITY_MARKER,
-                                "Unable to bind offline profile for {} to AUTH.UUID - login will be denied",
-                                event.getUsername(), throwable);
-                        return null;
-                    }
-                    applyOfflineProfileBinding(event, dbResult.getValue(), premiumSettings);
-                    profileBindings.put(binding, Boolean.TRUE);
-                    return null;
-                });
+        String username = event.getUsername();
+        return databaseManager.findPlayerByNickname(username).thenCompose(dbResult -> {
+            if (dbResult == null || dbResult.isDatabaseError()) {
+                logOfflineBindingFailure(username);
+                return CompletableFuture.completedFuture(null);
+            }
+            UUID claimedUuid = uuidRequiringOwnerCheck(event, dbResult.getValue(), premiumSettings);
+            if (claimedUuid == null) {
+                profileBindings.put(binding, BindingState.BOUND);
+                return CompletableFuture.completedFuture(null);
+            }
+            return databaseManager.findOtherUuidOwner(username, claimedUuid)
+                    .thenAccept(owner -> bindUnlessOwnedByAnother(event, claimedUuid, owner, binding));
+        });
+    }
+
+    private void logOfflineBindingFailure(String username) {
+        logger.error(SECURITY_MARKER,
+                "Unable to bind offline profile for {} to AUTH.UUID - login will be denied", username);
     }
 
     /**
-     * Rewrites an offline connection's UUID to the account's canonical {@code AUTH.UUID} so
-     * case-variant nicknames (e.g. {@code BENIXpolon} vs {@code Benixpolon}) and legacy migrated
-     * password accounts (e.g. LimboAuth {@code SAVE_UUID} v4 rows) match {@code AUTH.UUID} and
-     * backend playerdata consistently. Passwordless rows and Mojang-verified rows (when premium
-     * checks are enabled) are never bound to offline connections.
+     * Selects the backend UUID that this offline connection would newly claim. A password account
+     * claims its canonical {@code AUTH.UUID}, so case-variant nicknames (e.g. {@code BENIXpolon} vs
+     * {@code Benixpolon}) and legacy migrated accounts (e.g. LimboAuth {@code SAVE_UUID} v4 rows)
+     * keep their backend playerdata. An unregistered player claims the UUID of the connection,
+     * which may still belong to a migrated premium account that was renamed.
+     *
+     * @return {@code null} when the connection keeps its UUID and claims nothing new: the account
+     *         already uses it, or the row is passwordless or Mojang-verified (with premium checks
+     *         enabled) and is never bound to offline connections
      */
-    private void applyOfflineProfileBinding(
+    @javax.annotation.Nullable
+    private UUID uuidRequiringOwnerCheck(
             GameProfileRequestEvent event,
             @javax.annotation.Nullable RegisteredPlayer dbPlayer,
             Settings.PremiumSettings premiumSettings) {
-        if (dbPlayer == null || !dbPlayer.hasPassword()) {
-            return;
+        UUID connectionUuid = event.getGameProfile().getId();
+        if (dbPlayer == null) {
+            return connectionUuid;
         }
-        if (premiumSettings.isCheckEnabled()
-                && UuidUtils.parseUuidSafely(dbPlayer.getPremiumUuid()) != null) {
-            return;
+        boolean verifiedPremiumRow = premiumSettings.isCheckEnabled()
+                && UuidUtils.parseUuidSafely(dbPlayer.getPremiumUuid()) != null;
+        if (!dbPlayer.hasPassword() || verifiedPremiumRow) {
+            return null;
         }
         UUID storedUuid = UuidUtils.parseUuidSafely(dbPlayer.getUuid());
         if (storedUuid == null) {
             logger.warn(SECURITY_MARKER,
                     "AUTH row for {} has invalid UUID '{}' - skipping offline GameProfile rewrite",
                     event.getUsername(), dbPlayer.getUuid());
+            return null;
+        }
+        return storedUuid.equals(connectionUuid) ? null : storedUuid;
+    }
+
+    /**
+     * Gives the claimed UUID to the connection, unless it leads to another player's backend data.
+     * This runs before the password is checked, so a taken UUID must never reach the profile.
+     */
+    private void bindUnlessOwnedByAnother(
+            GameProfileRequestEvent event,
+            UUID claimedUuid,
+            @javax.annotation.Nullable DatabaseManager.DbResult<String> ownerResult,
+            ProfileBinding binding) {
+        String username = event.getUsername();
+        if (ownerResult == null || ownerResult.isDatabaseError()) {
+            logOfflineBindingFailure(username);
+            return;
+        }
+        String otherOwner = ownerResult.getValue();
+        if (otherOwner != null) {
+            logger.error(SECURITY_MARKER,
+                    "[UUID CONFLICT] Login of offline player {} denied: backend UUID {} already belongs to {}. "
+                            + "Decide who owns its playerdata; to let {} in with separate data, back up the "
+                            + "database and give that AUTH row a different UUID",
+                    username, claimedUuid, otherOwner, username);
+            profileBindings.put(binding, BindingState.UUID_CONFLICT);
             return;
         }
         GameProfile currentProfile = event.getGameProfile();
-        if (currentProfile != null && !storedUuid.equals(currentProfile.getId())) {
-            event.setGameProfile(currentProfile.withId(storedUuid));
+        if (!claimedUuid.equals(currentProfile.getId())) {
+            event.setGameProfile(currentProfile.withId(claimedUuid));
             if (logger.isDebugEnabled()) {
                 logger.debug(AUTH_MARKER,
                         "Bound offline GameProfile UUID for {} to AUTH.UUID {} (was {})",
-                        event.getUsername(), storedUuid, currentProfile.getId());
+                        username, claimedUuid, currentProfile.getId());
             }
         }
+        profileBindings.put(binding, BindingState.BOUND);
     }
 
     private EventTask bindOnlineProfile(
@@ -162,7 +213,7 @@ final class GameProfileBinder {
 
     private ProfileBinding beginProfileBinding(GameProfileRequestEvent event) {
         ProfileBinding binding = profileBinding(event.getUsername(), event.getConnection());
-        profileBindings.put(binding, Boolean.FALSE);
+        profileBindings.put(binding, BindingState.FAILED);
         return binding;
     }
 
@@ -174,7 +225,7 @@ final class GameProfileBinder {
             BindingMode mode,
             Supplier<CompletableFuture<Void>> reconciler) {
         if (candidateUuid != null && isBedrockProfile(candidateUuid, floodgateSettings)) {
-            profileBindings.put(binding, Boolean.TRUE);
+            profileBindings.put(binding, BindingState.BOUND);
             return null;
         }
 
@@ -182,13 +233,13 @@ final class GameProfileBinder {
                 .apply(event.getUsername(), floodgateSettings)
                 .thenCompose(floodgatePlayer -> {
                     if (Boolean.TRUE.equals(floodgatePlayer)) {
-                        profileBindings.put(binding, Boolean.TRUE);
+                        profileBindings.put(binding, BindingState.BOUND);
                         return CompletableFuture.completedFuture(null);
                     }
                     return reconciler.get();
                 })
                 .exceptionally(throwable -> {
-                    profileBindings.put(binding, Boolean.FALSE);
+                    profileBindings.put(binding, BindingState.FAILED);
                     logger.error(mode.errorMarker,
                             "Unexpected error {} for {} - login will be denied",
                             mode.errorLabel, event.getUsername(), throwable);
@@ -225,18 +276,21 @@ final class GameProfileBinder {
                     DatabaseManager.PremiumProfileBinding binding = dbResult.getValue();
                     authCache.addPremiumPlayer(event.getUsername(), binding.verifiedPremiumUuid());
                     event.setGameProfile(event.getOriginalProfile().withId(binding.backendUuid()));
-                    profileBindings.put(profileBinding, Boolean.TRUE);
+                    profileBindings.put(profileBinding, BindingState.BOUND);
                     return null;
                 });
     }
 
-    /** Whether this connection's profile was safely bound; the token can be consumed only once. */
-    boolean consume(Player player) {
-        Map<ProfileBinding, Boolean> bindings = profileBindings.asMap();
+    /** Takes the binding result of this connection; a result can be consumed only once. */
+    BindingState consume(Player player) {
+        Map<ProfileBinding, BindingState> bindings = profileBindings.asMap();
         ProfileBinding binding = profileBinding(player.getUsername(), player);
-        Boolean bound = bindings.remove(binding);
-        if (bound != null || binding.address() == null) {
-            return Boolean.TRUE.equals(bound);
+        BindingState state = bindings.remove(binding);
+        if (state != null) {
+            return state;
+        }
+        if (binding.address() == null) {
+            return BindingState.FAILED;
         }
         // Another plugin may have renamed the player after GameProfileRequestEvent. The connection
         // is still the same one, so its address identifies the verified profile. A failed check
@@ -244,8 +298,13 @@ final class GameProfileBinder {
         List<ProfileBinding> sameAddress = bindings.keySet().stream()
                 .filter(candidate -> binding.address().equals(candidate.address()))
                 .toList();
-        return sameAddress.stream().noneMatch(candidate -> Boolean.FALSE.equals(bindings.get(candidate)))
-                && sameAddress.stream().anyMatch(candidate -> bindings.remove(candidate, Boolean.TRUE));
+        return sameAddress.stream()
+                .map(bindings::get)
+                .filter(candidate -> candidate != null && candidate != BindingState.BOUND)
+                .findFirst()
+                .orElseGet(() -> sameAddress.stream()
+                        .anyMatch(candidate -> bindings.remove(candidate, BindingState.BOUND))
+                        ? BindingState.BOUND : BindingState.FAILED);
     }
 
     void invalidate(Player player) {

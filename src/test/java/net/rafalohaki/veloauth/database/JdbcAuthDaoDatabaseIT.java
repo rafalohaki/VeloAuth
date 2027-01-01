@@ -90,6 +90,30 @@ class JdbcAuthDaoDatabaseIT {
 
     @Test
     @SuppressWarnings("PMD.UnitTestContainsTooManyAsserts")
+    void uuidOfAnotherAccountShouldStayProtectedAfterPremiumCleanup() throws SQLException {
+        RegisteredPlayer account = player(uniqueNickname("Uuid"), OWNER_HASH);
+        assertTrue(dao.insertPlayerIfAbsent(account), "Registration should create the AUTH row");
+        UUID contestedUuid = UUID.fromString(account.getUuid());
+        UUID freeUuid = UUID.randomUUID();
+        PremiumUuidDao premiumDao = new PremiumUuidDao(connectionSource);
+        premiumDao.saveOrUpdateStrict(contestedUuid, uniqueNickname("Mojang"));
+        premiumDao.saveOrUpdateStrict(freeUuid, uniqueNickname("Gone"));
+
+        assertEquals(account.getLowercaseNickname(), dao.findOtherUuidOwner("someone_else", contestedUuid),
+                "The UUID of another AUTH row must be reported");
+        org.junit.jupiter.api.Assertions.assertNull(
+                dao.findOtherUuidOwner(account.getLowercaseNickname(), contestedUuid),
+                "An account must not conflict with itself");
+
+        premiumDao.cleanExpiredEntries(-1);
+
+        assertTrue(premiumDao.findByUuidStrict(contestedUuid).isPresent(),
+                "Cleanup must keep the premium owner of a UUID stored by another account");
+        assertTrue(premiumDao.findByUuidStrict(freeUuid).isEmpty(), "Other expired entries must be removed");
+    }
+
+    @Test
+    @SuppressWarnings("PMD.UnitTestContainsTooManyAsserts")
     void insertPlayerIfAbsentDuplicateShouldPreserveOriginalOwner() throws SQLException {
         String nickname = uniqueNickname("Owner");
         RegisteredPlayer owner = player(nickname, OWNER_HASH);

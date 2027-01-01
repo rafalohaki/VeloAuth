@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.function.UnaryOperator;
 
 /**
@@ -84,6 +85,7 @@ final class JdbcAuthDao {
 
         private final String selectPlayer;
         private final String selectConflicts;
+        private final String selectOtherUuidOwner;
         private final String insertPlayer;
         private final String updatePlayer;
         private final String deletePlayer;
@@ -98,6 +100,8 @@ final class JdbcAuthDao {
             UnaryOperator<String> dialect = statement -> quoted ? statement : statement.replace("\"", "");
             selectPlayer = dialect.apply(SELECT_PLAYER + "\"LOWERCASENICKNAME\" = ?");
             selectConflicts = dialect.apply(SELECT_PLAYER + "\"CONFLICT_MODE\" = ?");
+            selectOtherUuidOwner = dialect.apply("SELECT \"LOWERCASENICKNAME\" FROM \"AUTH\""
+                    + " WHERE (\"UUID\" = ? OR \"PREMIUMUUID\" = ?) AND \"LOWERCASENICKNAME\" <> ?");
             insertPlayer = dialect.apply("""
                     INSERT INTO "AUTH" ("LOWERCASENICKNAME", "NICKNAME", "HASH", "IP", "LOGINIP", "UUID", \
                     "REGDATE", "LOGINDATE", "PREMIUMUUID", "PRESERVE_UUID", "TOTPTOKEN", "ISSUEDTIME", \
@@ -137,6 +141,25 @@ final class JdbcAuthDao {
                     return null;
                 }
                 return mapPlayerWithConflict(resultSet);
+            }
+        }
+    }
+
+    /**
+     * Finds an account other than {@code lowercaseNickname} that stores {@code uuid} as its backend
+     * or Mojang identity.
+     *
+     * @return the lowercase nickname of that account, or {@code null} when no other account uses the UUID
+     */
+    @javax.annotation.Nullable
+    String findOtherUuidOwner(String lowercaseNickname, UUID uuid) throws SQLException {
+        try (Connection connection = openConnection();
+                PreparedStatement statement = connection.prepareStatement(sql.selectOtherUuidOwner)) {
+            statement.setString(1, uuid.toString());
+            statement.setString(2, uuid.toString());
+            statement.setString(3, lowercaseNickname);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                return resultSet.next() ? resultSet.getString(1) : null;
             }
         }
     }

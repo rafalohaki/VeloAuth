@@ -4,6 +4,7 @@ import com.velocitypowered.api.event.EventTask;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.tree.RootCommandNode;
 import com.velocitypowered.api.command.CommandSource;
+import com.velocitypowered.api.event.ResultedEvent;
 import com.velocitypowered.api.event.command.CommandExecuteEvent;
 import com.velocitypowered.api.event.command.PlayerAvailableCommandsEvent;
 import com.velocitypowered.api.event.connection.LoginEvent;
@@ -22,6 +23,7 @@ import com.velocitypowered.api.proxy.server.RegisteredServer;
 import com.velocitypowered.api.proxy.server.ServerInfo;
 import com.velocitypowered.api.util.GameProfile;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import net.kyori.adventure.text.format.TextColor;
 import net.kyori.adventure.text.format.TextDecoration;
@@ -169,6 +171,8 @@ class AuthListenerTest {
         when(preLoginHandler.isValidUsername(anyString())).thenReturn(true);
         when(preLoginHandler.isBruteForceBlocked(nullable(InetAddress.class), anyString())).thenReturn(false);
         when(databaseManager.findPlayerByNicknameOrPremiumUuidReadOnly(anyString(), nullable(UUID.class)))
+                .thenReturn(CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
+        when(databaseManager.findOtherUuidOwner(anyString(), any(UUID.class)))
                 .thenReturn(CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
 
         Metrics.Factory metricsFactory = mock(Metrics.Factory.class);
@@ -1430,6 +1434,102 @@ class AuthListenerTest {
         authListener.onLogin(loginEvent);
 
         assertTrue(loginEvent.getResult().isAllowed());
+    }
+
+    @Test
+    void onGameProfileRequest_storedUuidBelongsToPremiumPlayer_keepsProfileAndDeniesLogin() {
+        String username = "Franek2207";
+        UUID premiumOwnerUuid = UUID.fromString("250a468e-9545-4691-a05b-da34b4e1c840");
+        UUID offlineUuid = offlineUuid(username);
+        stubPasswordAccount(username, premiumOwnerUuid);
+        when(databaseManager.findOtherUuidOwner(username, premiumOwnerUuid))
+                .thenReturn(CompletableFuture.completedFuture(DatabaseManager.DbResult.success("toja_Hyperox")));
+
+        OfflineLogin login = loginOffline(username, offlineUuid, "192.0.2.70");
+
+        assertEquals(offlineUuid, login.profileUuid(),
+                "An unauthenticated connection must never carry the UUID of another player");
+        assertDenied(login, "connection.error.uuid_mismatch");
+    }
+
+    @Test
+    void onGameProfileRequest_ownerLookupFails_keepsProfileAndDeniesLogin() {
+        String username = "OwnerLookupFail";
+        UUID offlineUuid = offlineUuid(username);
+        UUID storedUuid = UUID.randomUUID();
+        stubPasswordAccount(username, storedUuid);
+        when(databaseManager.findOtherUuidOwner(username, storedUuid))
+                .thenReturn(CompletableFuture.completedFuture(DatabaseManager.DbResult.databaseError("db down")));
+
+        OfflineLogin login = loginOffline(username, offlineUuid, "192.0.2.71");
+
+        assertEquals(offlineUuid, login.profileUuid());
+        assertDenied(login, "connection.error.database");
+    }
+
+    @Test
+    void onGameProfileRequest_unregisteredNicknameOfRenamedAccount_deniesLogin() {
+        String username = "OldPremiumNick";
+        UUID offlineUuid = offlineUuid(username);
+        when(databaseManager.findPlayerByNickname(username))
+                .thenReturn(CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
+        when(databaseManager.findOtherUuidOwner(username, offlineUuid))
+                .thenReturn(CompletableFuture.completedFuture(DatabaseManager.DbResult.success("newpremiumnick")));
+
+        assertDenied(loginOffline(username, offlineUuid, "192.0.2.72"), "connection.error.uuid_mismatch");
+    }
+
+    @Test
+    void onGameProfileRequest_accountAlreadyUsesConnectionUuid_skipsOwnerLookup() {
+        String username = "RegularCracked";
+        UUID offlineUuid = offlineUuid(username);
+        stubPasswordAccount(username, offlineUuid);
+
+        OfflineLogin login = loginOffline(username, offlineUuid, "192.0.2.73");
+
+        assertEquals(offlineUuid, login.profileUuid());
+        assertTrue(login.result().isAllowed());
+        verify(databaseManager, never()).findOtherUuidOwner(anyString(), any(UUID.class));
+    }
+
+    private record OfflineLogin(UUID profileUuid, ResultedEvent.ComponentResult result) {
+    }
+
+    private void stubPasswordAccount(String username, UUID storedUuid) {
+        RegisteredPlayer stored = new RegisteredPlayer();
+        stored.setNickname(username);
+        stored.setUuid(storedUuid.toString());
+        stored.setHash("$2a$10$validhashedpassword");
+        when(databaseManager.findPlayerByNickname(username))
+                .thenReturn(CompletableFuture.completedFuture(DatabaseManager.DbResult.success(stored)));
+    }
+
+    private OfflineLogin loginOffline(String username, UUID connectionUuid, String ip) {
+        InetSocketAddress address = new InetSocketAddress(ip, 25565);
+        InboundConnection connection = mock(InboundConnection.class);
+        when(connection.getRemoteAddress()).thenReturn(address);
+        GameProfileRequestEvent profileEvent = new GameProfileRequestEvent(
+                connection, new GameProfile(connectionUuid, username, List.of()), false);
+        await(authListener.onGameProfileRequest(profileEvent));
+
+        UUID profileUuid = profileEvent.getGameProfile().getId();
+        Player player = activePlayer(profileUuid, username, ip);
+        when(player.isOnlineMode()).thenReturn(false);
+        when(player.getRemoteAddress()).thenReturn(address);
+        LoginEvent loginEvent = new LoginEvent(player, "test-server-id");
+        authListener.onLogin(loginEvent);
+        return new OfflineLogin(profileUuid, loginEvent.getResult());
+    }
+
+    private void assertDenied(OfflineLogin login, String messageKey) {
+        assertFalse(login.result().isAllowed());
+        assertEquals(messages.component(messageKey, NamedTextColor.RED),
+                login.result().getReasonComponent().orElseThrow());
+    }
+
+    private static UUID offlineUuid(String username) {
+        return UUID.nameUUIDFromBytes(
+                ("OfflinePlayer:" + username).getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     @Test
