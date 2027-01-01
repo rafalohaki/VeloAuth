@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiFunction;
+import java.util.function.Supplier;
 
 /**
  * Binds incoming {@link GameProfileRequestEvent} identities to authoritative {@code AUTH.UUID}
@@ -76,9 +77,7 @@ final class GameProfileBinder {
             GameProfileRequestEvent event,
             Settings.PremiumSettings premiumSettings,
             Settings.FloodgateSettings floodgateSettings) {
-        ProfileBinding binding = profileBinding(event.getUsername(), event.getConnection());
-        profileBindings.put(binding, Boolean.FALSE);
-
+        ProfileBinding binding = beginProfileBinding(event);
         GameProfile currentProfile = event.getGameProfile();
         if (currentProfile == null) {
             logger.error(SECURITY_MARKER,
@@ -86,28 +85,9 @@ final class GameProfileBinder {
                     event.getUsername());
             return null;
         }
-        if (currentProfile.getId() != null && isBedrockProfile(currentProfile.getId(), floodgateSettings)) {
-            profileBindings.put(binding, Boolean.TRUE);
-            return null;
-        }
-
-        CompletableFuture<Void> reconciliation = floodgatePreLoginChecker
-                .apply(event.getUsername(), floodgateSettings)
-                .thenCompose(floodgatePlayer -> {
-                    if (Boolean.TRUE.equals(floodgatePlayer)) {
-                        profileBindings.put(binding, Boolean.TRUE);
-                        return CompletableFuture.completedFuture(null);
-                    }
-                    return reconcileOfflineProfile(event, premiumSettings, binding);
-                })
-                .exceptionally(throwable -> {
-                    profileBindings.put(binding, Boolean.FALSE);
-                    logger.error(SECURITY_MARKER,
-                            "Unexpected error binding offline profile for {} - login will be denied",
-                            event.getUsername(), throwable);
-                    return null;
-                });
-        return EventTask.resumeWhenComplete(reconciliation);
+        return bindAfterFloodgateCheck(
+                event, currentProfile.getId(), binding, floodgateSettings, BindingMode.OFFLINE,
+                () -> reconcileOfflineProfile(event, premiumSettings, binding));
     }
 
     private CompletableFuture<Void> reconcileOfflineProfile(
@@ -167,8 +147,7 @@ final class GameProfileBinder {
     private EventTask bindOnlineProfile(
             GameProfileRequestEvent event,
             Settings.FloodgateSettings floodgateSettings) {
-        ProfileBinding binding = profileBinding(event.getUsername(), event.getConnection());
-        profileBindings.put(binding, Boolean.FALSE);
+        ProfileBinding binding = beginProfileBinding(event);
         UUID verifiedPremiumUuid = event.getOriginalProfile().getId();
         if (verifiedPremiumUuid == null) {
             logger.error(PREMIUM_MARKER,
@@ -176,7 +155,25 @@ final class GameProfileBinder {
                     event.getUsername());
             return null;
         }
-        if (isBedrockProfile(verifiedPremiumUuid, floodgateSettings)) {
+        return bindAfterFloodgateCheck(
+                event, verifiedPremiumUuid, binding, floodgateSettings, BindingMode.ONLINE,
+                () -> reconcileVerifiedProfile(event, verifiedPremiumUuid, binding));
+    }
+
+    private ProfileBinding beginProfileBinding(GameProfileRequestEvent event) {
+        ProfileBinding binding = profileBinding(event.getUsername(), event.getConnection());
+        profileBindings.put(binding, Boolean.FALSE);
+        return binding;
+    }
+
+    private EventTask bindAfterFloodgateCheck(
+            GameProfileRequestEvent event,
+            @javax.annotation.Nullable UUID candidateUuid,
+            ProfileBinding binding,
+            Settings.FloodgateSettings floodgateSettings,
+            BindingMode mode,
+            Supplier<CompletableFuture<Void>> reconciler) {
+        if (candidateUuid != null && isBedrockProfile(candidateUuid, floodgateSettings)) {
             profileBindings.put(binding, Boolean.TRUE);
             return null;
         }
@@ -188,16 +185,29 @@ final class GameProfileBinder {
                         profileBindings.put(binding, Boolean.TRUE);
                         return CompletableFuture.completedFuture(null);
                     }
-                    return reconcileVerifiedProfile(event, verifiedPremiumUuid, binding);
+                    return reconciler.get();
                 })
                 .exceptionally(throwable -> {
                     profileBindings.put(binding, Boolean.FALSE);
-                    logger.error(PREMIUM_MARKER,
-                            "Unexpected error reconciling Mojang-verified profile for {} - login will be denied",
-                            event.getUsername(), throwable);
+                    logger.error(mode.errorMarker,
+                            "Unexpected error {} for {} - login will be denied",
+                            mode.errorLabel, event.getUsername(), throwable);
                     return null;
                 });
         return EventTask.resumeWhenComplete(reconciliation);
+    }
+
+    private enum BindingMode {
+        OFFLINE(SECURITY_MARKER, "binding offline profile"),
+        ONLINE(PREMIUM_MARKER, "reconciling Mojang-verified profile");
+
+        private final Marker errorMarker;
+        private final String errorLabel;
+
+        BindingMode(Marker errorMarker, String errorLabel) {
+            this.errorMarker = errorMarker;
+            this.errorLabel = errorLabel;
+        }
     }
 
     private CompletableFuture<Void> reconcileVerifiedProfile(
