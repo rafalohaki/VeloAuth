@@ -50,40 +50,53 @@ class UuidVerificationHandler {
                 : new ConflictModeService(databaseManager, 0);
     }
 
+    enum VerificationOutcome {
+        MATCHED,
+        NOT_REGISTERED,
+        UUID_MISMATCH,
+        DATABASE_ERROR
+    }
+
     public java.util.concurrent.CompletableFuture<Boolean> verifyPlayerUuid(Player player) {
         return verifyPlayerUuid(player, Runnable::run);
     }
 
     java.util.concurrent.CompletableFuture<Boolean> verifyPlayerUuid(
             Player player, Consumer<Runnable> connectionEffectGuard) {
+        return verifyPlayerUuidDetailed(player, connectionEffectGuard)
+                .thenApply(outcome -> outcome == VerificationOutcome.MATCHED);
+    }
+
+    java.util.concurrent.CompletableFuture<VerificationOutcome> verifyPlayerUuidDetailed(
+            Player player, Consumer<Runnable> connectionEffectGuard) {
         try {
             if (player.isOnlineMode()) {
-                return java.util.concurrent.CompletableFuture.completedFuture(handlePremiumPlayer(player));
+                handlePremiumPlayer(player);
+                return java.util.concurrent.CompletableFuture.completedFuture(VerificationOutcome.MATCHED);
             }
             return verifyCrackedPlayerUuidAsync(player, connectionEffectGuard);
         } catch (RuntimeException e) {
-            return java.util.concurrent.CompletableFuture.completedFuture(
-                    handleVerificationError(player, e, connectionEffectGuard));
+            handleVerificationError(player, e, connectionEffectGuard);
+            return java.util.concurrent.CompletableFuture.completedFuture(VerificationOutcome.DATABASE_ERROR);
         }
     }
 
-    private boolean handlePremiumPlayer(Player player) {
+    private void handlePremiumPlayer(Player player) {
         if (logger.isDebugEnabled()) {
             logger.debug("Premium player {} - skipping UUID verification", player.getUsername());
         }
-        return true;
     }
 
-    private java.util.concurrent.CompletableFuture<Boolean> verifyCrackedPlayerUuidAsync(
+    private java.util.concurrent.CompletableFuture<VerificationOutcome> verifyCrackedPlayerUuidAsync(
             Player player, Consumer<Runnable> connectionEffectGuard) {
         String username = player.getUsername();
         return databaseManager.findPlayerByNickname(username)
                 .thenApply(dbResult -> {
-                    if (dbResult.isDatabaseError()) {
+                    if (dbResult == null || dbResult.isDatabaseError()) {
                         return handleDatabaseVerificationError(
                                 player, dbResult, connectionEffectGuard);
                     }
-                    return performUuidVerification(
+                    return performUuidVerificationDetailed(
                             player, dbResult.getValue(), connectionEffectGuard);
                 })
                 .exceptionally(t -> {
@@ -92,26 +105,27 @@ class UuidVerificationHandler {
                 });
     }
 
-    private boolean handleDatabaseVerificationError(
+    private VerificationOutcome handleDatabaseVerificationError(
             Player player, DbResult<RegisteredPlayer> dbResult,
             Consumer<Runnable> connectionEffectGuard) {
         logger.error(SECURITY_MARKER, "[DATABASE ERROR] UUID verification failed for {}: {}",
-                player.getUsername(), dbResult.getErrorMessage());
+                player.getUsername(), dbResult != null ? dbResult.getErrorMessage() : "null result");
         connectionEffectGuard.accept(() -> AuthenticationErrorHandler.handleVerificationFailure(
                 player, player.getUniqueId(), authCache, logger));
-        return false;
+        return VerificationOutcome.DATABASE_ERROR;
     }
 
     public boolean performUuidVerification(Player player, RegisteredPlayer dbPlayer) {
-        return performUuidVerification(player, dbPlayer, Runnable::run);
+        return performUuidVerificationDetailed(player, dbPlayer, Runnable::run)
+                == VerificationOutcome.MATCHED;
     }
 
-    private boolean performUuidVerification(
+    private VerificationOutcome performUuidVerificationDetailed(
             Player player, RegisteredPlayer dbPlayer,
             Consumer<Runnable> connectionEffectGuard) {
         if (dbPlayer == null) {
             logMissingDbPlayer(player);
-            return false;
+            return VerificationOutcome.NOT_REGISTERED;
         }
 
         if (dbPlayer.getConflictMode() && conflictModeService.isActive(dbPlayer)) {
@@ -120,7 +134,7 @@ class UuidVerificationHandler {
             // so a real hijack attempt leaves a trail.
             logConflictModeActive(player, dbPlayer);
             logConflictModeUuidMismatchIfAny(player, dbPlayer);
-            return true;
+            return VerificationOutcome.MATCHED;
         }
         if (dbPlayer.getConflictMode()) {
             // TTL expired: the conflict entry is stale. Fall through to full UUID verification
@@ -165,7 +179,7 @@ class UuidVerificationHandler {
                 player.getUsername(), playerUuid, storedUuid, storedPremiumUuid);
     }
 
-    private boolean verifyUuidMatch(
+    private VerificationOutcome verifyUuidMatch(
             Player player, RegisteredPlayer dbPlayer,
             Consumer<Runnable> connectionEffectGuard) {
         UUID playerUuid = player.getUniqueId();
@@ -173,19 +187,19 @@ class UuidVerificationHandler {
         UUID storedPremiumUuid = UuidUtils.parseUuidSafely(dbPlayer.getPremiumUuid());
 
         if (storedUuid != null && playerUuid.equals(storedUuid)) {
-            return true;
+            return VerificationOutcome.MATCHED;
         }
 
         if (storedPremiumUuid != null && playerUuid.equals(storedPremiumUuid)) {
             if (logger.isDebugEnabled()) {
                 logger.debug("UUID matched against PREMIUMUUID for player {}", player.getUsername());
             }
-            return true;
+            return VerificationOutcome.MATCHED;
         }
 
         handleUuidMismatch(player, playerUuid, storedUuid, storedPremiumUuid,
                 dbPlayer, connectionEffectGuard);
-        return false;
+        return VerificationOutcome.UUID_MISMATCH;
     }
 
     private void handleUuidMismatch(
@@ -198,17 +212,16 @@ class UuidVerificationHandler {
                     authCache, logger, auditLogServiceSupplier.get()));
     }
 
-    private boolean handleAsyncVerificationError(
+    private VerificationOutcome handleAsyncVerificationError(
             Player player, Exception exception, Consumer<Runnable> connectionEffectGuard) {
         connectionEffectGuard.accept(() -> AuthenticationErrorHandler.handleVerificationError(
                 player, exception, authCache, logger));
-        return false;
+        return VerificationOutcome.DATABASE_ERROR;
     }
 
-    private boolean handleVerificationError(
+    private void handleVerificationError(
             Player player, Exception exception, Consumer<Runnable> connectionEffectGuard) {
         connectionEffectGuard.accept(() -> AuthenticationErrorHandler.handleVerificationError(
                 player, exception, authCache, logger));
-        return false;
     }
 }

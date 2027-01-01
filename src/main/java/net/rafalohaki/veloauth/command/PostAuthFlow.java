@@ -98,6 +98,7 @@ final class PostAuthFlow {
             ctx.runIfConnectionCurrent(operation, () -> {
                 ctx.authCache().removeAuthorizedPlayer(connectingPlayer.getUniqueId());
                 ctx.authCache().endSession(connectingPlayer.getUniqueId());
+                rescheduleAuthTimeoutIfOnAuthServer(ctx, connectingPlayer);
             });
             if (ctx.logger().isWarnEnabled()) {
                 ctx.logger().warn(AUTH_MARKER,
@@ -120,6 +121,15 @@ final class PostAuthFlow {
                     return false;
                 });
         return true;
+    }
+
+    private static void rescheduleAuthTimeoutIfOnAuthServer(
+            CommandContext ctx, Player connectingPlayer) {
+        var scheduler = ctx.plugin().getAuthTimeoutScheduler();
+        if (scheduler != null && connectingPlayer.isActive()
+                && ctx.plugin().getConnectionManager().isPlayerOnAuthServer(connectingPlayer)) {
+            scheduler.schedule(connectingPlayer);
+        }
     }
 
     private static UUID storedPremiumUuid(RegisteredPlayer player, boolean isPremium) {

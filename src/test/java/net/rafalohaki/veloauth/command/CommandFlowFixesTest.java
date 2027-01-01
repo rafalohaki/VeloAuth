@@ -1186,6 +1186,26 @@ class CommandFlowFixesTest {
                 "RejectedExecutionException wrapped in CompletionException must map to server overloaded");
     }
 
+    @Test
+    void testLogin_TransferFailureRollback_ReschedulesAuthTimeoutWhenOnAuthServer() throws Exception {
+        stubExistingPlayer("Secret123!");
+        stubSuccessfulLoginArtifacts();
+        net.rafalohaki.veloauth.connection.AuthTimeoutScheduler scheduler =
+                mock(net.rafalohaki.veloauth.connection.AuthTimeoutScheduler.class);
+        PrivateMembers.write(VeloAuth.class, plugin, "authTimeoutScheduler", scheduler);
+        when(player.isActive()).thenReturn(true);
+        when(connectionManager.transferToBackend(player)).thenReturn(false);
+        when(connectionManager.isPlayerOnAuthServer(player)).thenReturn(true);
+
+        LoginCommand command = new LoginCommand(asyncContext);
+        command.execute(invocation(player, "Secret123!"));
+
+        verify(scheduler, timeout(1_000)).cancel(playerUuid);
+        verify(scheduler, timeout(1_000)).schedule(player);
+        assertFalse(authCache.isPlayerAuthorized(playerUuid, TEST_IP));
+        assertFalse(authCache.hasActiveSession(playerUuid, TEST_PLAYER_NAME, TEST_IP));
+    }
+
     private RegisteredPlayer stubExistingPlayer(String password) {
         RegisteredPlayer registeredPlayer = createRegisteredPlayer(
                 TEST_PLAYER_NAME, playerUuid, hash(password));

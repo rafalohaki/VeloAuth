@@ -71,6 +71,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static net.rafalohaki.veloauth.testsupport.EventTaskTestSupport.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -841,6 +842,9 @@ class AuthListenerTest {
                 new CompletableFuture<>();
         when(databaseManager.findPlayerByNickname("UuidCheckReplacement"))
                 .thenReturn(pendingLookup);
+        when(authCache.isPlayerAuthorized(sharedUuid, "192.0.2.78")).thenReturn(true);
+        when(authCache.hasActiveSession(sharedUuid, "UuidCheckReplacement", "192.0.2.78"))
+                .thenReturn(true);
         RegisteredServer backendServer = mock(RegisteredServer.class);
         RegisteredServer authServer = mock(RegisteredServer.class);
         when(backendServer.getServerInfo()).thenReturn(
@@ -1354,6 +1358,303 @@ class AuthListenerTest {
         authListener.onLogin(loginEvent);
 
         assertFalse(loginEvent.getResult().isAllowed());
+    }
+
+    @Test
+    void onGameProfileRequest_offlineMixedCaseAccount_bindsToStoredAuthUuidAndAllowsLogin() {
+        String storedNickname = "BENIXpolon";
+        String loginNickname = "Benixpolon";
+        UUID canonicalAuthUuid = UUID.nameUUIDFromBytes(("OfflinePlayer:" + storedNickname).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        UUID variantOfflineUuid = UUID.nameUUIDFromBytes(("OfflinePlayer:" + loginNickname).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertNotEquals(canonicalAuthUuid, variantOfflineUuid);
+
+        RegisteredPlayer stored = new RegisteredPlayer();
+        stored.setNickname(storedNickname);
+        stored.setUuid(canonicalAuthUuid.toString());
+        stored.setHash("$2a$10$validhashedpassword");
+        when(databaseManager.findPlayerByNickname(loginNickname))
+                .thenReturn(CompletableFuture.completedFuture(DatabaseManager.DbResult.success(stored)));
+
+        InetSocketAddress address = new InetSocketAddress("192.0.2.60", 25565);
+        InboundConnection connection = mock(InboundConnection.class);
+        when(connection.getRemoteAddress()).thenReturn(address);
+        List<GameProfile.Property> properties = List.of(new GameProfile.Property("textures", "val", "sig"));
+        GameProfile originalProfile = new GameProfile(variantOfflineUuid, loginNickname, properties);
+        GameProfileRequestEvent profileEvent = new GameProfileRequestEvent(connection, originalProfile, false);
+
+        await(authListener.onGameProfileRequest(profileEvent));
+
+        assertEquals(canonicalAuthUuid, profileEvent.getGameProfile().getId(),
+                "Case-variant offline login must bind to stored AUTH.UUID");
+        assertEquals(properties, profileEvent.getGameProfile().getProperties(),
+                "Offline UUID binding must preserve profile properties");
+
+        Player player = activePlayer(canonicalAuthUuid, loginNickname, "192.0.2.60");
+        when(player.isOnlineMode()).thenReturn(false);
+        when(player.getRemoteAddress()).thenReturn(address);
+        LoginEvent loginEvent = new LoginEvent(player, "test-server-id");
+        authListener.onLogin(loginEvent);
+
+        assertTrue(loginEvent.getResult().isAllowed());
+    }
+
+    @Test
+    void onGameProfileRequest_offlineLegacyV4UuidPasswordAccount_bindsToStoredAuthUuidAndAllowsLogin() {
+        String username = "Franek2207";
+        UUID legacyV4Uuid = UUID.fromString("250a468e-9545-4691-a05b-da34b4e1c840");
+        UUID offlineV3Uuid = UUID.nameUUIDFromBytes(("OfflinePlayer:" + username).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertNotEquals(legacyV4Uuid, offlineV3Uuid);
+
+        RegisteredPlayer stored = new RegisteredPlayer();
+        stored.setNickname(username);
+        stored.setUuid(legacyV4Uuid.toString());
+        stored.setHash("$2a$10$legacyhashedpassword");
+        when(databaseManager.findPlayerByNickname(username))
+                .thenReturn(CompletableFuture.completedFuture(DatabaseManager.DbResult.success(stored)));
+
+        InetSocketAddress address = new InetSocketAddress("192.0.2.61", 25565);
+        InboundConnection connection = mock(InboundConnection.class);
+        when(connection.getRemoteAddress()).thenReturn(address);
+        GameProfileRequestEvent profileEvent = new GameProfileRequestEvent(
+                connection, new GameProfile(offlineV3Uuid, username, List.of()), false);
+
+        await(authListener.onGameProfileRequest(profileEvent));
+
+        assertEquals(legacyV4Uuid, profileEvent.getGameProfile().getId(),
+                "Legacy v4 password account must bind to stored AUTH.UUID");
+
+        Player player = activePlayer(legacyV4Uuid, username, "192.0.2.61");
+        when(player.isOnlineMode()).thenReturn(false);
+        when(player.getRemoteAddress()).thenReturn(address);
+        LoginEvent loginEvent = new LoginEvent(player, "test-server-id");
+        authListener.onLogin(loginEvent);
+
+        assertTrue(loginEvent.getResult().isAllowed());
+    }
+
+    @Test
+    void onGameProfileRequest_offlinePasswordlessPremiumRow_doesNotBindStoredUuid() {
+        String username = "PremiumOnlyRow";
+        UUID storedPremiumUuid = UUID.randomUUID();
+        UUID offlineUuid = UUID.nameUUIDFromBytes(("OfflinePlayer:" + username).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        RegisteredPlayer stored = new RegisteredPlayer();
+        stored.setNickname(username);
+        stored.setUuid(storedPremiumUuid.toString());
+        stored.setPremiumUuid(storedPremiumUuid.toString());
+        stored.setHash(null);
+        when(databaseManager.findPlayerByNickname(username))
+                .thenReturn(CompletableFuture.completedFuture(DatabaseManager.DbResult.success(stored)));
+
+        InetSocketAddress address = new InetSocketAddress("192.0.2.62", 25565);
+        InboundConnection connection = mock(InboundConnection.class);
+        when(connection.getRemoteAddress()).thenReturn(address);
+        GameProfileRequestEvent profileEvent = new GameProfileRequestEvent(
+                connection, new GameProfile(offlineUuid, username, List.of()), false);
+
+        await(authListener.onGameProfileRequest(profileEvent));
+
+        assertEquals(offlineUuid, profileEvent.getGameProfile().getId(),
+                "Offline connection must never inherit UUID from a passwordless premium row");
+    }
+
+    @Test
+    void onGameProfileRequest_offlineRowWithPremiumUuid_respectsPremiumCheckSetting() {
+        String username = "HybridAccount";
+        UUID storedUuid = UUID.randomUUID();
+        UUID premiumUuid = UUID.randomUUID();
+        UUID offlineUuid = UUID.nameUUIDFromBytes(("OfflinePlayer:" + username).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        RegisteredPlayer stored = new RegisteredPlayer();
+        stored.setNickname(username);
+        stored.setUuid(storedUuid.toString());
+        stored.setPremiumUuid(premiumUuid.toString());
+        stored.setHash("$2a$10$hybridpasswordhash");
+        when(databaseManager.findPlayerByNickname(username))
+                .thenReturn(CompletableFuture.completedFuture(DatabaseManager.DbResult.success(stored)));
+
+        // When premium-check-enabled=true, offline connection must not bind a Mojang-verified row.
+        when(settings.isPremiumCheckEnabled()).thenReturn(true);
+        InboundConnection checkedConn = mock(InboundConnection.class);
+        when(checkedConn.getRemoteAddress()).thenReturn(new InetSocketAddress("192.0.2.63", 25565));
+        GameProfileRequestEvent checkedEvent = new GameProfileRequestEvent(
+                checkedConn, new GameProfile(offlineUuid, username, List.of()), false);
+        await(authListener.onGameProfileRequest(checkedEvent));
+        assertEquals(offlineUuid, checkedEvent.getGameProfile().getId(),
+                "When premium-check is enabled, offline connection must not inherit PREMIUMUUID row");
+
+        // When premium-check-enabled=false, password accounts bind to AUTH.UUID even if PREMIUMUUID is set.
+        when(settings.isPremiumCheckEnabled()).thenReturn(false);
+        InboundConnection uncheckedConn = mock(InboundConnection.class);
+        when(uncheckedConn.getRemoteAddress()).thenReturn(new InetSocketAddress("192.0.2.64", 25565));
+        GameProfileRequestEvent uncheckedEvent = new GameProfileRequestEvent(
+                uncheckedConn, new GameProfile(offlineUuid, username, List.of()), false);
+        await(authListener.onGameProfileRequest(uncheckedEvent));
+        assertEquals(storedUuid, uncheckedEvent.getGameProfile().getId(),
+                "When premium-check is disabled, password accounts must bind to AUTH.UUID");
+    }
+
+    @Test
+    void onGameProfileRequest_offlineUnregisteredPlayer_preservesUuidAndAllowsLogin() {
+        String username = "BrandNewCracked";
+        UUID offlineUuid = UUID.nameUUIDFromBytes(("OfflinePlayer:" + username).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        when(databaseManager.findPlayerByNickname(username))
+                .thenReturn(CompletableFuture.completedFuture(DatabaseManager.DbResult.success(null)));
+
+        InetSocketAddress address = new InetSocketAddress("192.0.2.65", 25565);
+        InboundConnection connection = mock(InboundConnection.class);
+        when(connection.getRemoteAddress()).thenReturn(address);
+        GameProfileRequestEvent profileEvent = new GameProfileRequestEvent(
+                connection, new GameProfile(offlineUuid, username, List.of()), false);
+
+        await(authListener.onGameProfileRequest(profileEvent));
+
+        assertEquals(offlineUuid, profileEvent.getGameProfile().getId());
+
+        Player player = activePlayer(offlineUuid, username, "192.0.2.65");
+        when(player.isOnlineMode()).thenReturn(false);
+        when(player.getRemoteAddress()).thenReturn(address);
+        LoginEvent loginEvent = new LoginEvent(player, "test-server-id");
+        authListener.onLogin(loginEvent);
+
+        assertTrue(loginEvent.getResult().isAllowed());
+    }
+
+    @Test
+    void onGameProfileRequest_offlineFloodgateBedrockPlayer_preservesUuidAndAllowsLogin() {
+        UUID bedrockUuid = UUID.randomUUID();
+        FloodgateApi.install(".", Set.of(bedrockUuid), List.of());
+        when(settings.isFloodgateIntegrationEnabled()).thenReturn(true);
+
+        InetSocketAddress address = new InetSocketAddress("192.0.2.68", 25565);
+        InboundConnection connection = mock(InboundConnection.class);
+        when(connection.getRemoteAddress()).thenReturn(address);
+        GameProfileRequestEvent profileEvent = new GameProfileRequestEvent(
+                connection, new GameProfile(bedrockUuid, ".BedrockOffline", List.of()), false);
+
+        EventTask task = authListener.onGameProfileRequest(profileEvent);
+        if (task != null) {
+            await(task);
+        }
+
+        assertEquals(bedrockUuid, profileEvent.getGameProfile().getId(),
+                "Bedrock Floodgate UUID must never be overwritten by offline binding");
+        verify(databaseManager, never()).findPlayerByNickname(".BedrockOffline");
+
+        Player player = activePlayer(bedrockUuid, ".BedrockOffline", "192.0.2.68");
+        when(player.isOnlineMode()).thenReturn(false);
+        when(player.getRemoteAddress()).thenReturn(address);
+        LoginEvent loginEvent = new LoginEvent(player, "test-server-id");
+        authListener.onLogin(loginEvent);
+
+        assertTrue(loginEvent.getResult().isAllowed());
+    }
+
+    @Test
+    void onGameProfileRequest_offlineDatabaseFailure_deniedFailClosedAtLogin() {
+        String username = "OfflineDbFail";
+        UUID offlineUuid = UUID.randomUUID();
+        when(databaseManager.findPlayerByNickname(username))
+                .thenReturn(CompletableFuture.completedFuture(DatabaseManager.DbResult.databaseError("db down")));
+
+        InetSocketAddress address = new InetSocketAddress("192.0.2.66", 25565);
+        InboundConnection connection = mock(InboundConnection.class);
+        when(connection.getRemoteAddress()).thenReturn(address);
+        GameProfileRequestEvent profileEvent = new GameProfileRequestEvent(
+                connection, new GameProfile(offlineUuid, username, List.of()), false);
+
+        await(authListener.onGameProfileRequest(profileEvent));
+
+        Player player = activePlayer(offlineUuid, username, "192.0.2.66");
+        when(player.isOnlineMode()).thenReturn(false);
+        when(player.getRemoteAddress()).thenReturn(address);
+        LoginEvent loginEvent = new LoginEvent(player, "test-server-id");
+        authListener.onLogin(loginEvent);
+
+        assertFalse(loginEvent.getResult().isAllowed(),
+                "Database error during offline GameProfile binding must deny fail-closed at LoginEvent");
+    }
+
+    @Test
+    void onLogin_offlineWithoutGameProfileBinding_deniedFailClosed() {
+        Player player = createTestPlayer("UnboundOffline", false, "192.0.2.67");
+        LoginEvent loginEvent = new LoginEvent(player, "test-server-id");
+
+        authListener.onLogin(loginEvent);
+
+        assertFalse(loginEvent.getResult().isAllowed(),
+                "Offline login without prior GameProfile binding must be denied fail-closed");
+    }
+
+    @Test
+    void onServerPreConnect_unauthenticatedOfflinePlayer_deniesWithoutDatabaseLookup() {
+        UUID playerUuid = UUID.randomUUID();
+        Player player = activePlayer(playerUuid, "UnauthBackendProbe", "192.0.2.70");
+        when(player.isOnlineMode()).thenReturn(false);
+        when(authCache.isPlayerAuthorized(playerUuid, "192.0.2.70")).thenReturn(false);
+        RegisteredServer backendServer = server("backend", 25566);
+        RegisteredServer authServer = server("auth", 25565);
+        activateConnection(player);
+
+        ServerPreConnectEvent event = new ServerPreConnectEvent(player, backendServer, authServer);
+        await(authListener.onServerPreConnect(event));
+
+        assertFalse(event.getResult().isAllowed());
+        verify(databaseManager, never()).findPlayerByNickname(anyString());
+        verify(player).sendMessage(argThat((Component c) ->
+                PLAIN_TEXT.serialize(c).contains(messages.get("auth.must_login"))));
+    }
+
+    @Test
+    void onServerPreConnect_authenticatedOfflineUuidMismatch_sendsUuidMismatchAndRevokesSession() {
+        UUID playerUuid = UUID.randomUUID();
+        Player player = activePlayer(playerUuid, "UuidMismatchPlayer", "192.0.2.71");
+        when(player.isOnlineMode()).thenReturn(false);
+        when(authCache.isPlayerAuthorized(playerUuid, "192.0.2.71")).thenReturn(true);
+        when(authCache.hasActiveSession(playerUuid, "UuidMismatchPlayer", "192.0.2.71")).thenReturn(true);
+
+        RegisteredPlayer stored = new RegisteredPlayer();
+        stored.setNickname("UuidMismatchPlayer");
+        stored.setUuid(UUID.randomUUID().toString());
+        when(databaseManager.findPlayerByNickname("UuidMismatchPlayer"))
+                .thenReturn(CompletableFuture.completedFuture(DatabaseManager.DbResult.success(stored)));
+
+        RegisteredServer backendServer = server("backend", 25566);
+        RegisteredServer authServer = server("auth", 25565);
+        activateConnection(player);
+
+        ServerPreConnectEvent event = new ServerPreConnectEvent(player, backendServer, authServer);
+        await(authListener.onServerPreConnect(event));
+
+        assertFalse(event.getResult().isAllowed());
+        verify(player).sendMessage(argThat((Component c) ->
+                PLAIN_TEXT.serialize(c).contains(messages.get("connection.error.uuid_mismatch"))));
+        verify(authCache, org.mockito.Mockito.atLeastOnce()).removeAuthorizedPlayer(playerUuid);
+        verify(authCache, org.mockito.Mockito.atLeastOnce()).endSession(playerUuid);
+    }
+
+    @Test
+    void onServerPreConnect_authenticatedOfflineDatabaseError_sendsDatabaseErrorAndRevokesSession() {
+        UUID playerUuid = UUID.randomUUID();
+        Player player = activePlayer(playerUuid, "DbErrorPlayer", "192.0.2.72");
+        when(player.isOnlineMode()).thenReturn(false);
+        when(authCache.isPlayerAuthorized(playerUuid, "192.0.2.72")).thenReturn(true);
+        when(authCache.hasActiveSession(playerUuid, "DbErrorPlayer", "192.0.2.72")).thenReturn(true);
+        when(databaseManager.findPlayerByNickname("DbErrorPlayer"))
+                .thenReturn(CompletableFuture.completedFuture(DatabaseManager.DbResult.databaseError("timeout")));
+
+        RegisteredServer backendServer = server("backend", 25566);
+        RegisteredServer authServer = server("auth", 25565);
+        activateConnection(player);
+
+        ServerPreConnectEvent event = new ServerPreConnectEvent(player, backendServer, authServer);
+        await(authListener.onServerPreConnect(event));
+
+        assertFalse(event.getResult().isAllowed());
+        verify(player).sendMessage(argThat((Component c) ->
+                PLAIN_TEXT.serialize(c).contains(messages.get("connection.error.database"))));
+        verify(authCache, org.mockito.Mockito.atLeastOnce()).removeAuthorizedPlayer(playerUuid);
+        verify(authCache, org.mockito.Mockito.atLeastOnce()).endSession(playerUuid);
     }
 
     @Test

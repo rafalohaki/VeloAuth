@@ -35,7 +35,6 @@ import net.rafalohaki.veloauth.model.RegisteredPlayer;
 import net.rafalohaki.veloauth.i18n.Messages;
 import net.rafalohaki.veloauth.lifecycle.ConnectionLifecycleRegistry;
 import net.rafalohaki.veloauth.lifecycle.ConnectionLifecycleRegistry.Operation;
-import net.rafalohaki.veloauth.util.FloodgateDetector;
 import net.rafalohaki.veloauth.util.VirtualThreadExecutorProvider;
 import net.rafalohaki.veloauth.util.PlayerAddressUtils;
 import static net.rafalohaki.veloauth.util.PlayerMessages.playerMessage;
@@ -51,7 +50,6 @@ import java.net.SocketAddress;
 import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -69,10 +67,11 @@ public class AuthListener {
 
     private static final Marker AUTH_MARKER = MarkerFactory.getMarker("AUTH");
     private static final Marker SECURITY_MARKER = MarkerFactory.getMarker("SECURITY");
-    private static final Marker PREMIUM_MARKER = MarkerFactory.getMarker("PREMIUM");
     private static final Duration PENDING_LOGIN_TTL = Duration.ofSeconds(30);
+    private static final String MSG_AUTH_MUST_LOGIN = "auth.must_login";
     private static final String MSG_CONNECTION_ERROR_DATABASE = "connection.error.database";
     private static final String MSG_CONNECTION_ERROR_GENERIC = "connection.error.generic";
+    private static final String MSG_CONNECTION_ERROR_UUID_MISMATCH = "connection.error.uuid_mismatch";
     private static final Set<String> PRE_AUTH_ALLOWED_COMMANDS =
             Set.of("login", "log", "l", "register", "reg", "logout");
     private static final Set<String> TWO_FACTOR_COMMANDS =
@@ -80,15 +79,6 @@ public class AuthListener {
 
     // Guards duplicate concurrent PreLogin events; a reconnect may replace an abandoned attempt.
     private final Cache<String, PendingLoginAttempt> pendingLogins = Caffeine.newBuilder()
-            .maximumSize(10_000)
-            .expireAfterWrite(PENDING_LOGIN_TTL)
-            .build();
-
-    /**
-     * Hand-off from GameProfileRequestEvent to LoginEvent: {@code false} until the Mojang profile is
-     * bound. A login without a {@code true} entry is denied.
-     */
-    private final Cache<ProfileBinding, Boolean> profileBindings = Caffeine.newBuilder()
             .maximumSize(10_000)
             .expireAfterWrite(PENDING_LOGIN_TTL)
             .build();
@@ -107,6 +97,7 @@ public class AuthListener {
     private final ServerRouteGuard serverRouteGuard;
     private final FirstConnectionRouter firstConnectionRouter;
     private final PremiumLoginDecider premiumLoginDecider;
+    private final GameProfileBinder gameProfileBinder;
 
     @Inject
     public AuthListener(VeloAuth plugin,
@@ -139,20 +130,12 @@ public class AuthListener {
                 connectionManager, connectionLifecycleRegistry, serverRouteGuard, logger);
         this.premiumLoginDecider = new PremiumLoginDecider(
                 preLoginHandler, databaseManager, messages, logger);
+        this.gameProfileBinder = new GameProfileBinder(
+                databaseManager, authCache, this::isFloodgatePreLoginAsync, logger);
 
         if (logger.isDebugEnabled()) {
             logger.debug(messages.get("connection.listener.registered"));
         }
-    }
-
-    private static String resolveBlockReason(boolean isAuthorized, boolean hasActiveSession) {
-        if (!isAuthorized) {
-            return "unauthorized";
-        }
-        if (!hasActiveSession) {
-            return "no active session";
-        }
-        return "UUID mismatch";
     }
 
     private void refreshPremiumAuthorization(Player player, String playerIp) {
@@ -344,97 +327,12 @@ public class AuthListener {
 
     @Subscribe(priority = Short.MAX_VALUE)
     public EventTask onGameProfileRequest(GameProfileRequestEvent event) {
+        if (!plugin.isInitialized()) {
+            return null;
+        }
         Settings.OperationSettings operationSettings = settings.captureOperationSettings();
-        Settings.PremiumSettings premiumSettings = operationSettings.premium();
-        Settings.FloodgateSettings floodgateSettings = operationSettings.floodgate();
-        if (!premiumSettings.isCheckEnabled() || !event.isOnlineMode()) {
-            return null;
-        }
-
-        ProfileBinding binding = profileBinding(event.getUsername(), event.getConnection());
-        profileBindings.put(binding, Boolean.FALSE);
-        UUID verifiedPremiumUuid = event.getOriginalProfile().getId();
-        if (verifiedPremiumUuid == null) {
-            logger.error(PREMIUM_MARKER,
-                    "Missing Mojang-verified UUID for {} - login will be denied",
-                    event.getUsername());
-            return null;
-        }
-        if (isBedrockProfile(verifiedPremiumUuid, floodgateSettings)) {
-            profileBindings.put(binding, Boolean.TRUE);
-            return null;
-        }
-
-        CompletableFuture<Void> reconciliation = isFloodgatePreLoginAsync(
-                event.getUsername(), floodgateSettings)
-                .thenCompose(floodgatePlayer -> {
-                    if (Boolean.TRUE.equals(floodgatePlayer)) {
-                        profileBindings.put(binding, Boolean.TRUE);
-                        return CompletableFuture.completedFuture(null);
-                    }
-                    return reconcileVerifiedProfile(event, verifiedPremiumUuid, binding);
-                })
-                .exceptionally(throwable -> {
-                    profileBindings.put(binding, Boolean.FALSE);
-                    logger.error(PREMIUM_MARKER,
-                            "Unexpected error reconciling Mojang-verified profile for {} - login will be denied",
-                            event.getUsername(), throwable);
-                    return null;
-                });
-        return EventTask.resumeWhenComplete(reconciliation);
-    }
-
-    private CompletableFuture<Void> reconcileVerifiedProfile(
-            GameProfileRequestEvent event, UUID verifiedPremiumUuid, ProfileBinding profileBinding) {
-        return databaseManager.reconcileVerifiedPremiumProfile(event.getUsername(), verifiedPremiumUuid)
-                .handle((dbResult, throwable) -> {
-                    if (throwable != null || dbResult == null || dbResult.isDatabaseError()
-                            || dbResult.getValue() == null) {
-                        logger.error(PREMIUM_MARKER,
-                                "Unable to bind Mojang-verified profile for {} - login will be denied",
-                                event.getUsername(), throwable);
-                        return null;
-                    }
-
-                    DatabaseManager.PremiumProfileBinding binding = dbResult.getValue();
-                    authCache.addPremiumPlayer(event.getUsername(), binding.verifiedPremiumUuid());
-                    event.setGameProfile(event.getOriginalProfile().withId(binding.backendUuid()));
-                    profileBindings.put(profileBinding, Boolean.TRUE);
-                    return null;
-                });
-    }
-
-    private static boolean isBedrockProfile(
-            UUID profileUuid,
-            Settings.FloodgateSettings floodgateSettings) {
-        return floodgateSettings.isEnabled()
-                && FloodgateDetector.isBedrockPlayer(profileUuid);
-    }
-
-    private static ProfileBinding profileBinding(String username, InboundConnection connection) {
-        SocketAddress remoteAddress = connection != null ? connection.getRemoteAddress() : null;
-        return new ProfileBinding(username.toLowerCase(Locale.ROOT), remoteAddress);
-    }
-
-    /** Whether this connection's Mojang profile was bound; the result can be used only once. */
-    private boolean consumeProfileBinding(Player player) {
-        Map<ProfileBinding, Boolean> bindings = profileBindings.asMap();
-        ProfileBinding binding = profileBinding(player.getUsername(), player);
-        Boolean bound = bindings.remove(binding);
-        if (bound != null || binding.address() == null) {
-            return Boolean.TRUE.equals(bound);
-        }
-        // Another plugin may have renamed the player after the Mojang check. The connection is
-        // still the same one, so its address identifies the verified profile. A failed check wins
-        // over a result that an earlier, interrupted login from this address left behind.
-        List<ProfileBinding> sameAddress = bindings.keySet().stream()
-                .filter(candidate -> binding.address().equals(candidate.address()))
-                .toList();
-        return sameAddress.stream().noneMatch(candidate -> Boolean.FALSE.equals(bindings.get(candidate)))
-                && sameAddress.stream().anyMatch(candidate -> bindings.remove(candidate, Boolean.TRUE));
-    }
-
-    private record ProfileBinding(String username, @javax.annotation.Nullable SocketAddress address) {
+        return gameProfileBinder.bind(
+                event, operationSettings.premium(), operationSettings.floodgate());
     }
 
     @Subscribe(priority = Short.MAX_VALUE)
@@ -454,11 +352,11 @@ public class AuthListener {
         }
 
         Settings.PremiumSettings premiumSettings = settings.captureOperationSettings().premium();
-        if (premiumSettings.isCheckEnabled() && player.isOnlineMode()
-                && !consumeProfileBinding(player)) {
+        boolean requiresProfileBinding = !player.isOnlineMode() || premiumSettings.isCheckEnabled();
+        if (requiresProfileBinding && !gameProfileBinder.consume(player)) {
             logger.warn(SECURITY_MARKER,
-                    "Denying {} because the Mojang profile could not be safely bound to AUTH.UUID",
-                    playerName);
+                    "Denying {} because the {} profile could not be safely bound to AUTH.UUID",
+                    playerName, player.isOnlineMode() ? "Mojang" : "offline");
             event.setResult(ComponentResult.denied(
                     playerMessage(player, settings, messages,
                             MSG_CONNECTION_ERROR_DATABASE, NamedTextColor.RED)));
@@ -489,7 +387,7 @@ public class AuthListener {
         Player player = event.getPlayer();
         UUID playerUuid = player.getUniqueId();
 
-        profileBindings.invalidate(profileBinding(player.getUsername(), player));
+        gameProfileBinder.invalidate(player);
 
         boolean allowUnownedCleanup = allowsUnownedDisconnectCleanup(event, player);
         if (!connectionLifecycleRegistry.retire(
@@ -686,7 +584,7 @@ public class AuthListener {
     }
 
     private Component mustLoginMessage(Player player) {
-        return playerMessage(player, settings, messages, "auth.must_login", NamedTextColor.RED);
+        return playerMessage(player, settings, messages, MSG_AUTH_MUST_LOGIN, NamedTextColor.RED);
     }
 
     /**
@@ -954,14 +852,30 @@ public class AuthListener {
             return CompletableFuture.completedFuture(null);
         }
 
-        String playerIp = PlayerAddressUtils.getPlayerIp(player);
+        if (!player.isActive()) {
+            event.setResult(ServerPreConnectEvent.ServerResult.denied());
+            return CompletableFuture.completedFuture(null);
+        }
 
-        return uuidVerificationHandler.verifyPlayerUuid(player,
+        String playerIp = PlayerAddressUtils.getPlayerIp(player);
+        UUID playerUuid = player.getUniqueId();
+        boolean preAuthorized = authCache.isPlayerAuthorized(playerUuid, playerIp);
+        boolean preSession = preAuthorized
+                && authCache.hasActiveSession(playerUuid, player.getUsername(), playerIp);
+        if (!preAuthorized || !preSession) {
+            denyBackendConnection(event, player, targetServerName, playerIp,
+                    new BackendDenial(preAuthorized ? "no active session" : "unauthorized",
+                            MSG_AUTH_MUST_LOGIN, false),
+                    operation);
+            return CompletableFuture.completedFuture(null);
+        }
+
+        return uuidVerificationHandler.verifyPlayerUuidDetailed(player,
                         effect -> connectionLifecycleRegistry.runIfCurrent(operation, effect))
-                .thenAccept(uuidMatches -> {
+                .thenAccept(outcome -> {
                     boolean decided = connectionLifecycleRegistry.runIfCurrent(operation, () ->
                             decideOfflineBackendConnection(
-                                    event, player, targetServerName, playerIp, uuidMatches, operation));
+                                    event, player, targetServerName, playerIp, outcome, operation));
                     if (!decided) {
                         event.setResult(ServerPreConnectEvent.ServerResult.denied());
                     }
@@ -971,48 +885,66 @@ public class AuthListener {
     /** Runs inside the lifecycle guard; applies the authorization verdict to the event. */
     private void decideOfflineBackendConnection(
             ServerPreConnectEvent event, Player player, String targetServerName,
-            String playerIp, boolean uuidMatches, Operation operation) {
+            String playerIp, UuidVerificationHandler.VerificationOutcome outcome,
+            Operation operation) {
         if (!player.isActive()) {
             event.setResult(ServerPreConnectEvent.ServerResult.denied());
             return;
         }
+        BackendDenial verificationDenial = denialForVerificationOutcome(outcome);
+        if (verificationDenial != null) {
+            denyBackendConnection(event, player, targetServerName, playerIp,
+                    verificationDenial, operation);
+            return;
+        }
         UUID playerUuid = player.getUniqueId();
         boolean isAuthorized = authCache.isPlayerAuthorized(playerUuid, playerIp);
-        boolean hasActiveSession =
-                authCache.hasActiveSession(playerUuid, player.getUsername(), playerIp);
-        if (!isAuthorized || !hasActiveSession || !uuidMatches) {
-            handleUnauthorizedConnection(event, player, targetServerName,
-                    new AuthorizationChecks(isAuthorized, hasActiveSession, uuidMatches),
-                    playerIp, operation);
-        } else {
-            logger.debug("Authorized player {} heading to {} (session: OK, UUID: OK)",
-                    player.getUsername(), targetServerName);
-            event.setResult(ServerPreConnectEvent.ServerResult.allowed(
-                    event.getOriginalServer()));
+        boolean hasActiveSession = isAuthorized
+                && authCache.hasActiveSession(playerUuid, player.getUsername(), playerIp);
+        if (!isAuthorized || !hasActiveSession) {
+            denyBackendConnection(event, player, targetServerName, playerIp,
+                    new BackendDenial(isAuthorized ? "no active session" : "unauthorized",
+                            MSG_AUTH_MUST_LOGIN, false),
+                    operation);
+            return;
         }
+        logger.debug("Authorized player {} heading to {} (session: OK, UUID: OK)",
+                player.getUsername(), targetServerName);
+        event.setResult(ServerPreConnectEvent.ServerResult.allowed(
+                event.getOriginalServer()));
     }
 
-    /** The three independent verdicts a backend connection must pass. */
-    private record AuthorizationChecks(
-            boolean authorized, boolean activeSession, boolean uuidMatches) {
+    @javax.annotation.Nullable
+    private static BackendDenial denialForVerificationOutcome(
+            UuidVerificationHandler.VerificationOutcome outcome) {
+        return switch (outcome) {
+            case MATCHED -> null;
+            case UUID_MISMATCH -> new BackendDenial(
+                    "UUID mismatch", MSG_CONNECTION_ERROR_UUID_MISMATCH, true);
+            case DATABASE_ERROR -> new BackendDenial(
+                    "database error", MSG_CONNECTION_ERROR_DATABASE, true);
+            case NOT_REGISTERED -> new BackendDenial(
+                    "not registered", MSG_AUTH_MUST_LOGIN, true);
+        };
     }
 
-    private void handleUnauthorizedConnection(
+    private record BackendDenial(String reason, String messageKey, boolean revokeAuthorization) {
+    }
+
+    private void denyBackendConnection(
             ServerPreConnectEvent event, Player player, String targetServerName,
-            AuthorizationChecks checks, String playerIp,
-            Operation operation) {
-        String reason = resolveBlockReason(checks.authorized(), checks.activeSession());
-
+            String playerIp, BackendDenial denial, Operation operation) {
         if (logger.isDebugEnabled()) {
             logger.debug("Blocked unauthorized backend access for {} -> {} (reason: {}, ip: {})",
-                    player.getUsername(), targetServerName, reason, playerIp);
+                    player.getUsername(), targetServerName, denial.reason(), playerIp);
         }
 
         event.setResult(ServerPreConnectEvent.ServerResult.denied());
         connectionLifecycleRegistry.runIfCurrent(operation, () -> {
-            PlayerMessages.sendIfNotEmpty(player, mustLoginMessage(player));
+            PlayerMessages.sendIfNotEmpty(player,
+                    playerMessage(player, settings, messages, denial.messageKey(), NamedTextColor.RED));
 
-            if (!checks.uuidMatches()) {
+            if (denial.revokeAuthorization()) {
                 authCache.removeAuthorizedPlayer(player.getUniqueId());
                 authCache.endSession(player.getUniqueId());
             }
